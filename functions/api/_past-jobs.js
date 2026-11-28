@@ -75,7 +75,8 @@ export const SCHEMA = `CREATE TABLE IF NOT EXISTS past_jobs (
 export const STATE_SCHEMA = 'CREATE TABLE IF NOT EXISTS past_jobs_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)';
 
 // Columns added after the table was first made (Nov 25 2026): added to a table that doesn't have them yet
-const LATER_COLUMNS = { address_cleared_at: 'TEXT', folder: 'TEXT', photos_listed_at: 'TEXT', photos_note: 'TEXT' };
+// linked_job_id (Nov 28): the job JobTread already had for a page (has-job, or a person's "Its job is …"), for its photos
+const LATER_COLUMNS = { address_cleared_at: 'TEXT', folder: 'TEXT', photos_listed_at: 'TEXT', photos_note: 'TEXT', linked_job_id: 'TEXT' };
 const _ready = new WeakSet();
 export async function ensurePastJobs(DB) {
   if (_ready.has(DB)) return;
@@ -402,9 +403,10 @@ export async function planAll(env, { fetchImpl = fetch, now = Date.now() } = {})
     const p = planRow(row, { ...world, answer: parse(row.answer) });
     const state = row.job_id ? 'made' : p.plan !== 'make' ? p.plan : (['queued', 'failed'].includes(row.state) ? row.state : 'ready');
     stmts.push(DB.prepare(`UPDATE past_jobs SET plan = ?, plan_note = ?, plan_at = ?, close_on = ?, close_how = ?, plan_account_id = ?,
-        plan_account_name = ?, plan_candidates = ?, plan_pin = ?, account_how = ?, job_name = ?, state = ?, updated_at = ? WHERE key = ? AND job_id IS NULL`)
+        plan_account_name = ?, plan_candidates = ?, plan_pin = ?, account_how = ?, job_name = ?, state = ?, linked_job_id = ?, updated_at = ? WHERE key = ? AND job_id IS NULL`)
       .bind(p.plan, p.note || null, iso(now), p.closeOn, p.closeHow, p.accountId || null, p.accountName || null,
-        p.candidates?.length ? JSON.stringify(p.candidates) : null, p.pin ? 1 : 0, p.accountHow || null, p.jobName, state, iso(now), row.key));
+        p.candidates?.length ? JSON.stringify(p.candidates) : null, p.pin ? 1 : 0, p.accountHow || null, p.jobName, state,
+        p.plan === 'has-job' ? p.jobId || null : null, iso(now), row.key));
     out.push({ ...row, plan: p.plan, plan_note: p.note || null, plan_pin: row.job_id ? row.plan_pin : (p.pin ? 1 : 0), close_on: p.closeOn, close_how: p.closeHow, plan_account_id: p.accountId || null,
       plan_account_name: p.accountName || null, account_how: p.accountHow || row.account_how || null, job_name: p.jobName, state,
       candidates: p.candidates || [], linked_job: p.jobId || null });
@@ -438,7 +440,9 @@ export async function answerRow(DB, body, { by = null, now = Date.now() } = {}) 
   const answer = body?.clear ? null : body?.account === 'new' ? { account: 'new' } : body?.job === 'none' ? { job: 'none' }
     : id(body?.jobId) ? { jobId: String(body.jobId) } : id(body?.accountId) ? { accountId: String(body.accountId) } : undefined;
   if (answer === undefined) return { ok: false, error: 'Pick its job, one of the customers, or a new one.' };
-  await DB.prepare('UPDATE past_jobs SET answer = ?, answered_by = ?, updated_at = ? WHERE key = ?').bind(answer ? JSON.stringify(answer) : null, by, iso(now), key).run();
+  // "Its job is …" links the job at once, so its photos follow without waiting for JobTread to be read again
+  await DB.prepare('UPDATE past_jobs SET answer = ?, answered_by = ?, linked_job_id = ?, updated_at = ? WHERE key = ?')
+    .bind(answer ? JSON.stringify(answer) : null, by, answer?.jobId || null, iso(now), key).run();
   return { ok: true };
 }
 
