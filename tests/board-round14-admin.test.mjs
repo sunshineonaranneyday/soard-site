@@ -142,6 +142,8 @@ beforeEach(async () => {
       },
     },
   };
+  /* r15: Board's own file store, as the site has it bound (the heartbeat's look deletes only from that one) */
+  env.BOARD_FILES = env.FILES;
   for (const sql of [
     'CREATE TABLE team (slug TEXT PRIMARY KEY, name TEXT, "group" TEXT, order_num INTEGER, data TEXT NOT NULL, updated_at TEXT)',
     'CREATE TABLE reveal_board_emails (slug TEXT PRIMARY KEY, email TEXT NOT NULL, updated_at TEXT)',
@@ -791,6 +793,32 @@ test('B6: the heartbeat’s look over the file store: never bytes a row names, h
   assert.equal(await board.takeLooseBytes(env, { now: t0 + 4 * HOUR }), 1);
   assert.deepEqual(await looseBytes(m.id), []);
   assert.ok(files.has(kept));
+});
+
+/* r15: the look deletes for good, so it looks only at Board's own file store (BOARD_FILES). Where that isn't bound (Board
+   then keeps its files in the site's main store, FILES, the public site's files beside them), it deletes nothing */
+test('B6: the heartbeat’s look deletes only from Board’s own file store: with only the site’s main store bound, nothing in it goes, however old, and nothing is marked as looked over', async () => {
+  const m = await ahead();
+  assert.equal((await upload(m.id, 'f_mainkept')).status, 200);
+  fault = { mode: 'putlose', k: 0, seen: 0, failed: [] };
+  assert.ok((await upload(m.id, 'f_mainlost')).status >= 400, 'the lost put is refused');
+  fault = null;
+  const [lost] = await looseBytes(m.id);
+  assert.ok(lost, 'bytes nobody names');
+  // (the site's main store only, with a public file of the site's under board/ that no Board row names)
+  files.set('board/site/2026/photo.jpg', new Uint8Array([1, 2, 3]));
+  putAt.set('board/site/2026/photo.jpg', new Date(Date.now() - 30 * 24 * HOUR));
+  const before = [...files.keys()].sort();
+  const mainOnly = { ...env };
+  delete mainOnly.BOARD_FILES;
+  assert.equal(await board.takeLooseBytes(mainOnly, { now: Date.now() + 4 * HOUR }), 0, 'nothing deleted');
+  assert.deepEqual([...files.keys()].sort(), before, 'every file in the main store stays');
+  assert.deepEqual(await sql('SELECT key FROM board_state WHERE key LIKE ?', '%loose%'), [], 'nothing marked as looked over');
+  // (Board's own store bound: the bytes nobody names go, and a file only the main store's other uses name stays)
+  files.delete('board/site/2026/photo.jpg');
+  putAt.delete('board/site/2026/photo.jpg');
+  assert.equal(await board.takeLooseBytes(env, { now: Date.now() + 4 * HOUR }), 1);
+  assert.deepEqual(await looseBytes(m.id), []);
 });
 
 test('B6: the heartbeat’s look, every statement it makes failing once in turn, and each write landing with its answer lost: never bytes a row names, and the next look takes the bytes nobody names', async () => {

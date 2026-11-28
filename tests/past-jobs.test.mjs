@@ -377,7 +377,10 @@ test('a job no page claims that may be this page’s (another year, another name
   const env = await siteWith({ kids: [kid('emery', 'Emery', 2025)] });
   await importRows(env.DB, checkImport({ rows: [{ kind: 'kid', slug: 'emery', name: 'Emery', year: 2025, date: '2025-02-06' }] }).rows);
   assert.equal((await answerRow(env.DB, { key: 'emery', jobId: 'jEmery00' })).ok, true);
+  const linked = () => env.DB.prepare("SELECT linked_job_id FROM past_jobs WHERE key = 'emery'").first().then((r) => r.linked_job_id);
+  assert.equal(await linked(), 'jEmery00', 'its photos can follow at once (./_past-photos.js compareNext)');
   assert.equal((await answerRow(env.DB, { key: 'emery', job: 'none' })).ok, true);
+  assert.equal(await linked(), null, 'and not once a person says it has none');
   assert.equal((await answerRow(env.DB, { key: 'emery', job: 'maybe' })).ok, false);
 });
 
@@ -432,4 +435,13 @@ test('a new customer’s location: the “null” JobTread’s address workflow 
   const n = jt.made('updateLocation').length;
   await runPastJobs(env, { fetchImpl: jt.fetchImpl, now: t0 + 10 * 60e3 });
   assert.equal(jt.made('updateLocation').length, n, 'each location once');
+});
+
+test('a page JobTread already has a job for keeps that job’s id, for its photos (./_past-photos.js compareNext)', async () => {
+  const env = await siteWith({ kids: [kid('ava', 'Ava', 2026)] });
+  await importRows(env.DB, checkImport({ rows: [{ kind: 'kid', slug: 'ava', name: 'Ava', year: 2026, date: '2026-05-01' }] }).rows);
+  const jt = fakeJobTread({ jobs: [{ id: 'jAVA00000001', name: 'Ava Lee (2026)', closedOn: null }] });
+  const p = await planAll(env, { fetchImpl: jt.fetchImpl });
+  assert.deepEqual(p.rows.map((r) => [r.key, r.state]), [['ava', 'has-job']]);
+  assert.equal((await env.DB.prepare("SELECT linked_job_id FROM past_jobs WHERE key = 'ava'").first()).linked_job_id, 'jAVA00000001');
 });

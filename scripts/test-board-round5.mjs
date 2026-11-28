@@ -156,7 +156,10 @@ const AGENDA = [
 const make = (date, more = {}) => saveMeeting(DB, cleanMeeting({ date, start: '08:00', end: '10:00', location: 'Example Hall', attendance: BOARD.map(board), sections: AGENDA, agendaFrom: typed, ...more }), { by: FOUNDER });
 const minutesIn = { name: 'Minutes.docx', at: new Date().toISOString() };
 // (held long ago, shared, its minutes in as a draft: Jun 24's)
-const OLD = await make(day(-150), { minutes: 'draft' });
+/* r15: named as Sep 22's is (a quarter's second meeting is, and the two land in one quarter on some days anyway), so the
+   line naming Sep 22's says its day once, never twice (“The Q3 2026 Board Meeting (Sep 29, 2026) on Sep 29, 2026”:
+   Board QA round 15, Nov 28 2026) */
+const OLD = await make(day(-150), { minutes: 'draft', title: meetingName({ date: day(-60) }) });
 await patchMeeting(DB, OLD.id, (cur) => ({ ...cur, shared: true, minutesFrom: minutesIn }));
 // (held since, shared: Sep 22's, whose agenda had Jun 24's minutes)
 const MID = await make(day(-60), { minutes: 'draft' });

@@ -122,6 +122,16 @@ function makeApi() {
       if (b.action === 'photos') {
         pj.photos.on = b.scope === 'off' ? null : { scope: b.scope };
         if (b.scope === 'first') Object.assign(pj.photos, { by: { copied: 3, listed: 1 }, stages: { Before: 1, After: 2 } });
+        // Every job's, done, and JobTread's own count read back (checkInJobTread)
+        if (b.scope === 'all') Object.assign(pj.photos, { by: { copied: 4, skipped: 1 }, jobsToList: 0, check: { at: new Date().toISOString(), jobs: 2, match: 2, shortJobs: 0, short: [], extraJobs: 0, extra: [], site: 4, jobtread: 4, tags: { files: 4, same: 4, differ: [] } },
+          // The pages whose job JobTread already had, compared (compareNext), their new photos held for a founder
+          had: { jobs: 2, compared: 2, by: { 'in-jobtread': 300, held: 25, maybe: 1 }, scope: null, first: null, next: null, held: 'Logan (2023)',
+            maybe: [{ key: 'logan-2023', job: 'Logan (2023)', drive_id: 'DRIVEMAYBE01', name: 'IMG_0802.JPG', path: 'Demo Day/Pictures' }],
+            named: [{ folder: 'SOARD-LoganReveal', name: 'Logan (2023)', note: '40 photos: 38 already in JobTread, 2 new' }],
+            rows: [{ key: 'logan-2023', name: 'Logan (2023)', note: '180 photos: 160 already in JobTread, 20 new' }, { key: 'desmond', name: 'Desmond (2024)', note: '145 photos: 140 already in JobTread, 5 new' }] } });
+        if (b.scope === 'had-first') Object.assign(pj.photos.had, { scope: 'first', first: { key: 'logan-2023', name: 'Logan (2023)' }, by: { 'in-jobtread': 300, held: 5, copied: 20 } });
+        if (b.scope === 'had-all') Object.assign(pj.photos.had, { scope: 'all', by: { 'in-jobtread': 300, copied: 25 } });
+        if (/^had-/.test(b.scope)) pj.photos.on = { scope: 'all' };
         return json({ success: true, photos: pj.photos });
       }
       if (b.action === 'answer') {
@@ -145,7 +155,7 @@ function makeApi() {
       }
       return json({ success: false, error: 'Which action?' }, 400);
     }
-    // Dropbox folders to name (functions/api/kid-folders-admin.js)
+    // Photo folders to name (functions/api/kid-folders-admin.js)
     if (p === '/api/kid-folders-admin') {
       const kidsOut = Object.values(st.kids).map((k) => ({ slug: k.slug, name: k.name, year: k.year ?? null }));
       if (!isPost) return json({ success: true, folders: st.folders, kids: kidsOut });
@@ -521,22 +531,22 @@ try {
     await page.close();
   }
 
-  console.log('Desktop 1440: Dropbox folders to name');
+  console.log('Desktop 1440: Photo folders to name');
   {
     const ellie = Object.values(KIDS0).find((k) => /^Ellie\b/.test(k.name || ''));
     const folders = [
-      { folder: 'Zed Story 2014', photos: 49, videos: 0, decision: null, url: 'https://www.dropbox.com/home/SOARD-Main/Makeover%20Photos/Zed%20Story%202014', guesses: [] },
+      { folder: 'Zed Story 2014', photos: 49, videos: 0, decision: null, url: 'https://drive.google.com/drive/folders/DRVZED', guesses: [] },
       { folder: `${ellie?.name || 'Ellie'} Grant ${ellie?.year || 2023}`, photos: 181, videos: 4, decision: null, url: 'https://www.dropbox.com/home/x', guesses: ellie ? [{ slug: ellie.slug, name: ellie.name, year: ellie.year }] : [] },
     ];
     const { page, api, errors } = await open(browser, { width: 1440, height: 1000, mobile: false, prep: (s) => { s.folders = structuredClone(folders); } });
     await goKids(page, false);
     const banner = await page.$eval('.kd-fold-banner', (e) => e.textContent.replace(/\s+/g, ' ')).catch(() => '');
-    ok(/Dropbox folders to name/.test(banner) && /2 folders of makeover photos/.test(banner), `the banner counts the folders to name (${banner.slice(0, 80)})`);
+    ok(/Photo folders to name/.test(banner) && /2 folders of makeover photos in Drive/.test(banner), `the banner counts the folders to name (${banner.slice(0, 80)})`);
     await clickText(page, '.kd-fold-banner button', 'Name them');
     await page.waitForSelector('.kd-fold', { timeout: 5000 });
     const rows = await page.$$eval('.kd-fold', (ls) => ls.map((l) => l.querySelector('.kd-fold__name').textContent));
     ok(rows.length === 2, `the dialog lists both folders (${rows.join(', ')})`);
-    ok(await page.$eval('.kd-fold .kd-fold__open', (a) => a.target === '_blank' && /dropbox\.com/.test(a.href)), 'each opens in Dropbox in a new tab');
+    ok(await page.$$eval('.kd-fold .kd-fold__open', (as) => as.every((a) => a.target === '_blank') && as.some((a) => /drive\.google\.com\/drive\/folders\/DRVZED$/.test(a.href) && /Open in Drive/.test(a.textContent))), 'each opens where it is now, Drive, in a new tab');
     // A kid page, from the guess
     if (ellie) {
       const row = await page.evaluateHandle(() => [...document.querySelectorAll('.kd-fold')].find((l) => /Grant/.test(l.textContent)));
@@ -617,6 +627,25 @@ try {
     ok(api.st.calls.some((c) => c.body?.action === 'photos' && c.body?.scope === 'first'), `${label}: that asks for the first job’s photos only`);
     ok(await page.evaluate(() => /3 copied, 1 waiting/.test(document.querySelector('.pj-photos').textContent) && /1 Before, 2 After/.test(document.querySelector('.pj-photos').textContent)), `${label}: then the counts and the stages show`);
     ok(await page.evaluate(() => [...document.querySelectorAll('.pj-photos .btn')].map((b) => b.textContent.trim()).join('|') === 'Copy every job’s photos|Stop'), `${label}: then every job’s photos, or stop`);
+    ok(await clickText(page, '.pj-photos .btn', 'Copy every job’s photos'), `${label}: every job’s photos can be copied`);
+    await sleep(400);
+    const done = await page.evaluate(() => document.querySelector('.pj-photos').textContent);
+    ok(/Every job’s photos copied/.test(done) && /4 copied, 0 waiting, 1 over 100 MB/.test(done), `${label}: once all are in, it says so (${done.slice(0, 160)})`);
+    ok(!/&amp;/.test(done), `${label}: no HTML code shows as text`);
+    ok(/Checked in JobTread .+: 2 of 2 jobs hold exactly the photos copied to them\. Tags read back on 4 photos: every one as given\./.test(done), `${label}: and what JobTread itself holds`);
+    // The pages whose job JobTread already had: compared first, only the new photos, the first job's alone first
+    const had = await page.evaluate(() => document.querySelector('.pj-had')?.textContent || '');
+    ok(/Jobs JobTread already had/.test(had) && /All 2 jobs compared/.test(had) && /300 already in JobTread, 25 new/.test(had) && /Logan \(2023\) 180 photos: 160 already in JobTread, 20 new/.test(had), `${label}: the jobs JobTread already had show what's there and what's new (${had.slice(0, 200)})`);
+    ok(await page.evaluate(() => /Folders named in Photo folders to name/.test(document.querySelector('.pj-had').textContent) && /folder “SOARD-LoganReveal”: 40 photos: 38 already in JobTread, 2 new/.test(document.querySelector('.pj-had').textContent)), `${label}: folders named later show where their photos stand`);
+    ok(await page.evaluate(() => /The 1 photo that might be there, left in Drive/.test(document.querySelector('.pj-had__maybe summary')?.textContent || '')
+      && document.querySelector('.pj-had__maybe a')?.href === 'https://drive.google.com/file/d/DRIVEMAYBE01/view'), `${label}: the photos that might be there are listed, each opening in Drive`);
+    ok(await clickText(page, '.pj-had .btn', 'Copy Logan (2023)’s new photos first'), `${label}: the first one's new photos can be copied first`);
+    await sleep(400);
+    ok(api.st.calls.some((c) => c.body?.action === 'photos' && c.body?.scope === 'had-first'), `${label}: that asks for the first one's only`);
+    ok(await page.evaluate(() => /Copying Logan \(2023\)’s new ones first: 20 copied, 5 waiting/.test(document.querySelector('.pj-had').textContent)), `${label}: then it says it's copying those`);
+    ok(await clickText(page, '.pj-had .btn', 'Copy every job’s new photos'), `${label}: then every job's new photos`);
+    await sleep(400);
+    ok(await page.evaluate(() => /Copying the new ones to every job: 25 copied, 0 waiting/.test(document.querySelector('.pj-had').textContent)), `${label}: and it says so`);
     await clickText(page, '.kd-dialog__foot .btn', 'Make the rest');
     await sleep(500);
     ok(await page.evaluate(() => [...document.querySelectorAll('.pj-group h3')].some((h) => /^Being made 3/.test(h.textContent.trim()))), `${label}: the rest are being made`);

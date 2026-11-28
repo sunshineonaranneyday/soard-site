@@ -840,7 +840,7 @@ const MAP = { t: 'SOARD', children: [
           when: 'Once a founder turns it on in Admin → Kids → Past makeovers in JobTread (the first job’s photos alone first, then every job’s). Every minute on the live hub’s heartbeat: one Drive folder read, or photos copied for up to 18 seconds.',
           does: 'Copies each past makeover’s photos from its folder in Drive (Photos & Video → _Makeover Photos (to JobTread)) onto the closed JobTread job the site made for it, tagged Before, During or After when its folder or the day it was taken says so; the rest untagged, staff only. JobTread fetches each from a short link the site signs for six hours (/api/drive-file), streamed from Drive.',
           touches: ['Google Drive', 'JobTread', 'D1'], where: 'functions/api/_past-photos.js and drive-file.js (from broadcast-hooks.js)',
-          info: 'Only the jobs the site made for past projects, so nothing lands twice; photos only (videos wait for the website library, papers for the documents step); up to 100 MB a photo. Every photo is a row in D1 (past_photos), so a stopped run picks up where it left off and never copies one twice. Drive keeps every original.',
+          info: 'A job the site made gets every photo. A page whose job JobTread already had is compared first, with what JobTread holds on the job and its customer: the same file, the same second on the same camera (a CompanyCam copy) or the same name counts as already there, and only the new ones go, once a founder starts them (the first job’s alone first). Photos only (videos wait for the website library, papers for the documents step); up to 100 MB a photo. Every photo is a row in D1 (past_photos), so a stopped run picks up where it left off and never copies one twice. Drive keeps every original.',
           live: (f) => {
             const p = f.pastPhotos;
             if (!p || !p.on?.scope) return OFF(p?.by?.copied ? `Stopped: ${p.by.copied.toLocaleString()} photos copied.` : 'Not turned on.');
@@ -848,7 +848,19 @@ const MAP = { t: 'SOARD', children: [
             if (p.lastError && (!p.lastRun || p.lastError.at > p.lastRun.at)) return ATTN(`The last run failed (${stamp(p.lastError.at)}): ${p.lastError.error}`, p.lastRun?.at);
             if (by.failed) return ATTN(`${by.failed} photos couldn’t be copied (${(p.failed || []).map((x) => x.error).filter(Boolean)[0] || 'JobTread refused'}).`, p.lastRun?.at);
             if (p.lastRun?.at && stale(p.lastRun.at, 10 * MIN)) return ATTN(`Hasn’t run since ${stamp(p.lastRun.at)}. It rides on the live hub’s heartbeat.`, p.lastRun.at);
-            return ON(`${(by.copied || 0).toLocaleString()} copied, ${(by.listed || 0).toLocaleString()} waiting${p.jobsToList ? `, ${p.jobsToList} folders to read` : ''}.`, p.lastRun?.at);
+            // The pages whose job JobTread already had (compareNext)
+            const h = p.had;
+            const hb = h?.by || {};
+            const fresh = (hb.held || 0) + (hb.listed || 0) + (hb.copied || 0) + (hb.failed || 0);
+            const had = h?.jobs ? ` Jobs JobTread already had: ${h.compared} of ${h.jobs} compared, ${(hb['in-jobtread'] || 0).toLocaleString()} photos already there, ${fresh.toLocaleString()} new${hb.copied ? ` (${hb.copied.toLocaleString()} copied)` : ''}${hb.held && !h.scope ? ', waiting for a founder to start them' : ''}${hb.maybe ? `; ${hb.maybe} that might be there left in Drive to look at` : ''}.` : '';
+            // All in: JobTread's own count, read back once by the heartbeat (checkInJobTread)
+            const c = p.check;
+            if (by.copied && !by.listed && !p.jobsToList) {
+              const tagsOff = c?.tags?.files ? c.tags.files - c.tags.same : 0;
+              if (c && (c.shortJobs || tagsOff)) return ATTN(`All copied, but JobTread ${c.shortJobs ? `holds fewer on ${c.shortJobs} jobs (${(c.short || []).map((x) => x.key).join(', ')})` : `shows another tag on ${tagsOff} photos`} (checked ${stamp(c.at)}).`, p.lastRun?.at);
+              return ON(`All copied: ${by.copied.toLocaleString()} photos${by.skipped ? `, ${by.skipped} over 100 MB left in Drive` : ''}.${c ? ` JobTread holds every one on all ${c.jobs} jobs (checked ${stamp(c.at)}).` : ''}${had}`, p.lastRun?.at);
+            }
+            return ON(`${(by.copied || 0).toLocaleString()} copied, ${(by.listed || 0).toLocaleString()} waiting${p.jobsToList ? `, ${p.jobsToList} folders to read` : ''}.${had}`, p.lastRun?.at);
           } },
         { t: 'A family replied → staff alert', s: 'live', k: 'event',
           when: 'A family answers a JobTread message, by replying to its email or in JobTread. The Applicants sync reads JobTread about every minute, and each reply alerts once.',
@@ -1263,6 +1275,33 @@ const MAP = { t: 'SOARD', children: [
           does: 'The board’s and the Advisory Board’s meeting files, signed copies and documents. It has no public address: a file opens only through a signed-in page.',
           touches: ['Cloudflare R2'], where: 'soard-board-files (binding BOARD_FILES) · boardFiles() in functions/api/_board.js', links: [{ label: 'Open R2', href: CF('/r2/overview') }],
           live: (f) => (!f.bindings || !('boardFiles' in f.bindings) ? null : f.bindings.boardFiles ? ON() : ATTN('The BOARD_FILES binding is missing, so board papers go to the public files bucket.')) },
+        { t: 'Photos & Videos bucket (R2)', s: 'live', k: 'link',
+          does: 'The photos and videos the team emails or texts in: each email as it came, each original as sent, and the copies made of each photo to look at and download. It has no public address: a file opens only through a signed-in page.',
+          touches: ['Cloudflare R2'], where: 'soard-media (binding MEDIA_FILES) · functions/api/_media-inbox.js', links: [{ label: 'Open R2', href: CF('/r2/overview') }],
+          live: (f) => (!f.bindings || !('mediaFiles' in f.bindings) ? null : f.bindings.mediaFiles ? ON() : ATTN('The MEDIA_FILES binding is missing, so photos sent in can’t be kept.')) },
+      ]},
+      { t: 'Photos & Videos', children: [
+        { t: 'Every photo and video, in one index', s: 'live', k: 'link',
+          does: 'Admin → Photos & Videos: the website’s images, every Stream video, the Drive archive (Sunshine - Photos & Video), JobTread’s job photos and the YouTube channel, one searchable list. Read again on the heartbeat: the website, Stream and YouTube every couple of hours, the Drive and JobTread every day. Every photo is described for search by Workers AI, and the archive’s and JobTread’s Before photos get the website’s address check before the Photos & Videos sign-in sees them.',
+          touches: ['D1', 'Cloudflare Images', 'Cloudflare Stream', 'Google Drive', 'JobTread', 'YouTube', 'Workers AI'], where: 'media_items · functions/api/_media-index.js, _media-describe.js, _media-search.js',
+          live: (f) => {
+            const m = f.media;
+            if (!m) return null;
+            const bad = Object.entries(m.sources || {}).filter(([, s]) => s.error);
+            if (bad.length) return ATTN(`${bad.map(([k]) => k).join(', ')} couldn’t be read: ${bad[0][1].error}`);
+            return ON();
+          } },
+        { t: 'photos@sunshineonaranneyday.com', s: 'live', k: 'link',
+          does: 'The team emails photos and videos here (attached, or as Mail Drop links for big videos) and they land in Photos & Videos → From the team, where the social media person sees them at once, and in the album they’re filed in. Texted to the address from a phone, a message comes as an email from the phone company (<number>@tmomail.net, @vzwpix.com, @mms.att.net), signed by it, and counts as a text from that number. Filed by the kid or event named in the subject, else where and when they were taken. Cloudflare Email Routing hands each message to SOARD’s own email Worker, which keeps it exactly as it came and tells the site. The same Worker makes each photo’s copies (Cloudflare Images, which a website on Pages can’t use) when the site asks.',
+          touches: ['Cloudflare Email Routing', 'Cloudflare R2', 'Cloudflare Images', 'Cloudflare Stream'], where: 'Worker soard-media-inbox (workers/media-inbox) · functions/api/media-inbox.js, _media-inbox.js',
+          info: 'Only anyone at soardcharity.com, and the people on Photos & Videos → Send photos in → Who can send, are filed; anything else waits there for a look. Its key is MEDIA_INBOX_SECRET, the same on the Worker and the site.',
+          links: [{ label: 'Email Routing', href: 'https://dash.cloudflare.com/?to=/:account/sunshineonaranneyday.com/email/routing/routes' }],
+          live: (f) => (!f.media ? null : f.media.email.ready ? (f.media.held ? ATTN(`${f.media.held} message${f.media.held === 1 ? '' : 's'} from people not on the list waiting for a look (Photos & Videos → Send photos in).`) : ON()) : ATTN('Not connected: the MEDIA_FILES bucket, the MEDIA_WORKER binding (the email Worker) or MEDIA_INBOX_SECRET is missing.')) },
+        { t: 'SOARD Photos’ text number', s: 'live', k: 'link',
+          does: 'The team texts photos and videos to SOARD Photos’ own number (Twilio, a Messaging Service of its own) and they land in Photos & Videos like the emailed ones. Phone carriers shrink texted photos; email keeps them full size.',
+          touches: ['Twilio'], where: 'Twilio → Messaging → Services → SOARD Photos · functions/api/media-text.js',
+          info: 'Set up once by staff (Photos & Videos → Send photos in → Set up the text number). Answering the sender by text waits for Twilio’s toll-free verification.',
+          live: (f) => (!f.media ? null : f.media.text.number ? ON() : OFF('Not set up, and not needed: the team texts photos to photos@sunshineonaranneyday.com, which their phone company sends on as an email.')) },
       ]},
       { t: 'Code', children: [
         { t: 'GitHub repository', s: 'live', k: 'link',

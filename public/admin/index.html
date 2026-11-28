@@ -2800,7 +2800,7 @@
     .kd-tidy-banner__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.1rem; font-size: var(--fs-sm); color: var(--color-text-secondary); }
     .kd-tidy-banner__text strong { color: var(--color-text); }
     .kd-tidy-banner .btn { flex-shrink: 0; display: inline-flex; align-items: center; gap: 0.35rem; }
-    /* Kids → Dropbox folders to name */
+    /* Kids → Photo folders to name (once Dropbox folders to name) */
     .kd-fold-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.6rem; }
     .kd-fold { display: grid; gap: 0.45rem; padding: 0.75rem 0.85rem; border: 1px solid var(--color-border); border-radius: var(--radius-md); }
     .kd-fold.is-done { background: var(--color-bg-subtle, var(--color-bg)); }
@@ -2823,6 +2823,12 @@
     .pj-group { margin-bottom: 1.25rem; }
     .pj-group h3 { margin: 0 0 0.15rem; font-size: var(--fs-base); }
     .pj-group > .kd-fold__hint { margin: 0 0 0.6rem; }
+    .pj-had { margin-top: 1rem; padding-top: 0.85rem; border-top: 1px solid var(--color-border); }
+    .pj-had h4 { margin: 0 0 0.15rem; font-size: var(--fs-sm); }
+    .pj-had > .kd-fold__hint { margin: 0 0 0.6rem; }
+    .pj-had__list li { font-size: var(--fs-sm); }
+    .pj-had__maybe { margin: 0.6rem 0; font-size: var(--fs-sm); }
+    .pj-had__maybe summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; }
     .kd-toolbar { position: sticky; top: 0; z-index: 30; display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin: 0 -0.5rem 0.75rem; padding: 0.5rem; background: var(--color-bg); }
     .kd-toolbar.is-stuck { box-shadow: 0 1px 0 var(--color-border), 0 8px 16px -12px rgba(26,27,31,0.25); }
     .kd-search { position: relative; }
@@ -3877,6 +3883,8 @@
     .ppl-paste__row.is-skip { background: #FAFAF8; }
     .ppl-paste__row.is-skip .ppl-paste__who strong { font-weight: 500; color: var(--color-text-secondary); }
     .ppl-paste__state { grid-area: state; justify-self: end; }
+    /* The server's word on an email saved that isn't the member's own (a SOARD group inbox, a staff address) */
+    .ppl-paste__note { margin: 0.3rem 0 0; font-size: var(--fs-xs); color: var(--color-text-secondary); overflow-wrap: anywhere; }
     .ppl-paste__state.ppl-chip--add { background: #E8F5EC; color: var(--tone-success-fg); }
     .ppl-paste__state.ppl-chip--done { background: #E8F5EC; color: var(--tone-success-fg); }
     .ppl-paste__show { margin-top: 1rem; }
@@ -4687,6 +4695,7 @@
       PHOTO_MIN as TS_PHOTO_MIN, PHOTO_GOOD as TS_PHOTO_GOOD, hasProfile as tsHasProfile, profilePath as tsProfilePath, boardTitleLine as tsBoardTitleLine,
       COMMITTEES_PATH as TS_COMMITTEES_PATH, DEFAULT_COMMITTEES as TS_DEFAULT_COMMITTEES, committeeList as tsCommitteeList,
       committeeMembers as tsCommitteeMembers, sortCommittees as tsSortCommittees, sameCommittee as tsSameCommittee, cleanCommittee as tsCleanCommittee,
+      savePersonEmail as tsSavePersonEmail, savedWords as tsSavedWords,
     } from './team-shared.js';
     // Kid profile rules (gallery split, hero intro, plan crop, what's missing), shared with the kid page Preview
     import * as KS from './kids-shared.js';
@@ -11576,7 +11585,7 @@
 
     // ═══════════════════════════════════════════
     // KIDS: DROPBOX FOLDERS TO NAME
-    // Dropbox's Makeover Photos folders that match no kid page, for a person to
+    // Makeover photo folders (Dropbox's, now in Drive) that match no kid page, for a person to
     // say whose each one is (functions/api/_kid-folders.js). Each answer saves
     // as it's given; the past-makeover jobs and the photo copy go by them.
     // ═══════════════════════════════════════════
@@ -11622,7 +11631,7 @@
         <div class="kd-fold__top">
           <span class="kd-fold__name">${f.folder}</span>
           <span class="kd-fold__meta">${[kdPlural(f.photos, 'photo'), f.videos ? kdPlural(f.videos, 'video') : null].filter(Boolean).join(' · ')}</span>
-          <a class="kd-fold__open" href=${f.url} target="_blank" rel="noopener">Open in Dropbox ${kdIcon.external}</a>
+          <a class="kd-fold__open" href=${f.url} target="_blank" rel="noopener">Open in ${/drive\.google\.com/.test(f.url || '') ? 'Drive' : 'Dropbox'} ${kdIcon.external}</a>
         </div>
         ${f.decision && !editing ? html`<div class="kd-fold__done">
           <span>${kdIcon.check} <strong>${answer}</strong></span>
@@ -11654,8 +11663,8 @@
 
     function KidFoldersDialog({ folders, kids, onSaved, onClose }) {
       const left = folders.filter((f) => !f.decision).length;
-      return html`<${KdDialog} title="Dropbox folders to name" size="lg" onClose=${onClose}
-        sub=${`Each is a makeover’s photos in Dropbox that matches no kid page. Open it, then say whose it is. ${left ? `${kdPlural(left, 'folder')} left.` : 'All named.'}`}
+      return html`<${KdDialog} title="Photo folders to name" size="lg" onClose=${onClose}
+        sub=${`Each is a makeover’s photos in Drive (Photos & Video → _Makeover Photos (to JobTread)) that matches no kid page. Open it, then say whose it is: a kid page’s photos then go to that kid’s JobTread job, compared first so nothing lands twice. ${left ? `${kdPlural(left, 'folder')} left.` : 'All named.'}`}
         footer=${html`<button type="button" class="btn btn-primary" onClick=${onClose}>Done</button>`}>
         <ul class="kd-fold-list">${folders.map((f) => html`<${KidFolderRow} key=${f.folder} f=${f} kids=${kids} onSaved=${onSaved} />`)}</ul>
       </${KdDialog}>`;
@@ -11714,6 +11723,15 @@
     }
 
     // The past jobs' photos from Drive (functions/api/_past-photos.js): the first job's alone, then every job's
+    // JobTread's own count of each past job's files beside the site's (./functions/api/_past-photos.js checkInJobTread)
+    function pjCheckWords(c) {
+      const parts = [`${c.match.toLocaleString()} of ${kdPlural(c.jobs, 'job')} hold exactly the photos copied to them`];
+      if (c.shortJobs) parts.push(`${kdPlural(c.shortJobs, 'job')} hold fewer: ${c.short.map((s) => `${s.key} (${s.jobtread ?? 'none'} of ${s.site})`).join(', ')}`);
+      if (c.extraJobs) parts.push(`${kdPlural(c.extraJobs, 'job')} also hold files added in JobTread`);
+      const tags = c.tags?.files ? ` Tags read back on ${c.tags.files.toLocaleString()} photos: ${c.tags.same === c.tags.files ? 'every one as given' : `${(c.tags.files - c.tags.same).toLocaleString()} differ`}.` : '';
+      return `Checked in JobTread ${kdFoldWhen(c.at)}: ${parts.join('; ')}.${tags}`;
+    }
+
     function PastPhotos({ data, busy, run }) {
       const ph = data.photos;
       const [notices, setNotices] = useState(null);
@@ -11726,13 +11744,14 @@
       const stageWords = ['Before', 'During', 'After'].map((k) => (ph.stages?.[k] ? `${ph.stages[k].toLocaleString()} ${k}` : null)).filter(Boolean);
       return html`<section class="pj-group pj-photos">
         <h3>Photos from Drive</h3>
-        <p class="kd-fold__hint">Each past job gets the photos from its folder in Drive (Photos &amp; Video → _Makeover Photos (to JobTread)), tagged Before, During or After when its folder or the day it was taken says so; the rest stay untagged, for staff only. Videos and papers wait for their own steps, and Drive keeps every original.</p>
+        <p class="kd-fold__hint">Each past job gets the photos from its folder in Drive (Photos & Video → _Makeover Photos (to JobTread)), tagged Before, During or After when its folder or the day it was taken says so; the rest stay untagged, for staff only. Videos and papers wait for their own steps, and Drive keeps every original.</p>
         <div class="kd-fold__done">
-          <span>${scope === 'all' ? 'Copying every job’s photos' : scope === 'first' ? `Copying ${firstName}’s photos first` : 'Not started'}</span>
+          <span>${scope === 'all' ? (copied && !waiting && !ph.jobsToList ? 'Every job’s photos copied' : 'Copying every job’s photos') : scope === 'first' ? `Copying ${firstName}’s photos first` : 'Not started'}</span>
           ${copied || waiting ? html`<span>${copied.toLocaleString()} copied, ${waiting.toLocaleString()} waiting${failed ? `, ${failed} couldn’t be copied` : ''}${skipped ? `, ${skipped} over 100 MB` : ''}</span>` : null}
           ${scope === 'all' && ph.jobsToList ? html`<span>${kdPlural(ph.jobsToList, 'folder')} still to read</span>` : null}
           ${stageWords.length ? html`<span>${stageWords.join(', ')}</span>` : null}
         </div>
+        ${ph.check ? html`<p class="kd-fold__hint">${pjCheckWords(ph.check)}</p>` : null}
         ${notices ? html`<p class="kd-fold__hint">${notices.error ? `Who JobTread tells about new files couldn’t be read (${notices.error}).` : notices.subscribed?.length ? `JobTread tells these people about each new file on a job: ${notices.subscribed.join(', ')}.` : 'Nobody is set up in JobTread to hear about new files on a job, so the copying notifies no one.'}</p>` : null}
         ${ph.lastError ? html`<p class="kd-fold__err">Last problem (${kdFoldWhen(ph.lastError.at)}): ${ph.lastError.error}</p>` : null}
         ${failed && ph.failed?.length ? html`<p class="kd-fold__err">${ph.failed.map((f) => `${f.name}: ${f.error || 'JobTread refused'}`).join('; ')}</p>` : null}
@@ -11741,7 +11760,39 @@
           ${scope !== 'all' && copied ? html`<button type="button" class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => run('photos', { action: 'photos', scope: 'all' })}>Copy every job’s photos</button>` : null}
           ${scope ? html`<button type="button" class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => run('photos', { action: 'photos', scope: 'off' })}>Stop</button>` : null}
         </div>
+        ${ph.had?.jobs ? html`<${PastPhotosHad} had=${ph.had} on=${scope === 'all'} busy=${busy} run=${run} />` : null}
       </section>`;
+    }
+
+    // The pages whose job JobTread already had: each folder compared with JobTread first, only the new photos copied
+    function PastPhotosHad({ had, on, busy, run }) {
+      const b = had.by || {};
+      const same = b['in-jobtread'] || 0, held = b.held || 0, waiting = b.listed || 0, copied = b.copied || 0, failed = b.failed || 0, maybe = b.maybe || 0;
+      const fresh = held + waiting + copied + failed;
+      const status = had.compared < had.jobs
+        ? `${had.compared} of ${kdPlural(had.jobs, 'job')} compared${on && had.next ? `, ${had.next} now` : ''}`
+        : `All ${kdPlural(had.jobs, 'job')} compared`;
+      const copying = had.scope === 'all' ? 'copying the new ones to every job' : had.scope === 'first' ? `copying ${had.first?.name || 'the first one'}’s new ones first` : null;
+      return html`<div class="pj-had">
+        <h4>Jobs JobTread already had</h4>
+        <p class="kd-fold__hint">These pages already had their job, so each folder is compared with what JobTread holds on the job and its customer before anything is copied. A photo counts as already there when it’s the same file, was taken the same second on the same camera (a CompanyCam copy keeps that, not the name), or has the same name. A photo the same size as one added from JobTread’s phone app (which keeps no camera time and gives it a random name) might be there too, so it stays in Drive for a person to look at. Only the new ones are copied.</p>
+        <div class="kd-fold__done">
+          <span>${status}</span>
+          ${same || fresh ? html`<span>${same.toLocaleString()} already in JobTread, ${fresh.toLocaleString()} new${maybe ? `, ${maybe} that might be (left in Drive to look at)` : ''}</span>` : null}
+          ${copying || copied || waiting ? html`<span>${copying ? `${copying[0].toUpperCase()}${copying.slice(1)}: ` : ''}${copied.toLocaleString()} copied, ${(waiting + held).toLocaleString()} waiting${failed ? `, ${failed} couldn’t be copied` : ''}</span>` : null}
+        </div>
+        ${had.rows?.length ? html`<ul class="kd-fold-list pj-had__list">${had.rows.map((r) => html`<li key=${r.key}><strong>${r.name}</strong> <span class="text-muted">${r.note || ''}</span></li>`)}</ul>` : null}
+        ${had.named?.length ? html`<p class="kd-fold__hint"><strong>Folders named in Photo folders to name:</strong> each one’s photos are compared with that page’s job, and the new ones copied the same way.</p>
+          <ul class="kd-fold-list pj-had__list">${had.named.map((n) => html`<li key=${n.folder}><strong>${n.name || 'No page'}</strong> <span class="text-muted">folder “${n.folder}”: ${n.note}</span></li>`)}</ul>` : null}
+        ${had.maybe?.length ? html`<details class="pj-had__maybe"><summary>The ${kdPlural(had.maybe.length, 'photo')} that might be there, left in Drive</summary>
+          <p class="kd-fold__hint">Each is the same size as a photo added to the job from JobTread’s phone app, which keeps no camera time, so only a look can say. Open one in Drive beside the job’s photos in JobTread.</p>
+          <ul class="kd-fold-list pj-had__list">${had.maybe.map((m) => html`<li key=${m.drive_id}><strong>${m.job}</strong> <a href=${`https://drive.google.com/file/d/${m.drive_id}/view`} target="_blank" rel="noopener">${m.name}</a> <span class="text-muted">${m.path || ''}</span></li>`)}</ul></details>` : null}
+        <div class="kd-fold__form">
+          ${!had.scope && held && had.held ? html`<button type="button" class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => run('photos', { action: 'photos', scope: 'had-first' })}>Copy ${had.held}’s new photos first</button>` : null}
+          ${had.scope === 'first' && copied ? html`<button type="button" class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => run('photos', { action: 'photos', scope: 'had-all' })}>Copy every job’s new photos</button>` : null}
+          ${had.scope ? html`<button type="button" class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => run('photos', { action: 'photos', scope: 'had-off' })}>Stop</button>` : null}
+        </div>
+      </div>`;
     }
 
     function PastJobsDialog({ data, onChange, onClose, addToast }) {
@@ -11797,7 +11848,7 @@
       const toolbarRef = useRef(null);
       const [stuck, setStuck] = useState(false);
       // Profiles deleted lately, to bring back
-      // Dropbox folders that match no kid page, for a person to name
+      // Makeover photo folders that match no kid page, for a person to name
       const [folders, setFolders] = useState({ folders: [], kids: [] });
       const [naming, setNaming] = useState(false);
       useEffect(() => {
@@ -12072,8 +12123,8 @@
 
         ${foldersLeft ? html`<div class="kd-tidy-banner kd-fold-banner" role="note">
           <div class="kd-tidy-banner__text">
-            <strong>Dropbox folders to name</strong>
-            <span>${kdPlural(foldersLeft, 'folder')} of makeover photos in Dropbox ${foldersLeft === 1 ? 'matches' : 'match'} no kid page. Say whose each one is before the photos move to JobTread.</span>
+            <strong>Photo folders to name</strong>
+            <span>${kdPlural(foldersLeft, 'folder')} of makeover photos in Drive ${foldersLeft === 1 ? 'matches' : 'match'} no kid page. Say whose each one is, and its photos go to that kid’s JobTread job.</span>
           </div>
           <button type="button" class="btn btn-ghost btn-sm" onClick=${() => setNaming(true)}>${kdIcon.check} Name them…</button>
         </div>` : null}
@@ -14989,7 +15040,7 @@
           onClose=${() => setStreamPick(null)}
           onPick=${(v) => { set(streamPick === 'reveal' ? { revealVideoUrl: v.watch } : { streamVideoId: v.uid }); setStreamPick(null); }} />` : null}
         ${showPreview ? html`<${PagePreview} kind="kid" item=${record} slug=${slug} dirty=${dirty}
-          otherSlugs=${existingSlugs} buildOpts=${{ confirmed: !!reveal?.confirmed }} onClose=${() => setShowPreview(false)} />` : null}
+          otherSlugs=${existingSlugs} buildOpts=${{ confirmed: !!reveal?.confirmed, partners }} onClose=${() => setShowPreview(false)} />` : null}
         <datalist id="kd-plan-captions">${KD_PLAN_CAPTIONS.map((c) => html`<option value=${c} />`)}</datalist>
 
         <nav class="breadcrumb" aria-label="Breadcrumb">
@@ -20505,6 +20556,8 @@ ${sections || '<p>No one yet.</p>'}
       const [show, setShow] = useState(true);
       const [busy, setBusy] = useState(null);       // { at, of }
       const [done, setDone] = useState({});         // slug → 'ok' | error message
+      const [notes, setNotes] = useState({});       // slug → the server's note on the email saved (tsSavePersonEmail)
+      const [what, setWhat] = useState({});         // slug → what was done ('Added' | 'Email saved'), kept once the list reloads
       const plan = useMemo(() => tsPlanPeopleList(tsParsePeopleList(text), team, group, emails), [text, team, group, emails]);
       const todo = plan.filter((p) => p.act !== 'skip' && done[p.slug] !== 'ok');
       const adds = todo.filter((p) => p.act === 'add').length;
@@ -20513,6 +20566,8 @@ ${sections || '<p>No one yet.</p>'}
       const go = async () => {
         let order = team.filter((t) => t.group === group).reduce((m, t) => Math.max(m, Number(t.order) || 0), -1) + 1;
         const result = { ...done };
+        const said = { ...notes };
+        const did = { ...what };
         let added = 0;
         let emailed = 0;
         for (const [i, p] of todo.entries()) {
@@ -20530,30 +20585,41 @@ ${sections || '<p>No one yet.</p>'}
               added++;
             }
             if (p.email) {
-              const r = await fetch('/api/reveal-invites-admin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ boardEmail: { slug: p.slug, email: p.email } }) });
-              const d = await r.json().catch(() => ({}));
-              if (!r.ok || !d.ok) throw new Error(p.act === 'add' ? `Added, but the email didn’t save (${d.error || `status ${r.status}`})` : d.error || `status ${r.status}`);
+              // (People's one save of a private email, as the one-person editor's: its note, about an address that isn't
+              // an Advisory Board member's own, is kept and said, never dropped: Advisory Board QA round 27)
+              const d = await tsSavePersonEmail(p.slug, p.email);
+              if (!d.ok) throw new Error(p.act === 'add' ? `Added, but the email didn’t save (${d.error})` : d.error);
+              if (d.note) said[p.slug] = d.note;
               if (p.act === 'email') emailed++;
             }
             result[p.slug] = 'ok';
+            did[p.slug] = p.act === 'add' ? 'Added' : 'Email saved';
           } catch (e) { result[p.slug] = e.message; }
           setDone({ ...result });
+          setNotes({ ...said });
+          setWhat({ ...did });
         }
         setBusy(null);
         // The list behind (and this plan) catch up with what was saved
         if (Object.values(result).includes('ok')) onChanged?.();
         const failed = todo.filter((p) => result[p.slug] !== 'ok');
-        const said = [added && `${nouns(added)} added`, emailed && `${pplPlural(emailed, 'email')} saved`].filter(Boolean).join(', ');
+        const summary = [added && `${nouns(added)} added`, emailed && `${pplPlural(emailed, 'email')} saved`].filter(Boolean).join(', ');
+        const noted = todo.filter((p) => result[p.slug] === 'ok' && said[p.slug]).map((p) => said[p.slug]);
         if (!failed.length) {
-          addToast(`${said || 'Done'}.${added && show ? ' They’re on the site after you publish.' : added ? ' They stay hidden until you turn on Show on the site.' : ''}`, 'success');
-          onDone();
+          const end = tsSavedWords(`${summary || 'Done'}.${added && show ? ' They’re on the site after you publish.' : added ? ' They stay hidden until you turn on Show on the site.' : ''}`, noted);
+          addToast(end.words, end.tone);
+          // (a note to read: the list stays open with it on each row, so nothing said is only in a toast that fades)
+          if (!noted.length) onDone();
           return;
         }
-        addToast(`${said ? `${said}. ` : ''}${pplPlural(failed.length, 'line')} didn’t go through. They’re marked in the list.`, 'error');
+        addToast(tsSavedWords(`${summary ? `${summary}. ` : ''}${pplPlural(failed.length, 'line')} didn’t go through. They’re marked in the list.`, noted).words, 'error');
       };
       const stateOf = (p) => {
         const d = done[p.slug];
-        if (p.act !== 'skip' && d === 'ok') return { tone: 'done', label: p.act === 'add' ? 'Added' : 'Email saved' };
+        // (what was saved, with the server's note on an email that isn't the member's own, stays on its row once the
+        // list behind has caught up and calls it "Already here")
+        if (d === 'ok' && notes[p.slug]) return { tone: 'warn', label: what[p.slug] || (p.act === 'add' ? 'Added' : 'Email saved'), note: notes[p.slug].replace(/^Saved\.\s*/, '') };
+        if (d === 'ok' && (p.act !== 'skip' || what[p.slug])) return { tone: 'done', label: what[p.slug] || (p.act === 'add' ? 'Added' : 'Email saved') };
         if (p.act !== 'skip' && d) return { tone: 'warn', label: d };
         return { tone: p.act === 'skip' ? 'quiet' : p.act === 'add' ? 'add' : 'quiet', label: p.note };
       };
@@ -20567,7 +20633,7 @@ ${sections || '<p>No one yet.</p>'}
           <div class="form-group u-m-0">
             <label class="form-label" for="ppl-paste">Names and emails</label>
             <textarea id="ppl-paste" data-autofocus class="form-input" rows="7" spellcheck=${false} value=${text} disabled=${!!busy}
-              placeholder=${'Jane Smith: jane@example.com\nSam Lee, sam@company.com'} onInput=${(e) => { setText(e.target.value); setDone({}); }}></textarea>
+              placeholder=${'Jane Smith: jane@example.com\nSam Lee, sam@company.com'} onInput=${(e) => { setText(e.target.value); setDone({}); setNotes({}); setWhat({}); }}></textarea>
           </div>
           ${plan.length ? html`
             <div class="ppl-paste__sum" aria-live="polite">
@@ -20577,9 +20643,9 @@ ${sections || '<p>No one yet.</p>'}
             <ul class="ppl-paste__rows" aria-label="What Add will do">
               ${plan.map((p, i) => {
                 const st = stateOf(p);
-                return html`<li key=${`${i}-${p.slug}`} class=${`ppl-paste__row${p.act === 'skip' ? ' is-skip' : ''}`}>
+                return html`<li key=${`${i}-${p.slug}`} class=${`ppl-paste__row${p.act === 'skip' && done[p.slug] !== 'ok' ? ' is-skip' : ''}`}>
                   <span class="ppl-avatar ppl-avatar--initials" aria-hidden="true">${pplInitials(p.name)}</span>
-                  <div class="ppl-paste__who"><strong>${p.name || p.line}</strong>${p.email ? html`<small>${p.email}</small>` : null}</div>
+                  <div class="ppl-paste__who"><strong>${p.name || p.line}</strong>${p.email ? html`<small>${p.email}</small>` : null}${st.note ? html`<p class="ppl-paste__note">${st.note}</p>` : null}</div>
                   <span class=${`ppl-chip ppl-paste__state ppl-chip--${st.tone}`}>${st.tone === 'warn' ? pplIcon.alert : st.tone === 'done' ? pplIcon.check : null}${st.label}</span>
                 </li>`;
               })}
@@ -21165,9 +21231,9 @@ ${sections || '<p>No one yet.</p>'}
         }
         if (emailDirty) {
           try {
-            const r = await fetch('/api/reveal-invites-admin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ boardEmail: { slug: rec.slug, email: emailClean } }) });
-            const d = await r.json().catch(() => ({}));
-            if (!r.ok || !d.ok) throw new Error(d.error || `status ${r.status}`);
+            // (People's one save of a private email: tsSavePersonEmail, as Paste a list's)
+            const d = await tsSavePersonEmail(rec.slug, emailClean);
+            if (!d.ok) throw new Error(d.error);
             setEmail(null);
             reloadEmails();
             // (an Advisory Board member's email that isn't their own, a SOARD group inbox or staff address: saved, and the
@@ -27416,7 +27482,16 @@ ${sections || '<p>No one yet.</p>'}
       const mine = useMemo(() => personOfIdentity(me, team), [me, team]);
       const boardAdmin = boardAdminGate.use();
       // Board members sign in with the same code; every admin API refuses them, so their page is the board's
-      useEffect(() => { if (me?.email && !/@soardcharity\.com$/i.test(me.email)) location.replace('/admin/board/'); }, [me]);
+      // Someone who signs in for Photos & Videos only (any address, a soardcharity.com one too): its own page
+      useEffect(() => {
+        if (!me?.email) return;
+        const staffMail = /@soardcharity\.com$/i.test(me.email);
+        fetch('/api/media-admin?me=1', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+          .then((j) => {
+            if (j?.me?.role === 'media') location.replace('/admin/media/');
+            else if (!staffMail) location.replace('/admin/board/');
+          });
+      }, [me]);
       // Everyone who shows who did something (audit log, Dashboard, Publish) reads People from here
       useEffect(() => { setPeopleList(team); }, [team]);
       const myPhoto = mine?.photo ? pplPhoto(mine, 56) : '';
@@ -27749,8 +27824,7 @@ ${sections || '<p>No one yet.</p>'}
             return html`<${DemoDayPage} addToast=${addToast} />`;
 
           case 'media':
-            return html`<${MediaLazy} addToast=${addToast} kids=${kids} events=${events} communityProjects=${communityProjects}
-              listsReady=${!loading || kids.length > 0} />`;
+            return html`<${MediaLazy} addToast=${addToast} />`;
 
           case 'families':
             return html`<${FamiliesLazy} addToast=${addToast} />`;

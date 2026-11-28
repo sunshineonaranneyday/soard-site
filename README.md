@@ -218,6 +218,10 @@ All endpoints run as Cloudflare Workers Functions under `/api/`. Admin endpoints
 | `/api/upload-video` | POST | Upload to Cloudflare Stream |
 | `/api/upload-file` | POST | Upload to R2 |
 | `/api/media-admin` | GET | Admin → Photos & Videos: the reveal schedule, live reveals and their Reels, video lengths, an MP4 made on request |
+| `/api/media-inbox` | POST | Public, signed by the email Worker (workers/media-inbox): an email to photos@sunshineonaranneyday.com came in |
+| `/api/media-text` | POST | Public, signed by Twilio: a photo or video texted to SOARD Photos' number |
+| `/api/media-file` | GET | Public, a signed six-hour link: a sent-in video's original, for Stream to copy |
+| `/api/media-thumb` | GET | A Drive archive photo's or a sent-in photo's picture, for someone who may see it |
 | `/api/media-download` | GET/POST | Admin → Photos & Videos downloads: a photo full size (no location data), a video as an MP4, an album or the photos picked as one ZIP. Only what the public pages show |
 | `/api/generate` | POST | AI content generation |
 | `/api/press-scan` | POST | Import press mentions |
@@ -247,6 +251,8 @@ The admin panel can also trigger deploys after content changes via the `/api/dep
 | `VENDOR_FILES` | R2 Bucket | soard-vendor-docs (private) |
 | `APPLICANT_FILES` | R2 Bucket | soard-applicant-files (private) |
 | `BOARD_FILES` | R2 Bucket | soard-board-files (private) |
+| `MEDIA_FILES` | R2 Bucket | soard-media (private): photos and videos the team emails or texts in |
+| `MEDIA_WORKER` | Service | The email Worker soard-media-inbox (workers/media-inbox): makes each sent-in photo's copies with Cloudflare's Images binding, which Pages doesn't offer |
 | `AI` | Workers AI | — |
 
 ### Environment Variables (CF Pages Dashboard)
@@ -263,6 +269,7 @@ The admin panel can also trigger deploys after content changes via the `/api/dep
 | `SLACK_BOT_TOKEN` | No | The site's Slack app (`xoxb-…`; scopes `chat:write`, `chat:write.public`, `channels:read`, `groups:read`). Reveals → Settings → Alerts picks two channels: Good news (gifts, new applications, reveals going live) and Needs attention (problems, which thread and turn ✅ when fixed; live failures add @here). With only Good news picked, everything goes there |
 | `SLACK_WEBHOOK_URL` | No | Older incoming webhook, used only when the Slack app isn't set or can't post |
 | `SLACK_SIGNING_SECRET` | No | The Slack app's signing secret. When set, `/api/slack-actions` (the app's Interactivity Request URL, which answers button clicks so Slack shows no warning mark) refuses unsigned requests |
+| `MEDIA_INBOX_SECRET` | For photos@ | Shared with the email Worker soard-media-inbox (its own secret, same value): signs its word that an email came in, and the links Stream copies sent-in videos by |
 | `ZEFFY_WEBHOOK_SECRET` | No | Zeffy's `whsec_…` signing secret for `/api/zeffy-webhook` (each gift is posted to #team-everyone by the Slack app, `SLACK_BOT_TOKEN`) |
 | `ZEFFY_API_KEY` | No | Zeffy API key: the 15-minute catch-up check for gifts the webhook missed |
 | `KIT_FORM_ID` | No | Also add new subscribers to this Kit form (opt-in rules/automations apply) |

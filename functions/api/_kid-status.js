@@ -43,6 +43,7 @@ import { logAudit, diffJson } from './_audit.js';
 import { recordVersion } from './_content-history.js';
 import { sendEmails, slackPost, emailConfigured } from './_broadcast-notify.js';
 import { slackCard } from './_slack-cards.js';
+import { REVEAL_DAYS_KEY } from './_reveal-days.js';
 import { syncJobCovers } from './_job-covers.js';
 import { runProjectEmails } from './_project-emails.js';
 
@@ -142,8 +143,8 @@ export function revealDayOf(job, today) {
   return days.length ? days[days.length - 1] : null;
 }
 
-/** The kids' reveal days the sweep keeps, { slug: 'YYYY-MM-DD' } (the build reads the same row) */
-export const REVEAL_DAYS_KEY = 'reveal_days';
+/** The kids' reveal days the sweep keeps, { slug: 'YYYY-MM-DD' } (the build and Photos & Videos read the same row: ./_reveal-days.js) */
+export { REVEAL_DAYS_KEY };
 
 /** Each linked kid's reveal day, kept with the ones known before: true when one is new or moved */
 async function keepRevealDays(DB, links, records, now) {
