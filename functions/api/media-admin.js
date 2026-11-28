@@ -143,8 +143,8 @@ async function home(env, context) {
     return ok({ me, activity, albums: cards, totals });
   }
   const [facts, people, access] = await Promise.all([indexFacts(env.DB), listPeople(env.DB), accessStatus(env).catch(() => null)]);
-  // (Send photos in shows once its bucket and the Images binding are there: email and text intake, ./_media-inbox.js)
-  const inbox = { ready: !!(env.MEDIA_FILES && env.IMAGES) };
+  // (Send photos in shows once its bucket and the email Worker that makes photos' copies are bound: ./_media-inbox.js)
+  const inbox = { ready: !!(env.MEDIA_FILES && env.MEDIA_WORKER) };
   return ok({ me, activity, albums: cards, totals, facts, people, inbox, access: access ? { ok: !!access.ok, attached: !!access.attached, configured: !!access.configured, error: access.error || null } : null, page: MEDIA_PAGE });
 }
 
@@ -243,7 +243,7 @@ export async function onRequestGet(context) {
       if (!staff) return fail('Only staff see what’s sent in', 403);
       const [settings, senders, messages, text] = await Promise.all([readSettings(env.DB), listSenders(env.DB), listMessages(env.DB), textNumberStatus(env).catch(() => ({ set: false }))]);
       return ok({
-        address: ADDRESS, emailReady: !!(env.MEDIA_FILES && env.MEDIA_INBOX_SECRET && env.IMAGES), number: settings.number || null, text,
+        address: ADDRESS, emailReady: !!(env.MEDIA_FILES && env.MEDIA_INBOX_SECRET && env.MEDIA_WORKER), number: settings.number || null, text,
         replies: !!settings.replies, wording: { filed: replyText({ files: 3, album: 'kid:colin' }, { albumName: 'Colin' }), unfiled: replyText({ files: 3, album: INBOX_ALBUM }), empty: replyText({ files: 0 }) },
         senders, messages,
       });

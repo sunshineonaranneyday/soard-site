@@ -1,5 +1,5 @@
 /**
- * soard-media-inbox: photos@sunshineonaranneyday.com
+ * soard-media-inbox: photos@sunshineonaranneyday.com, and the copies of each photo sent in
  * ===========================================================================
  * Peter, Nov 26 2026: "i want my team to either email or text", "no
  * patches,no shortcuts". The team emails photos and videos here; they land in
@@ -16,10 +16,14 @@
  *      of "<time>.<key>" with MEDIA_INBOX_SECRET) and waits while the website
  *      takes it in. If the website doesn't answer, the message is still in the
  *      bucket and the website's minute heartbeat picks it up.
+ * It also makes each sent-in photo's copies when the website asks (fetch,
+ * ./previews.js): Cloudflare's Images binding is a Worker's, not a website's.
  * A message too big for email (over 25 MB) never reaches here: Cloudflare
  * returns it to the sender. Phones send big videos as links instead (Mail
  * Drop), which the website fetches.
  */
+
+import { makePreviews, previewAsk } from './previews.js';
 
 const enc = new TextEncoder();
 
@@ -53,6 +57,22 @@ export async function tell(env, key, fetchImpl = fetch, now = Date.now()) {
 }
 
 export default {
+  /**
+   * The website's one ask (its service binding MEDIA_WORKER; this Worker has no address anyone else can reach): make a
+   * photo's copies, POST /previews { key, id } → { ok } (./previews.js)
+   */
+  async fetch(request, env) {
+    if (request.method !== 'POST' || new URL(request.url).pathname !== '/previews') return new Response('Not found', { status: 404 });
+    const ask = previewAsk(await request.json().catch(() => null));
+    if (!ask) return Response.json({ ok: false, error: 'Not an original in the bucket' }, { status: 400 });
+    try {
+      await makePreviews(env, ask.key, ask.id);
+      return Response.json({ ok: true });
+    } catch (e) {
+      return Response.json({ ok: false, error: String(e?.message || e).slice(0, 200) }, { status: 500 });
+    }
+  },
+
   async email(message, env) {
     const key = await keep(env, message);
     try {

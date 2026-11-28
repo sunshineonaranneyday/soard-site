@@ -32,6 +32,7 @@ import { answerOf } from './_vendor-read.js';
 import { driveToken } from './_past-photos.js';
 import { norm, ensureMediaIndex } from './_media-index.js';
 import { CF_HASH } from '../../public/admin/media-shared.js';
+import { previewKey } from '../../workers/media-inbox/src/previews.js';
 
 const iso = (t = Date.now()) => new Date(t).toISOString();
 const MAX_TRIES = 3;
@@ -69,7 +70,7 @@ export async function pictureOf(env, row, { fetchImpl = fetch, now = Date.now() 
   const ref = rest.join(':');
   let res;
   if (row.source === 'inbox') {
-    const pic = await env.MEDIA_FILES?.get(`previews/${ref}/2000.jpg`);
+    const pic = await env.MEDIA_FILES?.get(previewKey(ref, '2000'));
     if (!pic) throw new Error('its copy isn’t made yet');
     return { bytes: new Uint8Array(await pic.arrayBuffer()), type: 'image/jpeg' };
   }

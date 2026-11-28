@@ -30,7 +30,8 @@
  *      document) is left out and said so.
  *   3. Each one kept exactly as sent: the original in SOARD's own private
  *      bucket (MEDIA_FILES originals/…). Photos also get their copies made by
- *      Cloudflare's Images binding (IMAGES): a small one and a large one to
+ *      Cloudflare's Images binding, in the email Worker (MEDIA_WORKER,
+ *      workers/media-inbox/src/previews.js): a small one and a large one to
  *      look at, and a full-size JPEG to download, all with nothing of where it
  *      was taken in them. Videos also go to Stream, for playing and an MP4
  *      download that carries no location.
@@ -62,6 +63,7 @@ import { DRIVE_READ_SCOPE } from './_drive-search.js';
 import { guessFromName, jpegFacts, heicExifPlace, heicExifFacts, movieSpot, homesAt } from '../../public/admin/kid-guess.js';
 import { ensureMediaIndex, writeItems, finish, loadContext, kindOf, norm, libName } from './_media-index.js';
 import { STREAM_CODE } from '../../public/admin/media-shared.js';
+import { previewKey } from '../../workers/media-inbox/src/previews.js';
 
 export const ADDRESS = 'photos@sunshineonaranneyday.com';
 export const INBOX_ALBUM = 'lib:inbox';
@@ -364,7 +366,7 @@ const twilioAuth = (env) => `Basic ${btoa(`${env.TWILIO_ACCOUNT_SID}:${env.TWILI
 // ─── Keeping one file ──────────────────────────────────────────────
 
 const extOf = (type, name) => (String(name).match(/\.([a-z0-9]{2,5})$/i)?.[1] || ({ 'image/jpeg': 'jpg', 'image/heic': 'heic', 'image/png': 'png', 'video/quicktime': 'mov', 'video/mp4': 'mp4', 'video/3gpp': '3gp' })[String(type).toLowerCase()] || 'bin').toLowerCase();
-export const previewKey = (id, size) => `previews/${id}/${size}.jpg`;
+export { previewKey };
 
 /**
  * One file kept: the original in MEDIA_FILES, a photo's copies made (600, 2000, full size: JPEG, no location), a
@@ -409,11 +411,10 @@ export async function keepFile(env, file, { messageId, fetchImpl = fetch, now = 
   const out = { id, key, kind, size: file.size || bytes.length, facts, previews: false, uid: null, error: null };
   if (kind === 'photo') {
     try {
-      for (const [size, opts] of [['600', { width: 600, height: 600, fit: 'scale-down' }], ['2000', { width: 2000, height: 2000, fit: 'scale-down' }], ['full', { width: 12000, height: 12000, fit: 'scale-down' }]]) {
-        const src = (await env.MEDIA_FILES.get(key)).body;
-        const img = await env.IMAGES.input(src).transform(opts).output({ format: 'image/jpeg', quality: size === 'full' ? 95 : 82 });
-        await env.MEDIA_FILES.put(previewKey(id, size), img.response().body, { httpMetadata: { contentType: 'image/jpeg' } });
-      }
+      // Made by the email Worker, which has Cloudflare's Images binding (workers/media-inbox/src/previews.js)
+      const res = await env.MEDIA_WORKER.fetch('https://soard-media-inbox/previews', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key, id }) });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok || !j.ok) throw new Error(j.error || `the media Worker answered ${res.status}`);
       out.previews = true;
     } catch (e) {
       out.error = `Its copies couldn’t be made: ${String(e.message || e).slice(0, 120)}`;

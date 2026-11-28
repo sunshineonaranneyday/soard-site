@@ -1,8 +1,9 @@
-# soard-media-inbox: photos@sunshineonaranneyday.com, SOARD Photos & Videos' email address (src/index.js says what it does).
+# soard-media-inbox: photos@sunshineonaranneyday.com, SOARD Photos & Videos' email address, and the maker of each
+# sent-in photo's copies (src/index.js says what it does).
 # Deployed on its own, apart from the website:   cd workers/media-inbox && npx wrangler deploy
 # Cloudflare Email Routing hands it every message to photos@ (the route: Email → Routing rules → photos@ → this Worker).
 # Its one key is a Worker secret, never in this file: MEDIA_INBOX_SECRET, the same as the website's (Cloudflare Pages →
-# soard → Settings → Variables), set with:   npx wrangler secret put MEDIA_INBOX_SECRET
+# soard-site → Settings → Variables), set with:   npx wrangler secret put MEDIA_INBOX_SECRET
 name = "soard-media-inbox"
 main = "src/index.js"
 compatibility_date = "2026-09-01"
@@ -18,6 +19,11 @@ SITE = "https://sunshineonaranneyday.com"
 [[r2_buckets]]
 binding = "MEDIA_FILES"
 bucket_name = "soard-media"
+
+# Cloudflare's Images binding: each sent-in photo's copies (src/previews.js), made when the website asks through its
+# service binding MEDIA_WORKER. Pages doesn't offer this binding, so the website can't make them itself
+[images]
+binding = "IMAGES"
 
 [observability]
 enabled = true

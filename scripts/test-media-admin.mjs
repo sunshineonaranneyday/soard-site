@@ -220,7 +220,10 @@ await DB.prepare("INSERT INTO site_config VALUES ('reveals', ?, '')").bind(JSON.
 let made = 0;
 const IMAGES_BINDING = { input(stream) { let opts = {}; return { transform(o) { opts = o; return this; }, async output() { await new Response(stream).arrayBuffer(); const pic = await picture(`sent-${++made}`, Math.min(1600, opts.width || 600), true); return { response: () => new Response(pic, { headers: { 'Content-Type': 'image/jpeg' } }) }; } }; } };
 const env = { DB, CF_ACCOUNT_ID: 'acct', CF_IMAGES_TOKEN: 'img', CF_STREAM_TOKEN: 'st', YOUTUBE_API_KEY: 'yt', GOOGLE_CALENDAR_KEY: SERVICE_ACCOUNT, JOBTREAD_GRANT_KEY: 'jt',
-  MEDIA_FILES: createR2(), IMAGES: IMAGES_BINDING, MEDIA_INBOX_SECRET: 'walk-secret', TWILIO_ACCOUNT_SID: `AC${'a'.repeat(32)}`, TWILIO_AUTH_TOKEN: 'tw' };
+  MEDIA_FILES: createR2(), MEDIA_INBOX_SECRET: 'walk-secret', TWILIO_ACCOUNT_SID: `AC${'a'.repeat(32)}`, TWILIO_AUTH_TOKEN: 'tw' };
+// The email Worker that makes a photo's copies, bound as MEDIA_WORKER: its own code with the Images stand-in
+const { default: mediaWorker } = await import('../workers/media-inbox/src/index.js');
+env.MEDIA_WORKER = { fetch: (url, init) => mediaWorker.fetch(new Request(url, init), { MEDIA_FILES: env.MEDIA_FILES, IMAGES: IMAGES_BINDING }) };
 globalThis.FixedLengthStream ||= class { constructor() { const t = new TransformStream(); this.readable = t.readable; this.writable = t.writable; } };
 {
   const ctx = await IX.loadContext(DB);

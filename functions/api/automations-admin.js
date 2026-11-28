@@ -503,7 +503,7 @@ export async function gatherFacts(env, { fetchImpl = fetch, now = Date.now() } =
   return {
     checkedAt: new Date(now).toISOString(),
     env: envFacts(env),
-    bindings: { db: !!env.DB, files: !!env.FILES, vendorFiles: !!env.VENDOR_FILES, applicantFiles: !!env.APPLICANT_FILES, boardFiles: !!env.BOARD_FILES, mediaFiles: !!env.MEDIA_FILES, images: !!env.IMAGES, ai: !!env.AI, hub: !!env.LIVE_HUB },
+    bindings: { db: !!env.DB, files: !!env.FILES, vendorFiles: !!env.VENDOR_FILES, applicantFiles: !!env.APPLICANT_FILES, boardFiles: !!env.BOARD_FILES, mediaFiles: !!env.MEDIA_FILES, mediaWorker: !!env.MEDIA_WORKER, ai: !!env.AI, hub: !!env.LIVE_HUB },
     media: await mediaFacts(env).catch(() => null),
     broadcast: broadcastFacts(ok(cfg), alertTexts),
     health: healthFacts(ok(health)),
@@ -708,7 +708,7 @@ async function mediaFacts(env) {
   const sources = Object.fromEntries(Object.entries(facts.sources || {}).map(([k, v]) => [k, { doneAt: v.doneAt || null, error: v.error || null, reading: v.cursor != null }]));
   return {
     sources, undescribed: facts.undescribed, unchecked: facts.unchecked,
-    email: { ready: !!(env.MEDIA_FILES && env.MEDIA_INBOX_SECRET && env.IMAGES) },
+    email: { ready: !!(env.MEDIA_FILES && env.MEDIA_INBOX_SECRET && env.MEDIA_WORKER) },
     text: { number: settings.number || null }, replies: !!settings.replies, held: held?.n || 0,
   };
 }

@@ -23,7 +23,7 @@ crons = ["*/15 * * * *"]
 CF_ACCOUNT_ID = "116afe32d02c61855e5716424d3c2c22"
 DATABASES = '[{"name":"soard-db","id":"71ac037d-2682-4336-9cf7-234e97c5b462","label":"SOARD website"},{"name":"sunnyandranney-db","id":"a3fbfba9-569c-4dae-af1a-4a1f290963f7","label":"Sunny & Ranney store","quiet":false}]'
 REPOS = '["sunshineonaranneyday/soard-site","sunshineonaranneyday/sunnyandranney-site","sunshineonaranneyday/sunnyandranney-medusa"]'
-R2_BUCKETS = '["soard-files","soard-vendor-docs"]'
+R2_BUCKETS = '["soard-files","soard-vendor-docs","soard-media"]'
 # The second of each minute soard-db is quiet: the site's minute jobs write from about :03 to :27
 QUIET_SECOND = "28"
 

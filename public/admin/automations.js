@@ -1275,6 +1275,10 @@ const MAP = { t: 'SOARD', children: [
           does: 'The board’s and the Advisory Board’s meeting files, signed copies and documents. It has no public address: a file opens only through a signed-in page.',
           touches: ['Cloudflare R2'], where: 'soard-board-files (binding BOARD_FILES) · boardFiles() in functions/api/_board.js', links: [{ label: 'Open R2', href: CF('/r2/overview') }],
           live: (f) => (!f.bindings || !('boardFiles' in f.bindings) ? null : f.bindings.boardFiles ? ON() : ATTN('The BOARD_FILES binding is missing, so board papers go to the public files bucket.')) },
+        { t: 'Photos & Videos bucket (R2)', s: 'live', k: 'link',
+          does: 'The photos and videos the team emails or texts in: each email as it came, each original as sent, and the copies made of each photo to look at and download. It has no public address: a file opens only through a signed-in page.',
+          touches: ['Cloudflare R2'], where: 'soard-media (binding MEDIA_FILES) · functions/api/_media-inbox.js', links: [{ label: 'Open R2', href: CF('/r2/overview') }],
+          live: (f) => (!f.bindings || !('mediaFiles' in f.bindings) ? null : f.bindings.mediaFiles ? ON() : ATTN('The MEDIA_FILES binding is missing, so photos sent in can’t be kept.')) },
       ]},
       { t: 'Photos & Videos', children: [
         { t: 'Every photo and video, in one index', s: 'live', k: 'link',
@@ -1287,6 +1291,17 @@ const MAP = { t: 'SOARD', children: [
             if (bad.length) return ATTN(`${bad.map(([k]) => k).join(', ')} couldn’t be read: ${bad[0][1].error}`);
             return ON();
           } },
+        { t: 'photos@sunshineonaranneyday.com', s: 'live', k: 'link',
+          does: 'The team emails photos and videos here (attached, or as Mail Drop links for big videos) and they land in Photos & Videos, filed by the kid or event named in the subject, else where and when they were taken. Cloudflare Email Routing hands each message to SOARD’s own email Worker, which keeps it exactly as it came and tells the site. The same Worker makes each photo’s copies (Cloudflare Images, which a website on Pages can’t use) when the site asks.',
+          touches: ['Cloudflare Email Routing', 'Cloudflare R2', 'Cloudflare Images', 'Cloudflare Stream'], where: 'Worker soard-media-inbox (workers/media-inbox) · functions/api/media-inbox.js, _media-inbox.js',
+          info: 'Only anyone at soardcharity.com, and the people on Photos & Videos → Send photos in → Who can send, are filed; anything else waits there for a look. Its key is MEDIA_INBOX_SECRET, the same on the Worker and the site.',
+          links: [{ label: 'Email Routing', href: 'https://dash.cloudflare.com/?to=/:account/sunshineonaranneyday.com/email/routing/routes' }],
+          live: (f) => (!f.media ? null : f.media.email.ready ? (f.media.held ? ATTN(`${f.media.held} message${f.media.held === 1 ? '' : 's'} from people not on the list waiting for a look (Photos & Videos → Send photos in).`) : ON()) : ATTN('Not connected: the MEDIA_FILES bucket, the MEDIA_WORKER binding (the email Worker) or MEDIA_INBOX_SECRET is missing.')) },
+        { t: 'SOARD Photos’ text number', s: 'live', k: 'link',
+          does: 'The team texts photos and videos to SOARD Photos’ own number (Twilio, a Messaging Service of its own) and they land in Photos & Videos like the emailed ones. Phone carriers shrink texted photos; email keeps them full size.',
+          touches: ['Twilio'], where: 'Twilio → Messaging → Services → SOARD Photos · functions/api/media-text.js',
+          info: 'Set up once by staff (Photos & Videos → Send photos in → Set up the text number). Answering the sender by text waits for Twilio’s toll-free verification.',
+          live: (f) => (!f.media ? null : f.media.text.number ? ON() : ATTN('Not set up yet: Photos & Videos → Send photos in → Set up the text number.')) },
       ]},
       { t: 'Code', children: [
         { t: 'GitHub repository', s: 'live', k: 'link',

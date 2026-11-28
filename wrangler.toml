@@ -39,6 +39,23 @@ bucket_name = "soard-applicant-files"
 binding = "BOARD_FILES"
 bucket_name = "soard-board-files"
 
+# The photos and videos the team sends in (Admin → Photos & Videos, functions/api/_media-inbox.js): each
+# email exactly as it came (raw/email/, kept there by the email Worker, workers/media-inbox), each original
+# as sent (originals/), and the copies made of each photo to look at and download (previews/). A bucket
+# of its own with no public address, like the vendor papers: never soard-files.
+[[r2_buckets]]
+binding = "MEDIA_FILES"
+bucket_name = "soard-media"
+
+# The copies of a sent-in photo (a small one, a large one, a full-size JPEG to download, none with where
+# it was taken), made from its original in MEDIA_FILES whatever its size or kind (HEIC, a 48 MP JPEG) by
+# Cloudflare's Images binding, which Pages doesn't offer: the email Worker soard-media-inbox has it and
+# makes them when asked through this binding (workers/media-inbox/src/previews.js). The Worker must exist
+# before a site build with this binding (deployed Nov 28 2026).
+[[services]]
+binding = "MEDIA_WORKER"
+service = "soard-media-inbox"
+
 # A real browser (Cloudflare Browser Rendering) for pages that turn the server
 # away: Google answers plain requests from Workers with its "unusual traffic"
 # page, and some news sites answer 403. Used by the press monitor

@@ -4,7 +4,7 @@
  *   - Cloudflare Images: each photo's original file, under its id
  *   - Stream: each video's MP4 (Stream's "default" download; a private video's through a short signed link made
  *     with a signing key the site hands over, which can open videos and do nothing else)
- *   - R2: every file in the site's buckets (soard-files, soard-vendor-docs)
+ *   - R2: every file in the site's buckets (soard-files, soard-vendor-docs, soard-media: the photos and videos the team sends in)
  * In the backup homes every photo, video and R2 file is named by a code made from where it came from and its
  * version, never by its id, key or name: an image id can be kids/<a kid's name>/…, and a name can say whose it is.
  * Each run's encrypted list maps every code back.

@@ -68,9 +68,11 @@ async function world() {
   const made = [];
   const env = {
     DB, MEDIA_FILES: createR2(), MEDIA_INBOX_SECRET: SECRET, CF_ACCOUNT_ID: 'acct', CF_STREAM_TOKEN: 'st', TWILIO_ACCOUNT_SID: ACCT, TWILIO_AUTH_TOKEN: 'tw-token', RESEND_API_KEY: 're_test',
-    // Cloudflare's Images binding: reads the whole original (as it must) and hands back a JPEG of the size asked
-    IMAGES: { input(stream) { let opts = {}; return { transform(o) { opts = o; return this; }, async output(o) { const n = (await new Response(stream).arrayBuffer()).byteLength; made.push({ opts, out: o, n }); return { response: () => new Response(new TextEncoder().encode(`JPEG ${opts.width} of ${n}`), { headers: { 'Content-Type': 'image/jpeg' } }) }; } }; } },
   };
+  // The email Worker, bound as MEDIA_WORKER: its own code, with Cloudflare's Images binding standing in (reads the
+  // whole original, as it must, and hands back a JPEG of the size asked)
+  const IMAGES = { input(stream) { let opts = {}; return { transform(o) { opts = o; return this; }, async output(o) { const n = (await new Response(stream).arrayBuffer()).byteLength; made.push({ opts, out: o, n }); return { response: () => new Response(new TextEncoder().encode(`JPEG ${opts.width} of ${n}`), { headers: { 'Content-Type': 'image/jpeg' } }) }; } }; } };
+  env.MEDIA_WORKER = { fetch: (url, init) => worker.fetch(new Request(url, init), { MEDIA_FILES: env.MEDIA_FILES, IMAGES, SITE: 'https://example.org' }) };
   return { env, made };
 }
 const filing = { kids: [{ slug: 'colin', name: 'Colin', year: 2026 }, { slug: 'ben', name: 'Ben', year: 2026 }, { slug: 'ava', name: 'Ava', year: 2026 }],
@@ -285,6 +287,28 @@ test('the email Worker keeps the message as it came, then tells the site, signed
     const out = await IN.maybeRunInbox(env, { fetchImpl: async () => new Response('offline', { status: 503 }) });
     assert.equal(out.picked, 1, 'the heartbeat picks up the one the site didn’t hear about');
   } finally { f.restore(); }
+});
+
+test('the email Worker makes a photo’s copies when the site asks (Pages has no Images binding): only for an original in the bucket', async () => {
+  const { env, made } = await world();
+  const key = 'originals/2026/11/mabc123/IMG_0001.HEIC';
+  await env.MEDIA_FILES.put(key, new Uint8Array(5000).fill(7));
+  const ask = (body, { path = '/previews', method = 'POST' } = {}) => env.MEDIA_WORKER.fetch(`https://soard-media-inbox${path}`, { method, headers: { 'Content-Type': 'application/json' }, body: method === 'POST' ? JSON.stringify(body) : undefined });
+  const r = await ask({ key, id: 'mabc123' });
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { ok: true });
+  assert.deepEqual(made.map((m) => [m.opts.width, m.out.format, m.out.quality, m.n]), [[600, 'image/jpeg', 82, 5000], [2000, 'image/jpeg', 82, 5000], [12000, 'image/jpeg', 95, 5000]], 'each from the whole original');
+  for (const size of ['600', '2000', 'full']) assert.match(await (await env.MEDIA_FILES.get(`previews/mabc123/${size}.jpg`)).text(), /^JPEG \d+ of 5000$/);
+  // Anything else: refused, and nothing made
+  made.length = 0;
+  for (const body of [{ key: 'raw/email/x.eml', id: 'mabc123' }, { key, id: 'other1' }, { key: 'originals/2026/11/mabc123/../../x', id: 'mabc123' }, { key, id: '../x' }, null]) assert.equal((await ask(body)).status, 400, JSON.stringify(body));
+  assert.equal((await ask({ key, id: 'mabc123' }, { path: '/other' })).status, 404);
+  assert.equal((await ask(null, { method: 'GET' })).status, 404);
+  assert.equal(made.length, 0);
+  // An original that isn't there: said so, not a copy of nothing
+  const gone = await ask({ key: 'originals/2026/11/mzzz999/IMG_2.JPG', id: 'mzzz999' });
+  assert.equal(gone.status, 500);
+  assert.match((await gone.json()).error, /no originals\/2026\/11\/mzzz999/);
 });
 
 test('a text to the photos number: only signed by Twilio, answered with an empty Response at once', async () => {
