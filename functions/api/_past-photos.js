@@ -41,7 +41,7 @@ import { accessToken } from './_google-calendar.js';
 import { DRIVE_READ_SCOPE } from './_drive-search.js';
 import { tagIds } from './_file-tags.js';
 import { ensurePastJobs } from './_past-jobs.js';
-import { fetchTaken } from './_photo-stages.js';
+import { fetchTaken, readTaken } from './_photo-stages.js';
 
 export const PHOTOS_DRIVE = '0AIx702eEXf12Uk9PVA';              // Sunshine - Photos & Video
 export const HOLDING = '_Makeover Photos (to JobTread)';
@@ -71,17 +71,21 @@ export const JT_SCHEMA = `CREATE TABLE IF NOT EXISTS past_photos_jt (
 const JT_INDEX = 'CREATE INDEX IF NOT EXISTS past_photos_jt_by_key ON past_photos_jt (key, state)';
 // Added Nov 28 for the compare: the camera's own time to the second and its model (read from the photo's first
 // bytes, as JobTread's are), the reads tried, and why a photo counts as already in JobTread
-const LATER_COLUMNS = { taken_exact: 'TEXT', camera: 'TEXT', reads: 'INTEGER NOT NULL DEFAULT 0', matched: 'TEXT' };
+const LATER_COLUMNS = { taken_exact: 'TEXT', camera: 'TEXT', reads: 'INTEGER NOT NULL DEFAULT 0', matched: 'TEXT', width: 'INTEGER', height: 'INTEGER' };
+// and on JobTread's side, when each file was added and the picture's size (to look at what can't be compared by time)
+const LATER_JT_COLUMNS = { created_at: 'TEXT', width: 'INTEGER', height: 'INTEGER' };
 const _ready = new WeakSet();
 export async function ensurePastPhotos(DB) {
   if (_ready.has(DB)) return;
   await ensurePastJobs(DB);
   await DB.batch([DB.prepare(SCHEMA), DB.prepare(INDEX), DB.prepare(STATE), DB.prepare(JT_SCHEMA), DB.prepare(JT_INDEX)]);
-  const { results } = await DB.prepare('PRAGMA table_info(past_photos)').all();
-  const have = new Set((results || []).map((c) => c.name));
-  for (const [col, type] of Object.entries(LATER_COLUMNS)) {
-    if (have.has(col)) continue;
-    try { await DB.prepare(`ALTER TABLE past_photos ADD COLUMN ${col} ${type}`).run(); } catch (e) { if (!/duplicate column/i.test(String(e?.message || e))) throw e; }
+  for (const [table, cols] of [['past_photos', LATER_COLUMNS], ['past_photos_jt', LATER_JT_COLUMNS]]) {
+    const { results } = await DB.prepare(`PRAGMA table_info(${table})`).all();
+    const have = new Set((results || []).map((c) => c.name));
+    for (const [col, type] of Object.entries(cols)) {
+      if (have.has(col)) continue;
+      try { await DB.prepare(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`).run(); } catch (e) { if (!/duplicate column/i.test(String(e?.message || e))) throw e; }
+    }
   }
   _ready.add(DB);
 }
@@ -356,6 +360,33 @@ const READS_AT_ONCE = 6;
 const JT_PAGES_MAX = 40;                                       // 4,000 files on a job, and as many on its customer
 const HAD = "job_id IS NULL AND linked_job_id IS NOT NULL AND folder IS NOT NULL AND folder <> ''";
 
+const HEAD_BYTES = 256 * 1024;
+/** A JPEG's width and height, from its frame header in the first bytes ({ width: null, height: null } when it isn't one) */
+export function jpegSize(buf) {
+  const v = new DataView(buf);
+  try {
+    if (v.byteLength >= 4 && v.getUint16(0) === 0xffd8) {
+      for (let o = 2; o + 9 <= v.byteLength && v.getUint8(o) === 0xff;) {
+        const m = v.getUint8(o + 1);
+        if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { width: v.getUint16(o + 7), height: v.getUint16(o + 5) };
+        if (m === 0xda || m === 0xd9) break;
+        o += 2 + v.getUint16(o + 2);
+      }
+    }
+  } catch { /* cut short */ }
+  return { width: null, height: null };
+}
+/** A photo's camera time and model, and its size, from its first bytes: { taken, camera, width, height } */
+async function readPhoto(url, fetchImpl) {
+  const res = await fetchImpl(url, { headers: { Range: `bytes=0-${HEAD_BYTES - 1}` } });
+  if (!res.ok) throw new Error(`file link answered ${res.status}`);
+  const buf = (await res.arrayBuffer()).slice(0, HEAD_BYTES);
+  let t = readTaken(buf);
+  // A HEIC whose Exif sits further in: the stage sorter's reader fetches just those bytes
+  if (t?.needs || t?.needsAt != null) t = await fetchTaken(url, fetchImpl);
+  return { taken: t?.taken || null, camera: t?.camera || null, ...jpegSize(buf) };
+}
+
 /** Every file JobTread holds on the job and on its customer: [{ id, target, targetId, name, size, type }] */
 async function jobTreadFiles(grant, jobId, fetchImpl) {
   const head = await pave(grant, { job: { $: { id: jobId }, id: {}, location: { account: { id: {} } } } }, fetchImpl);
@@ -365,10 +396,10 @@ async function jobTreadFiles(grant, jobId, fetchImpl) {
     if (!id) continue;
     let page = null;
     for (let i = 0; i < JT_PAGES_MAX; i++) {
-      const body = await pave(grant, { [target]: { $: { id }, files: { $: { size: 100, ...(page ? { page } : {}) }, nextPage: {}, nodes: { id: {}, name: {}, size: {}, type: {} } } } }, fetchImpl);
+      const body = await pave(grant, { [target]: { $: { id }, files: { $: { size: 100, ...(page ? { page } : {}) }, nextPage: {}, nodes: { id: {}, name: {}, size: {}, type: {}, createdAt: {} } } } }, fetchImpl);
       const conn = body?.[target]?.files;
       if (!conn) throw new Error('JobTread sent no files');
-      for (const f of conn.nodes || []) out.push({ id: f.id, target, targetId: id, name: f.name || '', size: Number(f.size) || null, type: String(f.type || '').toLowerCase() });
+      for (const f of conn.nodes || []) out.push({ id: f.id, target, targetId: id, name: f.name || '', size: Number(f.size) || null, type: String(f.type || '').toLowerCase(), createdAt: f.createdAt || null });
       page = conn.nextPage || null;
       if (!page) break;
     }
@@ -394,8 +425,9 @@ async function readJobTreadTimes(env, key, { fetchImpl, until }) {
     const one = async (r) => {
       try {
         if (!urls.get(r.file_id)) throw new Error('no link');
-        const t = await fetchTaken(urls.get(r.file_id), fetchImpl);
-        await DB.prepare("UPDATE past_photos_jt SET taken = ?, camera = ?, state = 'read', reads = reads + 1 WHERE file_id = ?").bind(t?.taken || null, t?.camera || null, r.file_id).run();
+        const t = await readPhoto(urls.get(r.file_id), fetchImpl);
+        await DB.prepare("UPDATE past_photos_jt SET taken = ?, camera = ?, width = ?, height = ?, state = 'read', reads = reads + 1 WHERE file_id = ?")
+          .bind(t.taken, t.camera, t.width, t.height, r.file_id).run();
       } catch {
         await DB.prepare("UPDATE past_photos_jt SET reads = reads + 1, state = CASE WHEN reads + 1 >= ? THEN 'read' ELSE state END WHERE file_id = ?").bind(READ_TRIES, r.file_id).run();
       }
@@ -417,8 +449,8 @@ async function readDriveTimes(env, key, token, { fetchImpl, until }) {
     if (!list.length) break;
     const one = async (r) => {
       try {
-        const t = await fetchTaken(`${DRIVE}/files/${r.drive_id}?alt=media&supportsAllDrives=true`, authed);
-        await DB.prepare('UPDATE past_photos SET taken_exact = ?, camera = ?, reads = ? WHERE drive_id = ?').bind(t?.taken || null, t?.camera || null, READ_TRIES, r.drive_id).run();
+        const t = await readPhoto(`${DRIVE}/files/${r.drive_id}?alt=media&supportsAllDrives=true`, authed);
+        await DB.prepare('UPDATE past_photos SET taken_exact = ?, camera = ?, width = ?, height = ?, reads = ? WHERE drive_id = ?').bind(t.taken, t.camera, t.width, t.height, READ_TRIES, r.drive_id).run();
       } catch {
         await DB.prepare('UPDATE past_photos SET reads = reads + 1 WHERE drive_id = ?').bind(r.drive_id).run();
       }
@@ -448,8 +480,8 @@ export async function compareNext(env, { fetchImpl = fetch, now = Date.now(), un
   }
   if (mark.jobtread == null) {
     const files = await jobTreadFiles(env.JOBTREAD_GRANT_KEY, jobId, fetchImpl);
-    const stmts = files.map((f) => DB.prepare(`INSERT OR IGNORE INTO past_photos_jt (file_id, key, target, target_id, name, size, type, state, listed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(f.id, row.key, f.target, f.targetId, f.name, f.size, f.type, isPhoto({ name: f.name, mimeType: f.type }) ? 'to-read' : 'not-photo', iso(now)));
+    const stmts = files.map((f) => DB.prepare(`INSERT OR IGNORE INTO past_photos_jt (file_id, key, target, target_id, name, size, type, created_at, state, listed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(f.id, row.key, f.target, f.targetId, f.name, f.size, f.type, f.createdAt, isPhoto({ name: f.name, mimeType: f.type }) ? 'to-read' : 'not-photo', iso(now)));
     for (let i = 0; i < stmts.length; i += 50) await DB.batch(stmts.slice(i, i + 50));
     // Times the stage sorter already read on an open job
     try {
@@ -523,8 +555,12 @@ export async function maybeRunPastPhotos(env, { fetchImpl = fetch, now = Date.no
     const waiting = await DB.prepare(`SELECT count(*) AS n FROM past_photos WHERE state = 'listed'${scope ? ' AND key = ?' : ''}`).bind(...(scope ? [scope.key] : [])).first();
     const listed = (waiting?.n || 0) < KEEP_AHEAD ? await listNext(env, { scope, fetchImpl, now }) : null;
     // Then the pages that had a job, compared a step a turn (more of the turn while nothing waits to be copied)
-    const compared = !scope && !listed && (waiting?.n || 0) < KEEP_AHEAD
-      ? await compareNext(env, { fetchImpl, now, until: Math.min(deadline - 4000, Date.now() + (waiting?.n ? 8000 : 14000)) }) : null;
+    let compared = null;
+    if (!scope && !listed && (waiting?.n || 0) < KEEP_AHEAD) {
+      // As many steps as the turn has room for (reading stops at the time itself)
+      const until = Math.min(deadline - 4000, Date.now() + (waiting?.n ? 8000 : 14000));
+      for (let r = 'go'; r && Date.now() < until - 2000 && compared?.step !== 'reading';) compared = (r = await compareNext(env, { fetchImpl, now, until })) || compared;
+    }
     const copied = await copySome(env, { scope, fetchImpl, now, until: Math.min(deadline - 2000, Date.now() + COPY_MS) });
     // Once every job's photos are in, JobTread is asked whether it holds them all, once (the admin shows its answer)
     let checked = null;

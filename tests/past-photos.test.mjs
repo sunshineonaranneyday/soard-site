@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { createD1 } from './lib/d1-shim.mjs';
-import { isPhoto, stageFor, signDriveLink, checkDriveLink, maybeRunPastPhotos, setPhotosScope, photosStatus, uploadNotices, ensurePastPhotos, checkInJobTread, matchPhotos, PHOTOS_DRIVE, HOLDING } from '../functions/api/_past-photos.js';
+import { isPhoto, stageFor, signDriveLink, checkDriveLink, maybeRunPastPhotos, setPhotosScope, photosStatus, uploadNotices, ensurePastPhotos, checkInJobTread, matchPhotos, jpegSize, PHOTOS_DRIVE, HOLDING } from '../functions/api/_past-photos.js';
 import { checkImport, importRows, ensurePastJobs } from '../functions/api/_past-jobs.js';
 import { onRequestGet as driveFile } from '../functions/api/drive-file.js';
 
@@ -314,16 +314,15 @@ test('a page whose job JobTread already had: compared first, only the new photos
       if (a.files.$.sortBy) return Response.json({ job: { files: { nodes: st.made.map((f) => ({ id: f.id, name: f.name, fileTags: { nodes: (f.fileTagIds || []).map(() => ({ name: 'After' })) } })) } } });
       const mine = jt.filter((f) => f.on === target);
       if (where) return Response.json({ [target]: { files: { nodes: mine.filter((f) => where[2].includes(f.id)).map((f) => ({ id: f.id, url: `https://jt.example/${f.id}` })) } } });
-      return Response.json({ [target]: { files: { nextPage: null, nodes: mine.map(({ id, name, size, type }) => ({ id, name, size, type })) } } });
+      return Response.json({ [target]: { files: { nextPage: null, nodes: mine.map(({ id, name, size, type }) => ({ id, name, size, type, createdAt: '2023-11-01T12:00:00Z' })) } } });
     }
     throw new Error(`no fake answer for ${u}`);
   };
   let t = Date.parse('2026-11-28T15:00:00Z');
   const turn = () => maybeRunPastPhotos(env, { fetchImpl, now: (t += 61e3) });
-  assert.match((await turn()).compared, /logan-2023: jobtread/, 'first what JobTread holds');
-  assert.match((await turn()).compared, /logan-2023: drive/, 'then the folder');
-  const reading = await turn();
-  assert.match(reading.compared, /already in JobTread, 4 new/, 'every time read in one turn here, then compared');
+  // What JobTread holds, then the folder, then every photo's time, then compared: all in one turn while it has room
+  assert.match((await turn()).compared, /logan-2023: 3 already in JobTread, 4 new/);
+  assert.equal((await env.DB.prepare("SELECT count(*) AS n FROM past_photos_jt WHERE key = 'logan-2023' AND created_at = '2023-11-01T12:00:00Z'").first()).n, 5, 'when each was added');
   const rows = Object.fromEntries((await env.DB.prepare('SELECT drive_id, state, jt_file_id, matched, taken_exact FROM past_photos ORDER BY drive_id').all()).results.map((r) => [r.drive_id, r]));
   assert.deepEqual(Object.values(rows).map((r) => [r.drive_id, r.state, r.jt_file_id]), [
     ['DRIVE000001', 'in-jobtread', 'JF1'], ['DRIVE000002', 'in-jobtread', 'JF2'], ['DRIVE000003', 'held', null], ['DRIVE000004', 'held', null],
@@ -356,4 +355,13 @@ test('matching: the very same file, the same second on the same camera, else the
     [{ file_id: '1', name: 'x.jpg', size: 10, taken: null }, { file_id: '2', name: 'photo 2.png', size: 99, taken: null },
       { file_id: '3', name: 'Reveal-04.jpg', size: 77, taken: '2024-01-01 11:00:00' }]);
   assert.deepEqual([...m].map(([k, v]) => [k, v.id]), [['a', '1']], 'b’s name is taken by a; c is too plain; d’s times differ');
+});
+
+test('a JPEG’s size from its frame header, past its EXIF', () => {
+  const exif = jpeg({ taken: '2024-01-01 10:00:00', make: 'Apple', model: 'iPhone 15' });
+  const sof = [0xff, 0xc0, 0, 17, 8, 0x0b, 0xd0, 0x0f, 0xc0, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1];  // 3024 high, 4032 wide
+  const both = new Uint8Array([...exif.slice(0, -6), ...sof, ...exif.slice(-6)]);
+  assert.deepEqual(jpegSize(both.buffer), { width: 4032, height: 3024 });
+  assert.deepEqual(jpegSize(exif.buffer), { width: null, height: null }, 'no frame header before the picture');
+  assert.deepEqual(jpegSize(new Uint8Array([1, 2, 3, 4]).buffer), { width: null, height: null });
 });
