@@ -609,6 +609,9 @@ export async function indexStep(env, source, st, ctx, { fetchImpl = fetch, now =
     }
     let i = Number(st.cursor || 0);
     let count = st.count || 0;
+    // Archive photos the Drive cleanup put on (or found already on) a job JobTread had: the archive lists them, so
+    // they're listed once (./_past-photos.js keeps each one's JobTread file as past_photos.jt_file_id)
+    const copies = await archiveCopies(DB);
     for (let n = 0; i < jobs.length && n < JOBS_A_TURN && Date.now() < deadline - 6000; n++, i++) {
       const job = jobs[i];
       const rec = matchProject(job.name, ctx.records, job.id);
@@ -616,7 +619,7 @@ export async function indexStep(env, source, st, ctx, { fetchImpl = fetch, now =
       if (!rec) ctx.albums.set(album, { key: album, name: job.name, public: false, kindWord: 'jobtread job' });
       const stages = new Map(((await DB.prepare('SELECT file_id, stage FROM photo_stages WHERE job_id = ?').bind(job.id).all().catch(() => null))?.results || []).map((r) => [r.file_id, r.stage]));
       const files = await jtJobFiles(key, job.id, fetchImpl);
-      const items = files.map((f) => jtItem(f, job, album, ['Before', 'During', 'After'].includes(stages.get(f.id)) ? stages.get(f.id) : null)).filter(Boolean).map((it) => finish(it, ctx));
+      const items = files.filter((f) => !copies.has(f.id)).map((f) => jtItem(f, job, album, ['Before', 'During', 'After'].includes(stages.get(f.id)) ? stages.get(f.id) : null)).filter(Boolean).map((it) => finish(it, ctx));
       await writeItems(DB, items, { pass, now });
       count += items.length;
     }
@@ -625,6 +628,17 @@ export async function indexStep(env, source, st, ctx, { fetchImpl = fetch, now =
     return { done: true, note: `${count} JobTread photos and videos on ${jobs.length} jobs (${r?.meta?.changes || 0} gone)` };
   }
   return { done: true, note: 'nothing to do' };
+}
+
+/**
+ * The JobTread files that are archive photos on a job JobTread already had (copied there, or found there already):
+ * only a page with no job of its own has those; its own job is never read. Read by past_photos' (state, key) index.
+ * A database without the tables: none
+ */
+async function archiveCopies(DB) {
+  const r = await DB.prepare(`SELECT jt_file_id AS id FROM past_photos WHERE state IN ('copied', 'in-jobtread') AND jt_file_id IS NOT NULL
+    AND key IN (SELECT key FROM past_jobs WHERE job_id IS NULL)`).all().catch(() => null);
+  return new Set((r?.results || []).map((x) => x.id));
 }
 
 /**

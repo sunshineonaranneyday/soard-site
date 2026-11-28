@@ -49,6 +49,7 @@ async function world() {
       live_video_uid TEXT, replay_uid TEXT, fb_live_video_id TEXT, fb_permalink TEXT, source TEXT, data TEXT, created_at TEXT, updated_at TEXT)`,
     `CREATE TABLE past_jobs (key TEXT PRIMARY KEY, kind TEXT NOT NULL, slug TEXT NOT NULL, name TEXT NOT NULL, year INTEGER NOT NULL, folder TEXT, close_on TEXT, close_how TEXT, job_id TEXT, made_by TEXT, state TEXT NOT NULL DEFAULT 'listed', updated_at TEXT NOT NULL DEFAULT '')`,
     'CREATE TABLE photo_stages (file_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, name TEXT, kind TEXT, taken TEXT, camera INTEGER, stage TEXT, why TEXT, reads INTEGER NOT NULL DEFAULT 0, decided_at TEXT, written_at TEXT)',
+    'CREATE TABLE past_photos (drive_id TEXT PRIMARY KEY, key TEXT NOT NULL, name TEXT, state TEXT NOT NULL DEFAULT \'listed\', jt_file_id TEXT)',
   ] });
   for (const k of [ava, ben, cal]) await DB.prepare('INSERT INTO kids VALUES (?, ?, ?)').bind(k.slug, k.name, JSON.stringify(k)).run();
   await DB.prepare('INSERT INTO events VALUES (?, ?, ?)').bind(gala.slug, gala.title, JSON.stringify(gala)).run();
@@ -56,6 +57,10 @@ async function world() {
   await DB.prepare('INSERT INTO broadcasts (id, kid_slug, kid_name, live_at, ended_at, replay_uid, data) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .bind('live-1', 'ava', 'Ava', '2026-11-20T21:00:00Z', '2026-11-20T21:12:00Z', UID('b'), JSON.stringify({ reel: { sourceUid: UID('b'), cut: { start: 40, end: 60 }, caption: 'Ava rolled in.' } })).run();
   await DB.prepare("INSERT INTO past_jobs (key, kind, slug, name, year, folder, close_on, close_how, job_id, made_by, state) VALUES ('ava', 'kid', 'ava', 'Ava', 2026, 'Ava Sample 2026', '2026-11-20', 'reveal date', 'JPAST1', 'site', 'made')").run();
+  // The Drive cleanup put an archive photo on a job JobTread already had (./_past-photos.js): Ben's page had no job of
+  // its own, so his archive photos went to the open job: its copy is jtBenDrive1
+  await DB.prepare("INSERT INTO past_jobs (key, kind, slug, name, year, folder, close_on, close_how, job_id, made_by, state) VALUES ('ben', 'kid', 'ben', 'Ben', 2025, 'Ben Example 2025', '2025-05-01', 'reveal date', NULL, 'site', 'listed')").run();
+  await DB.prepare("INSERT INTO past_photos VALUES ('driveBenCopy1', 'ben', 'IMG_2001.JPG', 'copied', 'jtBenDrive1')").run();
   await DB.prepare("INSERT INTO site_config VALUES ('broadcast-config', ?, '')").bind(JSON.stringify({ youtube: { channelUrl: 'https://www.youtube.com/@examplechannel/live' }, rehearsalInput: { uid: 'rehearsal-input' } })).run();
   await DB.prepare("INSERT INTO site_config VALUES ('reveals', ?, '')").bind(JSON.stringify({ reveals: [], upcoming: [{ slug: 'ben', name: 'Ben', confirmed: false, window: { label: 'mid December', through: '2099-12-20' }, rooms: ['Dream Bedroom'] }], past: [], updatedAt: '2026-11-25T12:00:00Z' })).run();
   return { DB, CF_ACCOUNT_ID: 'acct', CF_IMAGES_TOKEN: 'img', CF_STREAM_TOKEN: 'st', YOUTUBE_API_KEY: 'yt', GOOGLE_CALENDAR_KEY: SERVICE_ACCOUNT, JOBTREAD_GRANT_KEY: 'jt' };
@@ -101,6 +106,7 @@ const JOB_FILES = {
     { id: 'jtBenCost01', name: 'receipt.jpg', type: 'image/jpeg', url: 'https://cdn.jobtread.com/cost', fileTags: { nodes: [{ name: 'Costs' }] } },
     { id: 'jtBenPlan01', name: 'plan.png', type: 'image/png', url: 'https://cdn.jobtread.com/plan', fileTags: { nodes: [{ name: 'Plans' }] } },
     { id: 'jtBenFam001', name: 'scan.jpg', type: 'image/jpeg', url: 'https://cdn.jobtread.com/fam', fileTags: { nodes: [{ name: '_MakeoverFamily' }, { name: 'After' }] } },
+    { id: 'jtBenDrive1', name: 'IMG_2001.JPG', type: 'image/jpeg', size: 2000000, createdAt: '2026-11-28T00:00:00Z', url: 'https://cdn.jobtread.com/bendrive1', fileTags: { nodes: [{ name: 'After' }] } },
   ],
   JODD01: [{ id: 'jtOddPhot01', name: 'photo.jpg', type: 'image/jpeg', url: 'https://cdn.jobtread.com/odd', fileTags: { nodes: [{ name: 'After' }] }, createdAt: '2026-11-01T00:00:00Z' }],
 };
@@ -219,6 +225,7 @@ test('the index holds every source, each row in its album, never anything privat
       assert.match(by[id].why, why);
     }
     assert.ok(!cf.seen.some((u) => u.includes('JPAST1') || u.includes('22P3HTX9cXn4')));
+    assert.equal(by['jt:jtBenDrive1'], undefined, 'an archive photo copied to a job JobTread already had: listed once, from the archive');
   } finally { cf.restore(); }
 });
 
