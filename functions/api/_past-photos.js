@@ -178,6 +178,24 @@ export function matchPhotos(drive, jt) {
   return out;
 }
 
+/**
+ * Of the photos matchPhotos left new, the ones that might still be in JobTread: the same size (either way up) as a
+ * JobTread photo nothing can compare it by (one with no camera time, or a folder photo with none, since a phone app or
+ * a text message strips it, and the name is random). One JobTread photo for one, so at most as many as JobTread has
+ * like that. → Map(drive id → JobTread file id). These stay in Drive for a person to look at; never a guess either way.
+ */
+export function maybeSame(drive, jt, same) {
+  const used = new Set([...same.values()].map((m) => m.id));
+  const dims = (x) => (x.width && x.height ? [x.width, x.height].sort((a, b) => a - b).join('x') : null);
+  const out = new Map();
+  for (const d of drive) {
+    if (same.has(d.drive_id) || !dims(d)) continue;
+    const f = jt.find((x) => !used.has(x.file_id) && dims(x) === dims(d) && (!x.taken || !d.taken_exact));
+    if (f) { used.add(f.file_id); out.set(d.drive_id, f.file_id); }
+  }
+  return out;
+}
+
 // ── The short link JobTread fetches ───────────────────────────────────
 
 async function hmacHex(key, message) {
@@ -516,17 +534,20 @@ export async function compareNext(env, { fetchImpl = fetch, now = Date.now(), un
   const left = await DB.prepare(`SELECT (SELECT count(*) FROM past_photos_jt WHERE key = ? AND state = 'to-read')
       + (SELECT count(*) FROM past_photos WHERE key = ? AND state = 'comparing' AND taken_exact IS NULL AND reads < ?) AS n`).bind(row.key, row.key, READ_TRIES).first();
   if (left?.n) return { key: row.key, step: 'reading', read, left: left.n };
-  const jt = (await DB.prepare("SELECT file_id, name, size, taken, camera FROM past_photos_jt WHERE key = ? AND state <> 'not-photo'").bind(row.key).all()).results || [];
-  const drive = (await DB.prepare("SELECT drive_id, name, size, taken_exact, camera FROM past_photos WHERE key = ? AND state = 'comparing' ORDER BY path, name").bind(row.key).all()).results || [];
+  const jt = (await DB.prepare("SELECT file_id, name, size, taken, camera, width, height FROM past_photos_jt WHERE key = ? AND state <> 'not-photo'").bind(row.key).all()).results || [];
+  const drive = (await DB.prepare("SELECT drive_id, name, size, taken_exact, camera, width, height FROM past_photos WHERE key = ? AND state = 'comparing' ORDER BY path, name").bind(row.key).all()).results || [];
   const same = matchPhotos(drive, jt);
+  const maybe = maybeSame(drive, jt, same);
   const stmts = drive.map((d) => (same.has(d.drive_id)
     ? DB.prepare("UPDATE past_photos SET state = 'in-jobtread', jt_file_id = ?, matched = ? WHERE drive_id = ?").bind(same.get(d.drive_id).id, same.get(d.drive_id).how, d.drive_id)
-    : DB.prepare("UPDATE past_photos SET state = 'held' WHERE drive_id = ?").bind(d.drive_id)));
+    : maybe.has(d.drive_id)
+      ? DB.prepare("UPDATE past_photos SET state = 'maybe', jt_file_id = ?, matched = ? WHERE drive_id = ?").bind(maybe.get(d.drive_id), 'the same size as a JobTread photo with no camera time to compare by', d.drive_id)
+      : DB.prepare("UPDATE past_photos SET state = 'held' WHERE drive_id = ?").bind(d.drive_id)));
   for (let i = 0; i < stmts.length; i += 50) await DB.batch(stmts.slice(i, i + 50));
-  const fresh = drive.length - same.size;
-  const note = `${drive.length} photos: ${same.size} already in JobTread, ${fresh} new${mark.others ? `; ${mark.others} other files (videos, papers) left for their own steps` : ''}`;
+  const fresh = drive.length - same.size - maybe.size;
+  const note = `${drive.length} photos: ${same.size} already in JobTread, ${fresh} new${maybe.size ? `, ${maybe.size} that might be (left in Drive to look at)` : ''}${mark.others ? `; ${mark.others} other files (videos, papers) left for their own steps` : ''}`;
   await DB.prepare('UPDATE past_jobs SET photos_listed_at = ?, photos_note = ? WHERE key = ?').bind(iso(now), note, row.key).run();
-  return { key: row.key, step: 'compared', same: same.size, fresh };
+  return { key: row.key, step: 'compared', same: same.size, fresh, maybe: maybe.size };
 }
 
 /**

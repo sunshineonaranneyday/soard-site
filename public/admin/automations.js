@@ -852,7 +852,7 @@ const MAP = { t: 'SOARD', children: [
             const h = p.had;
             const hb = h?.by || {};
             const fresh = (hb.held || 0) + (hb.listed || 0) + (hb.copied || 0) + (hb.failed || 0);
-            const had = h?.jobs ? ` Jobs JobTread already had: ${h.compared} of ${h.jobs} compared, ${(hb['in-jobtread'] || 0).toLocaleString()} photos already there, ${fresh.toLocaleString()} new${hb.copied ? ` (${hb.copied.toLocaleString()} copied)` : ''}${hb.held && !h.scope ? ', waiting for a founder to start them' : ''}.` : '';
+            const had = h?.jobs ? ` Jobs JobTread already had: ${h.compared} of ${h.jobs} compared, ${(hb['in-jobtread'] || 0).toLocaleString()} photos already there, ${fresh.toLocaleString()} new${hb.copied ? ` (${hb.copied.toLocaleString()} copied)` : ''}${hb.held && !h.scope ? ', waiting for a founder to start them' : ''}${hb.maybe ? `; ${hb.maybe} that might be there left in Drive to look at` : ''}.` : '';
             // All in: JobTread's own count, read back once by the heartbeat (checkInJobTread)
             const c = p.check;
             if (by.copied && !by.listed && !p.jobsToList) {
