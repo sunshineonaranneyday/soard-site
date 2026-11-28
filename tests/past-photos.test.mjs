@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { createD1 } from './lib/d1-shim.mjs';
-import { isPhoto, stageFor, signDriveLink, checkDriveLink, maybeRunPastPhotos, setPhotosScope, photosStatus, uploadNotices, ensurePastPhotos, checkInJobTread, matchPhotos, maybeSame, jpegSize, PHOTOS_DRIVE, HOLDING } from '../functions/api/_past-photos.js';
+import { isPhoto, stageFor, signDriveLink, checkDriveLink, maybeRunPastPhotos, setPhotosScope, photosStatus, uploadNotices, ensurePastPhotos, checkInJobTread, matchPhotos, maybeSame, jpegSize, compareNext, PHOTOS_DRIVE, HOLDING } from '../functions/api/_past-photos.js';
 import { checkImport, importRows, ensurePastJobs } from '../functions/api/_past-jobs.js';
 import { onRequestGet as driveFile } from '../functions/api/drive-file.js';
 
@@ -378,4 +378,55 @@ test('a new photo the same size as a JobTread phone upload with no camera time m
     { file_id: 'J3', width: 1200, height: 1600, taken: '2023-07-24 11:00:00' }, { file_id: 'J4', width: 4032, height: 3024, taken: null }];
   const m = maybeSame(drive, jt, new Map([['x', { id: 'J4' }]]));
   assert.deepEqual([...m], [['a', 'J1'], ['b', 'J2']], 'J4 is already another photo’s; two timed photos of one size are two photos');
+});
+
+test('a folder named for a kid page in Photo folders to name: listed from Drive, then compared with that job and only the new photos copied', async () => {
+  const { saveAnswer } = await import('../functions/api/_kid-folders.js');
+  const env = await site();
+  await env.DB.prepare("UPDATE past_jobs SET photos_listed_at = 'x'").run();
+  await env.DB.prepare("INSERT INTO past_photos_state (key, value) VALUES ('on', ?), ('had', ?)").bind(JSON.stringify({ scope: 'all' }), JSON.stringify({ scope: 'all' })).run();
+  const drive = [
+    { id: 'DRIVEXTRA01', name: 'IMG_0001.jpg', size: 1000, bytes: jpeg({ taken: '2012-07-14 10:00:00' }) },  // the copy Mathew's job already has
+    { id: 'DRIVEXTRA02', name: 'IMG_0500.jpg', size: 2000, bytes: jpeg({ taken: '2012-07-14 11:00:00' }) },  // new
+  ];
+  const jt = [{ id: 'JM1', name: 'IMG_0001.jpg', size: 1000, type: 'image/jpeg', bytes: jpeg({ taken: '2012-07-14 10:00:00' }) }];
+  const made = [];
+  const fetchImpl = async (url, init = {}) => {
+    const u = String(url);
+    if (u.startsWith('https://oauth2.googleapis.com/token')) return Response.json({ access_token: 'tok', expires_in: 3600 });
+    if (u.startsWith('https://jt.example/')) return new Response(jt.find((f) => f.id === u.split('/').pop()).bytes, { status: 206 });
+    if (u.startsWith('https://www.googleapis.com/drive/v3/files')) {
+      const p = new URL(u);
+      const id = p.pathname.split('/files/')[1];
+      if (id) return new Response(drive.find((f) => f.id === id).bytes, { status: 206 });
+      const parent = p.searchParams.get('q').match(/^'([^']+)' in parents/)[1];
+      const named = p.searchParams.get('q').match(/name = '([^']+)'/);
+      const kids = { [PHOTOS_DRIVE]: [{ id: 'HOLD', name: HOLDING, mimeType: FOLDER }],
+        HOLD: [{ id: 'FMATHEW', name: 'Mathew 2012', mimeType: FOLDER }, { id: 'FEXTRA', name: 'SOARD-MathewReveal', mimeType: FOLDER }, { id: 'FLEFT', name: 'Unknown 2019', mimeType: FOLDER }],
+        FEXTRA: drive.map((f) => ({ id: f.id, name: f.name, mimeType: 'image/jpeg', size: String(f.size) })) }[parent] || [];
+      return Response.json({ files: kids.filter((f) => !named || (f.name === named[1] && f.mimeType === FOLDER)) });
+    }
+    const q = JSON.parse(init.body).query; delete q.$;
+    const op = Object.keys(q)[0];
+    if (op === 'createUploadRequest') return Response.json({ createUploadRequest: { createdUploadRequest: { id: 'U1' } } });
+    if (op === 'createFile') { made.push(q.createFile.$); return Response.json({ createFile: { createdFile: { id: `NEW${made.length}` } } }); }
+    const a = q[op];
+    if (a.location) return Response.json({ job: { id: a.$.id, location: { account: null } } });
+    if (a.files.$.where) return Response.json({ [op]: { files: { nodes: jt.filter((f) => a.files.$.where[2].includes(f.id)).map((f) => ({ id: f.id, url: `https://jt.example/${f.id}` })) } } });
+    return Response.json({ [op]: { files: { nextPage: null, nodes: jt.map(({ id, name, size, type }) => ({ id, name, size, type, createdAt: '2012-08-01T12:00:00Z' })) } } });
+  };
+  let t = Date.parse('2026-11-28T19:00:00Z');
+  const turn = () => maybeRunPastPhotos(env, { fetchImpl, now: (t += 61e3) });
+  // Nothing to compare yet: the list follows Drive (every folder no page takes)
+  await turn();
+  const listed = (await env.DB.prepare('SELECT folder, drive_id FROM kid_folders ORDER BY folder').all()).results;
+  assert.deepEqual(listed.map((r) => [r.folder, r.drive_id]), [['SOARD-MathewReveal', 'FEXTRA'], ['Unknown 2019', 'FLEFT']]);
+  // Linzi names one for Mathew's page: its photos are compared with his job, and only the new one is copied
+  await saveAnswer(env.DB, { folder: 'SOARD-MathewReveal', decision: 'kid', kid_slug: 'mathew', new_name: null, new_year: null, note: null }, { by: 'linzi@example.org' });
+  assert.match((await turn()).compared, /mathew: 1 already in JobTread, 1 new/);
+  await turn();
+  assert.deepEqual(made.map((f) => [f.name, f.targetId]), [['IMG_0500.jpg', 'JMATHEW']]);
+  const st = await photosStatus(env.DB);
+  assert.deepEqual(st.had.named, [{ folder: 'SOARD-MathewReveal', name: 'Mathew (2012)', note: '2 photos: 1 already in JobTread, 1 new' }]);
+  assert.equal(await compareNext(env, { fetchImpl, now: t }), null, 'done, not compared again');
 });

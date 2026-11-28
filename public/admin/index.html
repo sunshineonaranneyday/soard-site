@@ -2800,7 +2800,7 @@
     .kd-tidy-banner__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.1rem; font-size: var(--fs-sm); color: var(--color-text-secondary); }
     .kd-tidy-banner__text strong { color: var(--color-text); }
     .kd-tidy-banner .btn { flex-shrink: 0; display: inline-flex; align-items: center; gap: 0.35rem; }
-    /* Kids → Dropbox folders to name */
+    /* Kids → Photo folders to name (once Dropbox folders to name) */
     .kd-fold-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.6rem; }
     .kd-fold { display: grid; gap: 0.45rem; padding: 0.75rem 0.85rem; border: 1px solid var(--color-border); border-radius: var(--radius-md); }
     .kd-fold.is-done { background: var(--color-bg-subtle, var(--color-bg)); }
@@ -11582,7 +11582,7 @@
 
     // ═══════════════════════════════════════════
     // KIDS: DROPBOX FOLDERS TO NAME
-    // Dropbox's Makeover Photos folders that match no kid page, for a person to
+    // Makeover photo folders (Dropbox's, now in Drive) that match no kid page, for a person to
     // say whose each one is (functions/api/_kid-folders.js). Each answer saves
     // as it's given; the past-makeover jobs and the photo copy go by them.
     // ═══════════════════════════════════════════
@@ -11628,7 +11628,7 @@
         <div class="kd-fold__top">
           <span class="kd-fold__name">${f.folder}</span>
           <span class="kd-fold__meta">${[kdPlural(f.photos, 'photo'), f.videos ? kdPlural(f.videos, 'video') : null].filter(Boolean).join(' · ')}</span>
-          <a class="kd-fold__open" href=${f.url} target="_blank" rel="noopener">Open in Dropbox ${kdIcon.external}</a>
+          <a class="kd-fold__open" href=${f.url} target="_blank" rel="noopener">Open in ${/drive\.google\.com/.test(f.url || '') ? 'Drive' : 'Dropbox'} ${kdIcon.external}</a>
         </div>
         ${f.decision && !editing ? html`<div class="kd-fold__done">
           <span>${kdIcon.check} <strong>${answer}</strong></span>
@@ -11660,8 +11660,8 @@
 
     function KidFoldersDialog({ folders, kids, onSaved, onClose }) {
       const left = folders.filter((f) => !f.decision).length;
-      return html`<${KdDialog} title="Dropbox folders to name" size="lg" onClose=${onClose}
-        sub=${`Each is a makeover’s photos in Dropbox that matches no kid page. Open it, then say whose it is. ${left ? `${kdPlural(left, 'folder')} left.` : 'All named.'}`}
+      return html`<${KdDialog} title="Photo folders to name" size="lg" onClose=${onClose}
+        sub=${`Each is a makeover’s photos in Drive (Photos & Video → _Makeover Photos (to JobTread)) that matches no kid page. Open it, then say whose it is: a kid page’s photos then go to that kid’s JobTread job, compared first so nothing lands twice. ${left ? `${kdPlural(left, 'folder')} left.` : 'All named.'}`}
         footer=${html`<button type="button" class="btn btn-primary" onClick=${onClose}>Done</button>`}>
         <ul class="kd-fold-list">${folders.map((f) => html`<${KidFolderRow} key=${f.folder} f=${f} kids=${kids} onSaved=${onSaved} />`)}</ul>
       </${KdDialog}>`;
@@ -11779,6 +11779,8 @@
           ${copying || copied || waiting ? html`<span>${copying ? `${copying[0].toUpperCase()}${copying.slice(1)}: ` : ''}${copied.toLocaleString()} copied, ${(waiting + held).toLocaleString()} waiting${failed ? `, ${failed} couldn’t be copied` : ''}</span>` : null}
         </div>
         ${had.rows?.length ? html`<ul class="kd-fold-list pj-had__list">${had.rows.map((r) => html`<li key=${r.key}><strong>${r.name}</strong> <span class="text-muted">${r.note || ''}</span></li>`)}</ul>` : null}
+        ${had.named?.length ? html`<p class="kd-fold__hint"><strong>Folders named in Photo folders to name:</strong> each one’s photos are compared with that page’s job, and the new ones copied the same way.</p>
+          <ul class="kd-fold-list pj-had__list">${had.named.map((n) => html`<li key=${n.folder}><strong>${n.name || 'No page'}</strong> <span class="text-muted">folder “${n.folder}”: ${n.note}</span></li>`)}</ul>` : null}
         ${had.maybe?.length ? html`<details class="pj-had__maybe"><summary>The ${kdPlural(had.maybe.length, 'photo')} that might be there, left in Drive</summary>
           <p class="kd-fold__hint">Each is the same size as a photo added to the job from JobTread’s phone app, which keeps no camera time, so only a look can say. Open one in Drive beside the job’s photos in JobTread.</p>
           <ul class="kd-fold-list pj-had__list">${had.maybe.map((m) => html`<li key=${m.drive_id}><strong>${m.job}</strong> <a href=${`https://drive.google.com/file/d/${m.drive_id}/view`} target="_blank" rel="noopener">${m.name}</a> <span class="text-muted">${m.path || ''}</span></li>`)}</ul></details>` : null}
@@ -11843,7 +11845,7 @@
       const toolbarRef = useRef(null);
       const [stuck, setStuck] = useState(false);
       // Profiles deleted lately, to bring back
-      // Dropbox folders that match no kid page, for a person to name
+      // Makeover photo folders that match no kid page, for a person to name
       const [folders, setFolders] = useState({ folders: [], kids: [] });
       const [naming, setNaming] = useState(false);
       useEffect(() => {
@@ -12118,8 +12120,8 @@
 
         ${foldersLeft ? html`<div class="kd-tidy-banner kd-fold-banner" role="note">
           <div class="kd-tidy-banner__text">
-            <strong>Dropbox folders to name</strong>
-            <span>${kdPlural(foldersLeft, 'folder')} of makeover photos in Dropbox ${foldersLeft === 1 ? 'matches' : 'match'} no kid page. Say whose each one is before the photos move to JobTread.</span>
+            <strong>Photo folders to name</strong>
+            <span>${kdPlural(foldersLeft, 'folder')} of makeover photos in Drive ${foldersLeft === 1 ? 'matches' : 'match'} no kid page. Say whose each one is, and its photos go to that kid’s JobTread job.</span>
           </div>
           <button type="button" class="btn btn-ghost btn-sm" onClick=${() => setNaming(true)}>${kdIcon.check} Name them…</button>
         </div>` : null}

@@ -8,7 +8,7 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createD1 } from './lib/d1-shim.mjs';
-import { guessesFor, checkAnswer, dropboxUrl, ensureKidFolders } from '../functions/api/_kid-folders.js';
+import { guessesFor, checkAnswer, dropboxUrl, ensureKidFolders, refreshFromDrive } from '../functions/api/_kid-folders.js';
 import { onRequestGet, onRequestPost } from '../functions/api/kid-folders-admin.js';
 
 const KIDS = [
@@ -67,4 +67,18 @@ test('nothing is saved for a folder not on the list', async () => {
   const r = await post({ folder: 'Somebody 2020', decision: 'not' });
   assert.equal(r.status, 404);
   assert.deepEqual(checkAnswer({ decision: 'kid' }, KIDS), { ok: false, error: 'Which folder?' });
+});
+
+test('the list follows Drive: new folders added with their Drive link, answers kept, unanswered ones no longer there dropped', async () => {
+  await post({ folder: 'Lia 2021', decision: 'not', note: 'Event photos' });
+  const r = await refreshFromDrive(env.DB, [
+    { folder: 'Ellie Grant 2023', driveId: 'DRVELLIE', photos: 180, videos: 4 },   // still there, its count from the index
+    { folder: 'Raynel 2015', driveId: 'DRVRAYNEL', photos: 196, videos: 1 },        // new
+  ]);
+  assert.deepEqual(r, { folders: 2, added: 1, removed: 1 });
+  const list = (await get()).folders;
+  assert.deepEqual(list.map((f) => [f.folder, f.photos, f.decision]), [['Ellie Grant 2023', 180, null], ['Raynel 2015', 196, null], ['Lia 2021', 73, 'not']],
+    'Zed Story (unanswered, now gone) leaves; Lia (answered) stays');
+  assert.equal(list[0].url, 'https://drive.google.com/drive/folders/DRVELLIE', 'opens in Drive');
+  assert.match(list[2].url, /dropbox\.com/, 'one Drive no longer lists keeps its old link');
 });

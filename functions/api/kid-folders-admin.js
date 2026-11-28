@@ -1,5 +1,5 @@
 /**
- * /api/kid-folders-admin — Dropbox folders to name (Admin → Kids)
+ * /api/kid-folders-admin — Photo folders to name (Admin → Kids; once Dropbox folders to name)
  * ===============================================================
  * GET  → { success, folders: [{ folder, photos, videos, decision, kidSlug, newName, newYear, note, decidedBy, decidedAt, url, guesses }],
  *          kids: [{ slug, name, year }] }

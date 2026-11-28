@@ -42,6 +42,7 @@ import { DRIVE_READ_SCOPE } from './_drive-search.js';
 import { tagIds } from './_file-tags.js';
 import { ensurePastJobs } from './_past-jobs.js';
 import { fetchTaken, readTaken } from './_photo-stages.js';
+import { ensureKidFolders, refreshFromDrive } from './_kid-folders.js';
 
 export const PHOTOS_DRIVE = '0AIx702eEXf12Uk9PVA';              // Sunshine - Photos & Video
 export const HOLDING = '_Makeover Photos (to JobTread)';
@@ -480,17 +481,40 @@ async function readDriveTimes(env, key, token, { fetchImpl, until }) {
 }
 
 /**
- * The next page whose job JobTread already had, a step a turn: JobTread's files on the job and its customer; the
- * folder's photos; the camera's time on each, both sides; then each photo is either already in JobTread (matchPhotos)
+ * The next folder to compare, a step a turn: first each page whose job JobTread already had (its own folder), then
+ * each folder a person named for a kid page in Photo folders to name (./_kid-folders.js), once that page's job is
+ * known and its own folder done. Each: JobTread's files on the job and its customer; the folder's photos; the camera's
+ * time on each, both sides; then each photo is already in JobTread (matchPhotos), might be (maybeSame, left in Drive),
  * or new, held until a founder starts the copy (setPhotosScope 'had-first', then 'had-all').
  * → { key, step: 'jobtread' | 'drive' | 'reading' | 'compared', … } or null when every one is compared
  */
 export async function compareNext(env, { fetchImpl = fetch, now = Date.now(), until = Date.now() + 10000 } = {}) {
   const { DB } = env;
   const row = await DB.prepare(`SELECT * FROM past_jobs WHERE ${HAD} AND photos_listed_at IS NULL ORDER BY close_on, name LIMIT 1`).first();
-  if (!row) return null;
-  const jobId = row.linked_job_id;
-  let mark = (await getState(DB, `had:${row.key}`)) || {};
+  if (row) {
+    return compareFolder(env, {
+      row, jobId: row.linked_job_id, folder: row.folder, markKey: `had:${row.key}`,
+      done: (note) => DB.prepare('UPDATE past_jobs SET photos_listed_at = ?, photos_note = ? WHERE key = ?').bind(iso(now), note, row.key).run(),
+    }, { fetchImpl, now, until });
+  }
+  await ensureKidFolders(DB);
+  const extra = await DB.prepare(`SELECT f.folder AS named_folder, j.* FROM kid_folders f JOIN past_jobs j ON j.key = f.kid_slug
+      WHERE f.decision = 'kid' AND (j.job_id IS NOT NULL OR j.linked_job_id IS NOT NULL)
+        AND (j.photos_listed_at IS NOT NULL OR j.folder IS NULL OR j.folder = '')
+        AND NOT EXISTS (SELECT 1 FROM past_photos_state s WHERE s.key = 'folder:' || f.folder AND json_extract(s.value, '$.done') IS NOT NULL)
+      ORDER BY j.close_on, f.folder LIMIT 1`).first();
+  if (!extra) return null;
+  const markKey = `folder:${extra.named_folder}`;
+  return compareFolder(env, {
+    row: extra, jobId: extra.job_id || extra.linked_job_id, folder: extra.named_folder, markKey,
+    done: async (note) => setState(DB, markKey, { ...((await getState(DB, markKey)) || {}), done: iso(now), note }),
+  }, { fetchImpl, now, until });
+}
+
+/** One folder against one job, a step a turn (see compareNext) */
+async function compareFolder(env, { row, jobId, folder: folderName, markKey, done }, { fetchImpl, now, until }) {
+  const { DB } = env;
+  let mark = (await getState(DB, markKey)) || {};
   // A person picked another job since JobTread's files were read: start this one over
   if (mark.jobId && mark.jobId !== jobId) {
     await DB.batch([DB.prepare('DELETE FROM past_photos_jt WHERE key = ?').bind(row.key), DB.prepare("DELETE FROM past_photos WHERE key = ? AND state IN ('comparing', 'skipped')").bind(row.key)]);
@@ -506,14 +530,21 @@ export async function compareNext(env, { fetchImpl = fetch, now = Date.now(), un
       await DB.prepare(`UPDATE past_photos_jt SET taken = (SELECT s.taken FROM photo_stages s WHERE s.file_id = past_photos_jt.file_id), state = 'read'
         WHERE key = ? AND state = 'to-read' AND file_id IN (SELECT file_id FROM photo_stages WHERE taken IS NOT NULL)`).bind(row.key).run();
     } catch { /* no stage sorter here */ }
-    await setState(DB, `had:${row.key}`, { jobId, jobtread: files.length, at: iso(now) });
+    // The site's own copies from another folder: what was read from the Drive original holds for the copy
+    await DB.prepare(`UPDATE past_photos_jt SET state = 'read',
+        taken = (SELECT p.taken_exact FROM past_photos p WHERE p.jt_file_id = past_photos_jt.file_id),
+        camera = (SELECT p.camera FROM past_photos p WHERE p.jt_file_id = past_photos_jt.file_id),
+        width = (SELECT p.width FROM past_photos p WHERE p.jt_file_id = past_photos_jt.file_id),
+        height = (SELECT p.height FROM past_photos p WHERE p.jt_file_id = past_photos_jt.file_id)
+      WHERE key = ? AND state = 'to-read' AND file_id IN (SELECT jt_file_id FROM past_photos WHERE key = ? AND state = 'copied' AND taken_exact IS NOT NULL)`).bind(row.key, row.key).run();
+    await setState(DB, markKey, { jobId, jobtread: files.length, at: iso(now) });
     return { key: row.key, step: 'jobtread', files: files.length };
   }
   if (mark.drive == null) {
     const token = await driveToken(env, { fetchImpl, now });
-    const folder = await projectFolder(token, row.folder, fetchImpl);
+    const folder = await projectFolder(token, folderName, fetchImpl);
     if (!folder) {
-      await DB.prepare('UPDATE past_jobs SET photos_listed_at = ?, photos_note = ? WHERE key = ?').bind(iso(now), `no folder “${row.folder}” in ${HOLDING}`, row.key).run();
+      await done(`no folder “${folderName}” in ${HOLDING}`);
       return { key: row.key, step: 'compared', note: 'no folder' };
     }
     const files = await listTree(token, folder.id, fetchImpl);
@@ -526,7 +557,7 @@ export async function compareNext(env, { fetchImpl = fetch, now = Date.now(), un
         .bind(f.id, row.key, jobId, f.name, f.path || null, f.size, f.takenAt, stage, how, big ? 'skipped' : 'comparing', big ? 'over JobTread’s 100 MB' : null, iso(now));
     });
     for (let i = 0; i < stmts.length; i += 50) await DB.batch(stmts.slice(i, i + 50));
-    await setState(DB, `had:${row.key}`, { ...mark, drive: photos.length, others: files.length - photos.length });
+    await setState(DB, markKey, { ...mark, drive: photos.length, others: files.length - photos.length });
     return { key: row.key, step: 'drive', photos: photos.length };
   }
   const token = await driveToken(env, { fetchImpl, now });
@@ -546,8 +577,38 @@ export async function compareNext(env, { fetchImpl = fetch, now = Date.now(), un
   for (let i = 0; i < stmts.length; i += 50) await DB.batch(stmts.slice(i, i + 50));
   const fresh = drive.length - same.size - maybe.size;
   const note = `${drive.length} photos: ${same.size} already in JobTread, ${fresh} new${maybe.size ? `, ${maybe.size} that might be (left in Drive to look at)` : ''}${mark.others ? `; ${mark.others} other files (videos, papers) left for their own steps` : ''}`;
-  await DB.prepare('UPDATE past_jobs SET photos_listed_at = ?, photos_note = ? WHERE key = ?').bind(iso(now), note, row.key).run();
+  await done(note);
   return { key: row.key, step: 'compared', same: same.size, fresh, maybe: maybe.size };
+}
+
+const LEFTOVERS_EVERY_MS = 6 * 60 * 60 * 1000;
+/**
+ * Photo folders to name, as Drive has them: every folder in the holding folder that no past makeover's job takes,
+ * with its id and its photo and video counts from Photos & Videos' index (./_media-index.js) → refreshFromDrive
+ */
+export async function refreshLeftovers(env, { fetchImpl = fetch, now = Date.now() } = {}) {
+  const { DB } = env;
+  const token = await driveToken(env, { fetchImpl, now });
+  const holding = await childFolder(token, PHOTOS_DRIVE, HOLDING, fetchImpl);
+  if (!holding) throw new Error(`no “${HOLDING}” folder in Photos & Video`);
+  const all = [];
+  let page = null;
+  do {
+    const query = encodeURIComponent(`${q(holding.id)} in parents and mimeType = '${FOLDER}' and trashed = false`);
+    const r = await drive(token, `/files?q=${query}&pageSize=1000&fields=nextPageToken,files(id,name)${inDrive}${page ? `&pageToken=${page}` : ''}`, fetchImpl);
+    all.push(...(r.files || []));
+    page = r.nextPageToken || null;
+  } while (page);
+  const taken = new Set(((await DB.prepare("SELECT folder FROM past_jobs WHERE folder IS NOT NULL AND folder <> ''").all()).results || []).map((r) => r.folder));
+  const counts = new Map();
+  try {
+    const { results } = await DB.prepare("SELECT substr(album, 7) AS folder, sum(kind = 'photo') AS p, sum(kind = 'video') AS v FROM media_items WHERE source = 'drive' AND album LIKE 'drive:%' GROUP BY album").all();
+    for (const r of results || []) counts.set(r.folder, r);
+  } catch { /* no index here */ }
+  const folders = all.filter((f) => !taken.has(f.name)).map((f) => ({ folder: f.name, driveId: f.id, photos: counts.get(f.name)?.p || 0, videos: counts.get(f.name)?.v || 0 }));
+  const r = await refreshFromDrive(DB, folders, { now });
+  await setState(DB, 'leftovers', { at: iso(now), ...r });
+  return r;
 }
 
 /**
@@ -581,6 +642,14 @@ export async function maybeRunPastPhotos(env, { fetchImpl = fetch, now = Date.no
       // As many steps as the turn has room for (reading stops at the time itself)
       const until = Math.min(deadline - 4000, Date.now() + (waiting?.n ? 8000 : 14000));
       for (let r = 'go'; r && Date.now() < until - 2000 && compared?.step !== 'reading';) compared = (r = await compareNext(env, { fetchImpl, now, until })) || compared;
+      // Nothing to compare: the folders to name follow Drive, every few hours
+      if (!compared) {
+        const last = await getState(DB, 'leftovers');
+        if (!last?.at || now - Date.parse(last.at) >= LEFTOVERS_EVERY_MS) {
+          // Never in the copy's way: a failed read is tried again next time
+          try { await refreshLeftovers(env, { fetchImpl, now }); } catch (e) { await setState(DB, 'leftovers', { at: iso(now), error: String(e.message || e).slice(0, 200) }); }
+        }
+      }
     }
     const copied = await copySome(env, { scope, fetchImpl, now, until: Math.min(deadline - 2000, Date.now() + COPY_MS) });
     // Once every job's photos are in, JobTread is asked whether it holds them all, once (the admin shows its answer)
@@ -665,8 +734,23 @@ export async function photosStatus(DB) {
     rows: hadRows.filter((r) => r.photos_listed_at).map((r) => ({ key: r.key, name: r.name, note: r.photos_note })),
     // The ones left in Drive for a person to look at, with the JobTread photo of the same size
     maybe: (((await DB.prepare("SELECT key, drive_id, name, path, jt_file_id FROM past_photos WHERE state = 'maybe' ORDER BY key, path, name LIMIT 40").all()).results) || [])
-      .map((r) => ({ ...r, job: hadRows.find((h) => h.key === r.key)?.name || r.key })) };
+      .map((r) => ({ ...r, job: hadRows.find((h) => h.key === r.key)?.name || r.key })),
+    named: await namedFolders(DB) };
   return { by, stages, jobsListed: listed?.n || 0, jobsToList: toList?.n || 0, failed, newest, on, lastRun, lastError, check, had, today: todayEastern() };
+}
+
+/** The folders a person named for a kid page (Photo folders to name), each with where its photos stand */
+async function namedFolders(DB) {
+  await ensureKidFolders(DB);
+  const { results } = await DB.prepare(`SELECT f.folder, j.key, j.name, j.year, j.job_id, j.linked_job_id FROM kid_folders f LEFT JOIN past_jobs j ON j.key = f.kid_slug
+    WHERE f.decision = 'kid' ORDER BY f.decided_at`).all();
+  const out = [];
+  for (const r of results || []) {
+    const mark = await getState(DB, `folder:${r.folder}`);
+    const note = mark?.done ? mark.note : !r.key ? 'its page isn’t on the past-makeovers list' : !(r.job_id || r.linked_job_id) ? 'waiting for its page’s job' : 'waiting its turn';
+    out.push({ folder: r.folder, name: r.key ? `${r.name} (${r.year})` : null, note });
+  }
+  return out;
 }
 
 /**
