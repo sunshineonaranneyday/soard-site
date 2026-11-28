@@ -32,12 +32,12 @@
  * what a founder changed in Board since stays theirs, and is said.
  */
 
-import { getMeeting, patchTogether, listMeetings, getSettings, putFile, stageRewrite, fileRowOf, takeFileOff, bytesOff, roster, ID, addressesNow, boardFiles } from './_board.js';
+import { getMeeting, patchTogether, listMeetings, getSettings, putFile, stageRewrite, fileRowOf, takeFileOff, bytesOff, roster, ID, addressesNow, boardFiles, claimOwn, claimToken, landedOr, nothingDone } from './_board.js';
 import { namesIn } from './_member-places.js';
 import { asSend, readDown } from './_board-roles.js';
 import { mergeAttendance, minutesPeople } from './_board-minutes.js';
 import { minutesDocx, minutesFileName, approveWords, noteLines, nextLine } from '../../public/admin/board-minutes-template.js';
-import { isDate, todayEastern, endedClock, minutesTarget, meetingName, unzip } from '../../public/admin/board-shared.js';
+import { isDate, todayEastern, endedClock, minutesTarget, meetingName, unzip, sentMinutesFile } from '../../public/admin/board-shared.js';
 
 export const MAX_NOTE = 20000;
 export const MAX_LINE = 1000;
@@ -152,7 +152,18 @@ export async function notesFor(env, id, w, { quick = false } = {}) {
  * what each box of words started from; `wasText`: the same for a row's words. Words saved over it since by someone else
  * stay: → { at, clashes: [{ key, theirs, field }] } (`field: 'text'`: a row's words, and the whole row waits for the choice)
  */
-export async function saveNotes(env, id, { changes: sentChanges, was: sentWas = null, wasText = null } = {}, w, { now = Date.now() } = {}) {
+export async function saveNotes(env, id, notes = {}, w, opts = {}) {
+  // (one write, every read before it: the database failing anywhere changed nothing, said so; its answer lost, looked
+  // at. Board QA round 14)
+  return savingNotes(env, id, notes, w, opts).catch(nothingDone());
+}
+/** Whether the notes' row has a patch in it: each box as the patch leaves it (json_patch: null takes a box or a field off) */
+const hasPatch = (data, patch) => Object.entries(patch).every(([k, v]) => {
+  if (v === null) return !(k in data);
+  if (v && typeof v === 'object' && !Array.isArray(v)) return !!data[k] && typeof data[k] === 'object' && Object.entries(v).every(([f, x]) => (x === null ? !(f in data[k]) : JSON.stringify(data[k][f]) === JSON.stringify(x)));
+  return JSON.stringify(data[k]) === JSON.stringify(v);
+});
+async function savingNotes(env, id, { changes: sentChanges, was: sentWas = null, wasText = null } = {}, w, { now = Date.now() } = {}) {
   const m = await meetingFor(env, id, w);
   if (m.minutes === 'approved') throw no('These minutes are approved, so they can’t change here', 409);
   if (!sentChanges || typeof sentChanges !== 'object' || Array.isArray(sentChanges)) throw no('What changed?', 400);
@@ -197,9 +208,14 @@ export async function saveNotes(env, id, { changes: sentChanges, was: sentWas = 
   const took = w.member?.seat === 'secretary' ? w.member.name || '' : '';
   // Saying a line isn't a to-do changes nothing the minutes say: sent minutes stay sent
   const quiet = entries.every(([k]) => k === 'skipped') ? 1 : 0;
-  const r = await env.DB.prepare(`INSERT INTO board_minutes_notes (meeting_id, data, updated_at, updated_by, took) VALUES (?1, json_patch('{}', ?2), ?3, ?4, NULLIF(?6, ''))
-    ON CONFLICT(meeting_id) DO UPDATE SET data = json_patch(data, ?2), updated_at = CASE WHEN ?7 = 1 THEN updated_at ELSE ?3 END, updated_by = ?4, took = CASE WHEN json_patch(data, ?2) = '{}' THEN NULL ELSE COALESCE(took, NULLIF(?6, '')) END WHERE length(data) + length(?2) < ?5`).bind(id, json, at, by, MAX_ROW, took, quiet).run();
-  if (!((r?.meta?.changes ?? r?.changes ?? 0) > 0)) throw no('These notes have grown too long to keep here. Send what you have, then keep going in a Word file.', 413);
+  // (its answer lost: kept if the row has this save in it, by this person, at this save's time. Board QA round 14)
+  const r = await landedOr(() => env.DB.prepare(`INSERT INTO board_minutes_notes (meeting_id, data, updated_at, updated_by, took) VALUES (?1, json_patch('{}', ?2), ?3, ?4, NULLIF(?6, ''))
+    ON CONFLICT(meeting_id) DO UPDATE SET data = json_patch(data, ?2), updated_at = CASE WHEN ?7 = 1 THEN updated_at ELSE ?3 END, updated_by = ?4, took = CASE WHEN json_patch(data, ?2) = '{}' THEN NULL ELSE COALESCE(took, NULLIF(?6, '')) END WHERE length(data) + length(?2) < ?5`).bind(id, json, at, by, MAX_ROW, took, quiet).run(),
+  async () => {
+    const row = await rowOf(env.DB, id);
+    return !!row && row.updated_by === by && (quiet || row.updated_at === at) && hasPatch(parse(row.data), patch);
+  });
+  if (!r?.lost && !((r?.meta?.changes ?? r?.changes ?? 0) > 0)) throw no('These notes have grown too long to keep here. Send what you have, then keep going in a Word file.', 413);
   return { at: quiet ? '' : at, clashes, ...told };
 }
 
@@ -261,7 +277,7 @@ const keysWith = (notes, kind) => Object.keys(notes).filter((k) => k.startsWith(
  *   `approves`: a passed vote on the agenda's minutes item, and only that, approves the meeting it's about.
  * → { next, sent, approves, kept, read, record }
  */
-export function applyNotes(cur, notes, { sent = null, people = [], target = null, checkins = {}, taker = '', fileName = '', now = Date.now() } = {}) {
+export function applyNotes(cur, notes, { sent = null, people = [], target = null, checkins = {}, taker = '', fileName = '', fileId = '', now = Date.now() } = {}) {
   const was = sent || {};
   const at = iso(now);
   let kept = 0;
@@ -452,7 +468,9 @@ export function applyNotes(cur, notes, { sent = null, people = [], target = null
   return {
     // (`ai`: nothing to read again: the heartbeat goes back only to minutes the model hasn't read, and these were never read)
     // (`first`: when they first went in; a correction later is its own date, and never takes that one's place)
-    next: { ...cur, sections, attendance, motions, actions, minutesFrom: anything ? { name: one(fileName, 200), at, ai: true, tries: 0, typed: true, first: was.at ? cur.minutesFrom?.first || was.at : at } : fromBefore },
+    // (`file`: the Word file this send keeps, by its id: the minutes file wherever a founder puts it, board-shared.js
+    // sentMinutesFile. Board QA round 14)
+    next: { ...cur, sections, attendance, motions, actions, minutesFrom: anything ? { name: one(fileName, 200), at, ai: true, tries: 0, typed: true, first: was.at ? cur.minutesFrom?.first || was.at : at, ...(fileId ? { file: fileId } : {}) } : fromBefore },
     sent: {
       at, items: had, put, left, parts, rollWas, rollPut, fromBefore, keeper: keeperKey, ...(was.cleared ? { cleared: was.cleared } : {}),
       // Everyone this draft added to the meeting's list, guests or not
@@ -489,12 +507,21 @@ export function withBox(notes, key, value) {
 }
 /** The JSON path to a box of the notes, whatever a person's key holds */
 export const boxPath = (key) => `$."${String(key).replace(/(["\\])/g, '\\$1')}"`;
-/** One thing at a time writes a meeting's kept notes: a send, or a correction. → whether this one holds it */
+/**
+ * One thing at a time writes a meeting's kept notes: a send, or a correction. The claim is when it was made and a token
+ * of the press's own (claimOwn): written with its answer lost, the press finds its token and goes on, never "These are
+ * being sent right now" to the press that sent them (Board QA round 14). → the claim (its own, to let go of), or ''
+ * while another has it
+ */
 export async function claimSending(DB, id, now = Date.now()) {
-  const claim = await DB.prepare('UPDATE board_minutes_notes SET sending = ?1 WHERE meeting_id = ?2 AND (sending IS NULL OR sending < ?3)').bind(iso(now), id, iso(now - 60000)).run();
-  return (claim?.meta?.changes ?? claim?.changes ?? 0) > 0;
+  // (when first: a claim older than a minute is taken over, compared as written)
+  const mine = `${iso(now)}#${claimToken()}`;
+  const got = await claimOwn(() => DB.prepare('UPDATE board_minutes_notes SET sending = ?1 WHERE meeting_id = ?2 AND (sending IS NULL OR sending < ?3)').bind(mine, id, iso(now - 60000)).run(),
+    async () => (await DB.prepare('SELECT sending FROM board_minutes_notes WHERE meeting_id = ?').bind(id).first())?.sending === mine);
+  return got ? mine : '';
 }
-export const releaseSending = (DB, id) => DB.prepare('UPDATE board_minutes_notes SET sending = NULL WHERE meeting_id = ?').bind(id).run();
+/** That claim let go of (only this press's own: one that took over a stale one stays) */
+export const releaseSending = (DB, id, mine) => DB.prepare('UPDATE board_minutes_notes SET sending = NULL WHERE meeting_id = ? AND sending = ?').bind(id, String(mine || '')).run();
 
 /** Anything at all typed in a box, whether or not it can go in yet */
 const typedIn = (notes) => Object.entries(notes).some(([k, v]) => k !== 'skipped' && (v && typeof v === 'object' ? Object.values(v).some((x) => x !== null && x !== '') : !!v && v !== 'absent'));
@@ -520,7 +547,7 @@ export const notesWaiting = async (DB) => (await notesState(DB)).waiting;
  * → { read: { attendance, notes, motions, actions, ai }, approvedPrev, sent, kept, cleared }
  */
 export async function sendNotes(env, id, w, { now = Date.now() } = {}) {
-  let claimed = false;
+  let claimed = '';
   let landed = false;
   // Made before the step and taken back should it not land: this send's Word file (its bytes kept, its row going in with
   // the rest), and the Word file of the minutes its vote approves, brought up to what they say
@@ -534,8 +561,8 @@ export async function sendNotes(env, id, w, { now = Date.now() } = {}) {
     if (held.minutes === 'approved') throw no('These minutes are approved, so they can’t change here', 409);
     const nothing = (x) => !anythingIn(parse(x?.data)) && !parse(x?.sent).at;
     if (nothing(await rowOf(env.DB, id))) throw no('Nothing is typed yet', 400);
-    if (!await claimSending(env.DB, id, now)) throw no('These are being sent right now. Give it a moment.', 409);
-    claimed = true;
+    claimed = await claimSending(env.DB, id, now);
+    if (!claimed) throw no('These are being sent right now. Give it a moment.', 409);
     for (let tries = 1; ; tries++) {
       // (read with the claim held: a send or a correction that finished a moment ago is what this goes from)
       const m = await getMeeting(env.DB, id);
@@ -614,7 +641,7 @@ export async function sendNotes(env, id, w, { now = Date.now() } = {}) {
           // (changed since its Word file was made from it: made again)
           if (staged && (cur.updatedAt || '') !== (m.updatedAt || '')) throw AGAIN;
           const of = (x) => rest[others.indexOf(x)] || null;
-          done = applyNotes(cur, notes, opts);
+          done = applyNotes(cur, notes, { ...opts, fileId: staged?.id || '' });
           const writes = [[cur, done.next]];
           approved = '';
           undone = 0;
@@ -643,9 +670,11 @@ export async function sendNotes(env, id, w, { now = Date.now() } = {}) {
           const record = { sql: `UPDATE board_minutes_notes SET sent = ?${anything ? '' : ', took = NULL'} WHERE meeting_id = ?`, bind: [keeps, id] };
           // The last send's Word file goes only while it's still the send's: one a founder has filed under Other, put on an
           // item or renamed since is theirs and stays (Board QA round 13, Nov 24 2026: the next send deleted it however
-          // Board had kept it, and an item kept naming a file that was gone). Taken off as every file is (takeFileOff):
-          // its row, its bytes and every item that names it, in this one step, and only while it's still as read
-          const ours = old ? sendsFile(cur, lastSent) : null;
+          // Board had kept it, and an item kept naming a file that was gone); taking the minutes back takes it from its
+          // items too, since it's the minutes file wherever it is (sendsFile `anywhere`, Board QA round 14). Taken off as
+          // every file is (takeFileOff): its row, its bytes and every item that names it, in this one step, and only while
+          // it's still as read
+          const ours = old ? sendsFile(cur, lastSent, { anywhere: !anything }) : null;
           const off = ours ? takeFileOff(done.next, lastSent.fileId, old, { only: { kind: 'minutes', name: ours.name } }) : null;
           if (off?.next) writes[0] = [cur, off.next];
           replaced = !!ours;
@@ -685,7 +714,7 @@ export async function sendNotes(env, id, w, { now = Date.now() } = {}) {
     await drop();
     throw err?.status ? err : readDown(NOTES_NOT_SENT, err);
   } finally {
-    if (claimed) await releaseSending(env.DB, id).catch((err) => console.error('[board-notes] the send claim', id, err?.message || err));
+    if (claimed) await releaseSending(env.DB, id, claimed).catch((err) => console.error('[board-notes] the send claim', id, err?.message || err));
   }
 }
 
@@ -717,23 +746,28 @@ export function mergePatch(target, patch) {
 }
 /**
  * Whether a meeting has a Word file a send kept (`last`: its notes' record of that send): typed minutes, with that file
- * still theirs: still filed as the minutes and on none of the agenda's items. One a founder has filed under something
- * else or put on an item is theirs, and its words are never written over (Board QA round 13)
+ * still theirs: the minutes file by the one rule (board-shared.js sentMinutesFile), still filed as the minutes, wherever
+ * a founder has put it. One a founder has filed under something else is theirs, and its words are never written over
+ * (Board QA round 13). Board QA round 14, Nov 24 2026: put on an agenda item, it stopped being brought up, and approving
+ * left the minutes with no file, while the board page still read it as the minutes as written
  */
 export const keptFile = (m, last) => {
-  const f = m?.minutesFrom?.typed && last?.fileId && last.notes ? (m.files || []).find((x) => x.id === last.fileId) : null;
-  return !!f && f.kind === 'minutes' && !onItem(m, f.id);
+  const f = last?.fileId && last.notes ? sentMinutesFile(m, last.fileId) : null;
+  return !!f && f.id === last.fileId;
 };
 const onItem = (m, id) => (m?.sections || []).some((s) => s.items.some((it) => (it.docs || []).includes(id)));
 const sameName = (a, b) => String(a || '').replace(/\s+/g, ' ').trim().slice(0, 200) === String(b || '').replace(/\s+/g, ' ').trim().slice(0, 200);
 /**
  * The last send's Word file, when it's still the send's to replace: the kept file (keptFile), under the name the send
- * gave it (the minutes' own record of it). One a founder has filed under something else, put on an item or renamed is
- * theirs, and stays. → the file as the meeting lists it, or null
+ * gave it (the minutes' own record of it). One a founder has filed under something else or renamed is theirs, and stays;
+ * one they put on an item stays there as theirs when the next send replaces the minutes (Board QA round 13), and goes
+ * from everywhere when the send takes them back (`anywhere`: Board QA round 14, Nov 24 2026, the board page still read a
+ * withdrawn Word file on an item as the minutes as written). → the file as the meeting lists it, or null
  */
-const sendsFile = (m, last) => {
+const sendsFile = (m, last, { anywhere = false } = {}) => {
   if (!keptFile(m, last)) return null;
   const f = m.files.find((x) => x.id === last.fileId);
+  if (!anywhere && onItem(m, f.id)) return null;
   return sameName(f.name, m.minutesFrom?.name) ? f : null;
 };
 // ─── What the minutes state, as they're written ─────────────────────

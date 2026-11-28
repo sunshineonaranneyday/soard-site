@@ -76,8 +76,9 @@ export const SIG_EVIDENCE = {
 export const SIG_COLS = ['doc_id', 'slug', 'year', 'version', 'name', 'at', 'how', 'file_id', 'drive_id', 'drive_name', 'added_by', ...Object.keys(SIG_EVIDENCE)];
 
 /** A signature row written whole into `table` (board_signatures or board_signatures_earlier) */
-export const putSignature = (DB, table, row, verb = 'INSERT OR REPLACE') => DB.prepare(`${verb} INTO ${table} (${SIG_COLS.join(', ')}) VALUES (${SIG_COLS.map(() => '?').join(', ')})`)
-  .bind(...SIG_COLS.map((c) => (row[c] === undefined ? null : row[c])));
+// (`only`: a condition it's written under, { sql, bind }: a signature goes only while its paper is there. Board QA round 15)
+export const putSignature = (DB, table, row, verb = 'INSERT OR REPLACE', only = null) => DB.prepare(`${verb} INTO ${table} (${SIG_COLS.join(', ')}) ${only ? `SELECT ${SIG_COLS.map(() => '?').join(', ')} WHERE ${only.sql}` : `VALUES (${SIG_COLS.map(() => '?').join(', ')})`}`)
+  .bind(...SIG_COLS.map((c) => (row[c] === undefined ? null : row[c])), ...(only ? only.bind : []));
 
 /** The columns a table is missing, added once (PRAGMA, not an ALTER tried on every start) */
 export async function addColumns(DB, table, cols) {
@@ -149,6 +150,8 @@ export async function appendEvents(DB, build, { tries = 5 } = {}) {
       if (hashes.length && !/UNIQUE/i.test(String(err?.message || err)) && await inChain(DB, hashes.at(-1), err)) {
         return typeof plan.after === 'function' ? plan.after(all.map(() => ({ meta: { changes: 1 } }))) : plan.result;
       }
+      // (looked at, and not in the chain: none of it went in. Board QA round 14: the press's answer says so)
+      if (hashes.length) (await import('./_board.js')).notThere(err);
       // Another writer took the same place in the chain: nothing of this batch went in; look again
       if (!/UNIQUE/i.test(String(err?.message || err)) || !/prev|board_sign_events/i.test(String(err?.message || err)) || attempt >= tries - 1) throw err;
       await new Promise((r) => setTimeout(r, 15 + Math.random() * 60 * (attempt + 1)));
