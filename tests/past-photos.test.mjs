@@ -402,7 +402,7 @@ test('a folder named for a kid page in Photo folders to name: listed from Drive,
       const parent = p.searchParams.get('q').match(/^'([^']+)' in parents/)[1];
       const named = p.searchParams.get('q').match(/name = '([^']+)'/);
       const kids = { [PHOTOS_DRIVE]: [{ id: 'HOLD', name: HOLDING, mimeType: FOLDER }],
-        HOLD: [{ id: 'FMATHEW', name: 'Mathew 2012', mimeType: FOLDER }, { id: 'FEXTRA', name: 'SOARD-MathewReveal', mimeType: FOLDER }, { id: 'FLEFT', name: 'Unknown 2019', mimeType: FOLDER }],
+        HOLD: [{ id: 'FMATHEW', name: 'Mathew 2012', mimeType: FOLDER }, { id: 'FEXTRA', name: 'SOARD-MathewReveal', mimeType: FOLDER }, { id: 'FLEFT', name: 'Unknown 2019', mimeType: FOLDER }, { id: 'FEMPTY', name: 'Angel Reveal (1)', mimeType: FOLDER }],
         FEXTRA: drive.map((f) => ({ id: f.id, name: f.name, mimeType: 'image/jpeg', size: String(f.size) })) }[parent] || [];
       return Response.json({ files: kids.filter((f) => !named || (f.name === named[1] && f.mimeType === FOLDER)) });
     }
@@ -415,12 +415,18 @@ test('a folder named for a kid page in Photo folders to name: listed from Drive,
     if (a.files.$.where) return Response.json({ [op]: { files: { nodes: jt.filter((f) => a.files.$.where[2].includes(f.id)).map((f) => ({ id: f.id, url: `https://jt.example/${f.id}` })) } } });
     return Response.json({ [op]: { files: { nextPage: null, nodes: jt.map(({ id, name, size, type }) => ({ id, name, size, type, createdAt: '2012-08-01T12:00:00Z' })) } } });
   };
+  // What the site's media index has read in each folder (an empty one has nothing)
+  await env.DB.prepare('CREATE TABLE media_items (id TEXT PRIMARY KEY, source TEXT, kind TEXT, album TEXT)').run();
+  for (const [id, kind, album] of [['drv:DRIVEXTRA01', 'photo', 'drive:SOARD-MathewReveal'], ['drv:DRIVEXTRA02', 'photo', 'drive:SOARD-MathewReveal'], ['drv:V1', 'video', 'drive:Unknown 2019'], ['drv:K1', 'photo', 'kid:mathew']]) {
+    await env.DB.prepare('INSERT INTO media_items VALUES (?, ?, ?, ?)').bind(id, 'drive', kind, album).run();
+  }
   let t = Date.parse('2026-11-28T19:00:00Z');
   const turn = () => maybeRunPastPhotos(env, { fetchImpl, now: (t += 61e3) });
-  // Nothing to compare yet: the list follows Drive (every folder no page takes)
+  // Nothing to compare yet: the list follows Drive (every folder no page takes, with a photo or video in it)
   await turn();
-  const listed = (await env.DB.prepare('SELECT folder, drive_id FROM kid_folders ORDER BY folder').all()).results;
-  assert.deepEqual(listed.map((r) => [r.folder, r.drive_id]), [['SOARD-MathewReveal', 'FEXTRA'], ['Unknown 2019', 'FLEFT']]);
+  const listed = (await env.DB.prepare('SELECT folder, drive_id, photos, videos FROM kid_folders ORDER BY folder').all()).results;
+  assert.deepEqual(listed.map((r) => [r.folder, r.drive_id, r.photos, r.videos]), [['SOARD-MathewReveal', 'FEXTRA', 2, 0], ['Unknown 2019', 'FLEFT', 0, 1]],
+    'an empty folder needs no name; one with only a video does');
   // Linzi names one for Mathew's page: its photos are compared with his job, and only the new one is copied
   await saveAnswer(env.DB, { folder: 'SOARD-MathewReveal', decision: 'kid', kid_slug: 'mathew', new_name: null, new_year: null, note: null }, { by: 'linzi@example.org' });
   assert.match((await turn()).compared, /mathew: 1 already in JobTread, 1 new/);

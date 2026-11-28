@@ -605,7 +605,9 @@ export async function refreshLeftovers(env, { fetchImpl = fetch, now = Date.now(
     const { results } = await DB.prepare("SELECT substr(album, 7) AS folder, sum(kind = 'photo') AS p, sum(kind = 'video') AS v FROM media_items WHERE source = 'drive' AND album LIKE 'drive:%' GROUP BY album").all();
     for (const r of results || []) counts.set(r.folder, r);
   } catch { /* no index here */ }
-  const folders = all.filter((f) => !taken.has(f.name)).map((f) => ({ folder: f.name, driveId: f.id, photos: counts.get(f.name)?.p || 0, videos: counts.get(f.name)?.v || 0 }));
+  // A folder with no photo or video in it needs no name (only once the index has read the Drive, so an unread one is never left out)
+  const folders = all.filter((f) => !taken.has(f.name)).map((f) => ({ folder: f.name, driveId: f.id, photos: counts.get(f.name)?.p || 0, videos: counts.get(f.name)?.v || 0 }))
+    .filter((f) => !counts.size || f.photos || f.videos);
   const r = await refreshFromDrive(DB, folders, { now });
   await setState(DB, 'leftovers', { at: iso(now), ...r });
   return r;
