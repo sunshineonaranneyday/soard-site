@@ -35,7 +35,7 @@ import { indexFacts, ensureMediaIndex, libName } from './_media-index.js';
 import { listPeople, addPerson, removePerson, sawPerson, MEDIA_PAGE } from './_media-people.js';
 import { syncBoardAccess, accessStatus } from './_board-access.js';
 import { logAudit } from './_audit.js';
-import { ADDRESS, INBOX_ALBUM, ensureInbox, readSettings, writeSettings, listSenders, addSender, removeSender, listMessages, letThrough, moveItems, deleteMessage, setupTextNumber, textNumberStatus, replyText } from './_media-inbox.js';
+import { ADDRESS, INBOX_ALBUM, ensureInbox, sentBy, shownName, readSettings, writeSettings, listSenders, addSender, removeSender, listMessages, letThrough, moveItems, deleteMessage, setupTextNumber, textNumberStatus, replyText } from './_media-inbox.js';
 import * as stream from './_stream-live.js';
 
 const fail = (error, status = 400) => Response.json({ ok: false, error }, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -203,7 +203,7 @@ export async function teamFeed(DB, { staff = false, offset = 0, limit = 12 } = {
   const byMsg = new Map(msgs.map((m) => [m.id, []]));
   for (const r of items) byMsg.get(JSON.parse(r.extra || '{}').message)?.push(itemOut(r, { staff }));
   const messages = msgs.filter((m) => byMsg.get(m.id).length).map((m) => ({
-    id: m.id, channel: m.channel, from: m.from_name || (staff ? m.from_addr : null) || 'The team', ...(staff ? { address: m.from_addr, held: !m.sender_ok, why: m.why || null } : {}),
+    id: m.id, channel: sentBy(m), from: staff ? m.from_name || m.from_addr || 'The team' : shownName(m.from_name), ...(staff ? { address: m.from_addr, held: !m.sender_ok, why: m.why || null } : {}),
     receivedAt: m.received_at, subject: m.subject || null, note: m.note || null, album: m.album, albumName: m.album ? libNameOr(byMsg.get(m.id), m.album) : null,
     items: byMsg.get(m.id),
   }));

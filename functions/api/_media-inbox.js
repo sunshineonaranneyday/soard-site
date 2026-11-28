@@ -68,6 +68,7 @@ import { guessFromName, jpegFacts, heicExifPlace, heicExifFacts, movieSpot, home
 import { ensureMediaIndex, writeItems, finish, loadContext, kindOf, norm, libName } from './_media-index.js';
 import { STREAM_CODE } from '../../public/admin/media-shared.js';
 import { previewKey } from '../../workers/media-inbox/src/previews.js';
+import { cleanPatches, packPatches, bucketReader } from './_media-clean.js';
 
 export const ADDRESS = 'photos@sunshineonaranneyday.com';
 export const INBOX_ALBUM = 'lib:inbox';
@@ -107,6 +108,33 @@ export async function ensureInbox(DB) {
     ]);
   }
   _ready.add(DB);
+  // Once: a text to photos@ taken in before Nov 28 2026 carried its carrier address as the sender's name
+  if (!(await DB.prepare("SELECT 1 FROM media_state WHERE key = 'inbox-texted'").first())) {
+    const rows = (await DB.prepare("SELECT * FROM media_inbox WHERE channel = 'email'").all()).results || [];
+    for (const m of rows.filter((r) => gatewayPhone(r.from_addr))) {
+      const who = await whoSent({ DB }, { channel: 'text', from: gatewayPhone(m.from_addr) });
+      await nameMessage(DB, m.id, who.name);
+    }
+    await DB.prepare("INSERT OR IGNORE INTO media_state (key, value) VALUES ('inbox-texted', ?)").bind(iso()).run();
+  }
+}
+
+/** A message's sender named again (the row, and each file's line and words in the index) */
+async function nameMessage(DB, messageId, name) {
+  const m = await DB.prepare('SELECT * FROM media_inbox WHERE id = ?').bind(messageId).first();
+  if (!m) return;
+  await DB.prepare('UPDATE media_inbox SET from_name = ? WHERE id = ?').bind(name, messageId).run();
+  const ctx = await loadContext(DB);
+  if (!ctx.albums.has(INBOX_ALBUM)) ctx.albums.set(INBOX_ALBUM, { key: INBOX_ALBUM, name: libName(INBOX_ALBUM), public: true });
+  const shown = shownName(name);
+  const by = sentBy(m);
+  for (const r of (await DB.prepare("SELECT * FROM media_items WHERE source = 'inbox' AND json_extract(extra, '$.message') = ?").bind(messageId).all()).results || []) {
+    const extra = { ...parse(r.extra || '{}'), from: shown, channel: by };
+    const base = finish({ ...r, title: `From ${shown}`, path: by === 'email' ? 'Emailed in' : 'Texted in', extra: JSON.stringify(extra) }, ctx).base;
+    const words = [base, norm(r.description || ''), r.tags || ''].filter(Boolean).join(' ');
+    await DB.prepare('UPDATE media_items SET title = ?, path = ?, extra = ?, base = ?, words = ?, hash = NULL, updated_at = ? WHERE id = ?')
+      .bind(`From ${shown}`, by === 'email' ? 'Emailed in' : 'Texted in', JSON.stringify(extra), base, words, iso(), r.id).run();
+  }
 }
 export async function readSettings(DB) {
   const row = await DB.prepare('SELECT data FROM site_config WHERE key = ?').bind(SETTINGS_KEY).first().catch(() => null);
@@ -160,12 +188,31 @@ export function provenFrom(addr, auth) {
   return auth.dmarc || auth.dkim.some((d) => d === domain || domain.endsWith(`.${d}`));
 }
 
+/**
+ * A text sent to photos@ from a phone (the phone's Messages app, the email address in To): the carrier hands it on as
+ * an email from <the number>@<its text gateway> (Peter, Nov 28 2026: "do we need a text number if we can text this
+ * email address the same way?"; his from T-Mobile came as +1…@tmomail.net, signed by tmomail.net). The number, or null
+ */
+export const TEXT_GATEWAYS = new Set(['tmomail.net', 'mms.att.net', 'vzwpix.com', 'vtext.com', 'mypixmessages.com', 'pm.sprint.com', 'mms.uscc.net',
+  'mms.cricketwireless.net', 'mymetropcs.com', 'mmst5.tracfone.com', 'msg.fi.google.com', 'myboostmobile.com', 'vmpix.com']);
+export function gatewayPhone(addr) {
+  const [local, domain] = String(addr || '').trim().toLowerCase().split('@');
+  return domain && TEXT_GATEWAYS.has(domain) ? normalizePhone(local) : null;
+}
+/** How a message came, as people say it: a text to the email address is a text */
+export const sentBy = (m) => (m?.channel === 'text' || gatewayPhone(m?.from_addr) ? 'text' : 'email');
+/** A sender's name as anyone may see it: never an address or a number (those are for staff) */
+export const shownName = (name) => (!name || /@|^\+?[\d\s().-]{7,}$/.test(String(name).trim()) ? 'A team member' : String(name));
+
 /** Who a message is from: { ok, name, why } (ok: theirs to file; else kept for staff) */
 export async function whoSent(env, { channel, from, fromName = '', auth = null }) {
   const senders = await listSenders(env.DB);
   if (channel === 'email') {
     const addr = String(from || '').trim().toLowerCase();
     if (!provenFrom(addr, auth || { dmarc: false, dkim: [] })) return { ok: false, name: fromName || addr, why: 'Its sender couldn’t be proven (the email failed DMARC and DKIM)' };
+    // A text to the email address: its carrier signed it, so the number is theirs; the number decides, as for a text
+    const texted = gatewayPhone(addr);
+    if (texted) return whoSent(env, { channel: 'text', from: texted });
     const listed = senders.find((s) => s.email === addr);
     if (listed) return { ok: true, name: listed.name };
     if (addr.endsWith(`@${STAFF_DOMAIN}`)) return { ok: true, name: fromName || addr.split('@')[0] };
@@ -420,6 +467,11 @@ export async function keepFile(env, file, { messageId, fetchImpl = fetch, now = 
   const kind = file.kind || kindOf(file.type, file.name);
   const facts = factsOf(bytes, file);
   const out = { id, key, kind, size: file.size || bytes.length, facts, previews: false, uid: null, error: null };
+  // The original handed out as it came, with only where it was taken blanked (./_media-clean.js): the bytes that say
+  // where, worked out now; false when they can't be for sure (a copy made fresh is handed out instead)
+  const read = file.bytes ? async (at, len) => file.bytes.subarray(at, at + len) : bucketReader(env.MEDIA_FILES, key);
+  const patches = await cleanPatches(read, out.size, { type: file.type, name: file.name }).catch(() => null);
+  out.clean = patches ? packPatches(patches) : false;
   if (kind === 'photo') {
     try {
       // Made by the email Worker, which has Cloudflare's Images binding (workers/media-inbox/src/previews.js)
@@ -487,13 +539,15 @@ export async function checkWorkerSignature(env, { key, ts, sig }, now = Date.now
 function itemRow(file, msg, filed, ctx, { sender, now }) {
   const stage = msg.stage || null;
   const albumKey = msg.sender_ok ? filed.album : INBOX_ALBUM;
+  const by = sentBy(msg);
+  sender = shownName(sender);
   return finish({
-    id: `inb:${file.id}`, source: 'inbox', kind: file.kind, album: albumKey, name: file.name, path: msg.channel === 'email' ? 'Emailed in' : 'Texted in', stage,
+    id: `inb:${file.id}`, source: 'inbox', kind: file.kind, album: albumKey, name: file.name, path: by === 'email' ? 'Emailed in' : 'Texted in', stage,
     taken_at: file.facts?.taken || null, added_at: iso(now), size: file.size, width: null, height: null, seconds: null,
     mime: file.type || null, ref: file.key, title: `From ${sender}`, alt: [msg.subject, msg.note].filter(Boolean).join(' · ') || null,
     gate: msg.sender_ok ? 'open' : 'staff',
     why: !msg.sender_ok ? `Sent by someone not on the list: ${msg.why}` : null,
-    prio: 1, extra: JSON.stringify({ uid: file.uid, message: msg.id, from: sender, channel: msg.channel, previews: file.previews }),
+    prio: 1, extra: JSON.stringify({ uid: file.uid, message: msg.id, from: sender, channel: by, previews: file.previews, clean: file.clean }),
   }, ctx);
 }
 
@@ -513,7 +567,7 @@ export async function receive(env, input, { fetchImpl = fetch, now = Date.now(),
   const who = await whoSent(env, { channel: input.channel, from: input.from, fromName: input.fromName, auth: input.auth });
   const note = input.channel === 'email' ? noteOf(input.text) : String(input.text || '').trim().slice(0, 500);
   const words = [input.subject, note].filter(Boolean).join(' ');
-  const msg = { id, channel: input.channel, sender_ok: who.ok ? 1 : 0, why: who.why || null, subject: input.subject || null, note: note || null, stage: stageOfWords(words) };
+  const msg = { id, channel: input.channel, from_addr: input.from || null, sender_ok: who.ok ? 1 : 0, why: who.why || null, subject: input.subject || null, note: note || null, stage: stageOfWords(words) };
   await DB.prepare(`INSERT INTO media_inbox (id, channel, dedupe, from_addr, from_name, sender_ok, why, subject, note, raw_key, received_at, state, stage, tries)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, 1)
     ON CONFLICT(dedupe) DO UPDATE SET tries = media_inbox.tries + 1, state = 'new', error = NULL`)
@@ -603,7 +657,7 @@ export function replyText(row, { albumName = null } = {}) {
 export async function listMessages(DB, { limit = 50 } = {}) {
   await ensureInbox(DB);
   return ((await DB.prepare('SELECT * FROM media_inbox ORDER BY received_at DESC LIMIT ?').bind(limit).all()).results || []).map((r) => ({
-    id: r.id, channel: r.channel, from: r.from_addr, fromName: r.from_name, ok: !!r.sender_ok, why: r.why, subject: r.subject, note: r.note,
+    id: r.id, channel: sentBy(r), from: r.from_addr, fromName: r.from_name, ok: !!r.sender_ok, why: r.why, subject: r.subject, note: r.note,
     receivedAt: r.received_at, state: r.state, album: r.album, files: r.files, skipped: parse(r.skipped || '[]'), error: r.error,
   }));
 }

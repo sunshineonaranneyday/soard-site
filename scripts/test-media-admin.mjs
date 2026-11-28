@@ -580,7 +580,7 @@ await section('Photos sent in by email and text: the panel, the album, a held on
   await clickText(page, '.md-head__actions button', /Send photos in/);
   await page.waitForFunction(() => /photos@sunshineonaranneyday\.com/.test(document.querySelector('.md-modal')?.textContent || ''), { timeout: 8000 });
   const panel = await text(page, '.md-modal');
-  ok(/Set up the text number/.test(panel), 'the text number is set up by staff, once');
+  ok(/Text photos to the same address/.test(panel) && /A number of its own instead/.test(panel), 'texting: to the same address, a number of its own only if wanted');
   ok(/1 waiting for a look/.test(panel) && /Not on the team or on Who can send/.test(panel), 'the stranger’s email waits for a look');
   ok(/Got 3 files for Colin\. They’re in Photos & Videos\./.test(panel) && /Off: nobody is answered yet/.test(panel), 'the reply’s words shown, and off');
   await shot(page, '9-send-photos-in.png', { full: false });

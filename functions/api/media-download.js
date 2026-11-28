@@ -11,6 +11,9 @@
  *                                     drv:  the Drive archive's original, straight from Drive (HEIC, RAW and all)
  *                                     jt:   JobTread's original
  *                                     vid:  a Stream video as an MP4, once Stream has made it (409 { preparing } before)
+ *                                     inb:  sent in by the team: the original as it came, only where it was taken
+ *                                           blanked (./_media-clean.js); one that can't be cleaned for sure, a copy made
+ *                                           fresh (the full-size JPEG, Stream's MP4)
  *                                   named for its album: SOARD-Ava-DSC_0151.JPG
  * GET  ?album=<key>&image=<id>      a page's photo (SOARD-Ava-2026-07.jpg); &video=<key> a page's video; &zip=all the
  *                                   page's photos as one ZIP
@@ -27,6 +30,7 @@ import { fullSrc, photoFileName, videoFileName, zipFileName, pickFiles, namePart
 import { itemFor } from './_media-search.js';
 import { driveToken, PHOTOS_DRIVE } from './_past-photos.js';
 import { previewKey } from './_media-inbox.js';
+import { cleanPatches, packPatches, unpackPatches, patchStream, bucketReader } from './_media-clean.js';
 import { logAudit } from './_audit.js';
 import * as stream from './_stream-live.js';
 import { instantClipUrl } from './_broadcast-reel.js';
@@ -79,13 +83,16 @@ export function noteText(album, files) {
 
 // ─── One item of the index ─────────────────────────────────────────
 
-/** "1795442629265-FINAL-31.jpg" → "FINAL-31.jpg"; a website photo is a JPEG whatever it was uploaded as */
-const plainName = (row) => {
-  if (row.source === 'inbox') return `${String(row.name || 'photo').replace(/\.[a-z0-9]{2,5}$/i, '')}.${row.kind === 'photo' ? 'jpg' : 'mp4'}`;
+/**
+ * "1795442629265-FINAL-31.jpg" → "FINAL-31.jpg"; a website photo is a JPEG whatever it was uploaded as; a sent-in file
+ * keeps its own name and kind as sent (original), else it's the copy made fresh (a JPEG, Stream's MP4)
+ */
+const plainName = (row, { original = false } = {}) => {
+  if (row.source === 'inbox') return original ? String(row.name || 'file') : `${String(row.name || 'photo').replace(/\.[a-z0-9]{2,5}$/i, '')}.${row.kind === 'photo' ? 'jpg' : 'mp4'}`;
   const tail = String(row.name || row.id.split('/').pop() || 'photo').replace(/^\d{13}-/, '').replace(/^(ba-)?(before|after)-\d{13}-[a-f0-9]{8,}-/i, '');
   return row.source === 'site' ? tail.replace(/\.[a-z0-9]{2,5}$/i, '').concat('.jpg') : tail;
 };
-export const itemFileName = (row) => `SOARD-${namePart(row.album_name || 'SOARD')}-${plainName(row).replace(/[\\/:*?"<>|]+/g, '-')}`;
+export const itemFileName = (row, opts) => `SOARD-${namePart(row.album_name || 'SOARD')}-${plainName(row, opts).replace(/[\\/:*?"<>|]+/g, '-')}`;
 
 /** The bytes of one photo or video, as a Response (a stream), or throws. HEIC and RAW stay as they are */
 export async function openItem(env, row, { fetchImpl = fetch } = {}) {
@@ -108,8 +115,19 @@ export async function openItem(env, row, { fetchImpl = fetch } = {}) {
     return res;
   }
   if (row.source === 'inbox') {
-    // Sent in by the team: a photo as its full-size copy (a JPEG, nothing of where it was taken), a video as Stream's MP4
-    // (likewise); the original as it came stays in SOARD's bucket
+    // Sent in by the team: the original as it came, picture and sound untouched, with only where it was taken blanked
+    // as it streams (./_media-clean.js; Peter, Nov 28 2026: "its improtant that it quality of the image stays as cloise
+    // to the orignal as possible"). Marked X-Original for the name and kind it's saved under
+    const clean = await cleanOf(env, row);
+    if (clean) {
+      const obj = await env.MEDIA_FILES.get(row.ref);
+      if (!obj) throw new Error('Its original isn’t in the bucket');
+      return new Response(patchStream(obj.body, unpackPatches(clean)), {
+        headers: { 'Content-Length': String(obj.size), 'Content-Type': row.mime || obj.httpMetadata?.contentType || 'application/octet-stream', 'X-Original': '1' },
+      });
+    }
+    // One whose place couldn't be found for sure: a copy made fresh, which carries nothing of it. A photo as its
+    // full-size JPEG, a video as Stream's MP4
     if (row.kind === 'photo') {
       const pic = await env.MEDIA_FILES.get(previewKey(ref, 'full'));
       if (!pic) throw new Error('Its full-size copy isn’t made yet');
@@ -131,6 +149,22 @@ export async function openItem(env, row, { fetchImpl = fetch } = {}) {
   throw new Error('YouTube doesn’t hand out its videos: open it on YouTube');
 }
 
+/**
+ * A sent-in file's patches (./_media-clean.js), or null when only a fresh copy may go out. Worked out as it came in; for
+ * one kept before that (Nov 28 2026), now, from the bucket, and kept with it
+ */
+async function cleanOf(env, row) {
+  const extra = (() => { try { return JSON.parse(row.extra || '{}') || {}; } catch { return {}; } })();
+  if (Array.isArray(extra.clean)) return extra.clean;
+  if (extra.clean === false || !env.MEDIA_FILES || !row.ref) return null;
+  const head = await env.MEDIA_FILES.head(row.ref);
+  if (!head) return null;
+  const patches = await cleanPatches(bucketReader(env.MEDIA_FILES, row.ref), head.size, { type: row.mime || head.httpMetadata?.contentType || '', name: row.name }).catch(() => null);
+  const clean = patches ? packPatches(patches) : false;
+  await env.DB.prepare("UPDATE media_items SET extra = json_set(COALESCE(extra, '{}'), '$.clean', json(?)) WHERE id = ?").bind(JSON.stringify(clean), row.id).run().catch(() => {});
+  return clean || null;
+}
+
 async function oneItem(context, id) {
   const { env } = context;
   const row = await itemFor(env.DB, id, { staff: staffOf(context) });
@@ -140,10 +174,9 @@ async function oneItem(context, id) {
     if (e.preparing) return fail(e.message, 409, { preparing: true });
     return fail(e.message, 500);
   }
-  const type = row.source === 'site' || (row.source === 'inbox' && row.kind === 'photo') ? 'image/jpeg' : row.source === 'stream' || row.source === 'inbox' ? 'video/mp4' : (row.mime && row.mime !== 'application/octet-stream' ? row.mime : res.headers.get('content-type') || 'application/octet-stream');
-  const name = row.source === 'stream' ? `SOARD-${namePart(row.album_name || 'SOARD')}-${namePart(row.title || 'video').toLowerCase()}.mp4`
-    : row.source === 'inbox' ? `SOARD-${namePart(row.album_name || 'SOARD')}-${String(row.name || 'file').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[\\/:*?"<>|]+/g, '-')}.${row.kind === 'photo' ? 'jpg' : 'mp4'}`
-    : itemFileName(row);
+  const original = res.headers.get('X-Original') === '1';
+  const type = original ? res.headers.get('Content-Type') : row.source === 'site' || (row.source === 'inbox' && row.kind === 'photo') ? 'image/jpeg' : row.source === 'stream' || row.source === 'inbox' ? 'video/mp4' : (row.mime && row.mime !== 'application/octet-stream' ? row.mime : res.headers.get('content-type') || 'application/octet-stream');
+  const name = row.source === 'stream' ? `SOARD-${namePart(row.album_name || 'SOARD')}-${namePart(row.title || 'video').toLowerCase()}.mp4` : itemFileName(row, { original });
   const headers = { 'Content-Type': type, 'Content-Disposition': attachment(name), 'Cache-Control': 'private, max-age=300' };
   const len = res.headers.get('Content-Length');
   if (len) headers['Content-Length'] = len;
@@ -226,7 +259,7 @@ async function zipItems(context, ids) {
         try { res = await pending[i]; } catch (e) { console.warn('[media-download] skipped', r.id, e.message); continue; }
         pending[i] = null;
         if (written + (Number(r.size) || 0) > ZIP_BYTES) { await res.body?.cancel().catch(() => {}); break; }
-        const name = `${folders ? `${namePart(r.album_name || 'SOARD').replace(/-/g, ' ')}/` : ''}${itemFileName(r)}`;
+        const name = `${folders ? `${namePart(r.album_name || 'SOARD').replace(/-/g, ' ')}/` : ''}${itemFileName(r, { original: res.headers?.get?.('X-Original') === '1' })}`;
         try { written += await zip.addStream(name, res.body, new Date(r.taken_at || r.added_at || Date.now()), { max: ZIP_BYTES - written }); } catch (e) { console.warn('[media-download] stopped at', r.id, e.message); break; }
       }
       await zip.add('About these photos.txt', mixedNote(rows));

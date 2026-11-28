@@ -235,6 +235,8 @@ export function itemOut(row, { staff = false } = {}) {
     alt: row.alt || null, description: row.description || null, thumb, full,
     uid: row.source === 'stream' ? ref : row.source === 'inbox' ? extra.uid || null : null, url: row.source === 'youtube' ? row.ref : null,
     sender: row.source === 'inbox' ? extra.from || null : null,
+    // (a sent-in file downloads as it came, only where it was taken blanked; false: a copy made fresh)
+    ...(row.source === 'inbox' ? { original: extra.clean !== false } : {}),
     download: row.source === 'youtube' ? null : `/api/media-download?item=${encodeURIComponent(row.id)}`,
     ...(staff ? { held, why: held ? (row.gate === 'check' ? (row.check_state === 'held' ? `The address check held it: ${row.check_why || 'it may show the home'}` : 'Waiting for the address check') : row.why) : null } : {}),
   };

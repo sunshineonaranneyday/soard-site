@@ -1292,7 +1292,7 @@ const MAP = { t: 'SOARD', children: [
             return ON();
           } },
         { t: 'photos@sunshineonaranneyday.com', s: 'live', k: 'link',
-          does: 'The team emails photos and videos here (attached, or as Mail Drop links for big videos) and they land in Photos & Videos → From the team, where the social media person sees them at once, and in the album they’re filed in: filed by the kid or event named in the subject, else where and when they were taken. Cloudflare Email Routing hands each message to SOARD’s own email Worker, which keeps it exactly as it came and tells the site. The same Worker makes each photo’s copies (Cloudflare Images, which a website on Pages can’t use) when the site asks.',
+          does: 'The team emails photos and videos here (attached, or as Mail Drop links for big videos) and they land in Photos & Videos → From the team, where the social media person sees them at once, and in the album they’re filed in. Texted to the address from a phone, a message comes as an email from the phone company (<number>@tmomail.net, @vzwpix.com, @mms.att.net), signed by it, and counts as a text from that number. Filed by the kid or event named in the subject, else where and when they were taken. Cloudflare Email Routing hands each message to SOARD’s own email Worker, which keeps it exactly as it came and tells the site. The same Worker makes each photo’s copies (Cloudflare Images, which a website on Pages can’t use) when the site asks.',
           touches: ['Cloudflare Email Routing', 'Cloudflare R2', 'Cloudflare Images', 'Cloudflare Stream'], where: 'Worker soard-media-inbox (workers/media-inbox) · functions/api/media-inbox.js, _media-inbox.js',
           info: 'Only anyone at soardcharity.com, and the people on Photos & Videos → Send photos in → Who can send, are filed; anything else waits there for a look. Its key is MEDIA_INBOX_SECRET, the same on the Worker and the site.',
           links: [{ label: 'Email Routing', href: 'https://dash.cloudflare.com/?to=/:account/sunshineonaranneyday.com/email/routing/routes' }],
@@ -1301,7 +1301,7 @@ const MAP = { t: 'SOARD', children: [
           does: 'The team texts photos and videos to SOARD Photos’ own number (Twilio, a Messaging Service of its own) and they land in Photos & Videos like the emailed ones. Phone carriers shrink texted photos; email keeps them full size.',
           touches: ['Twilio'], where: 'Twilio → Messaging → Services → SOARD Photos · functions/api/media-text.js',
           info: 'Set up once by staff (Photos & Videos → Send photos in → Set up the text number). Answering the sender by text waits for Twilio’s toll-free verification.',
-          live: (f) => (!f.media ? null : f.media.text.number ? ON() : ATTN('Not set up yet: Photos & Videos → Send photos in → Set up the text number.')) },
+          live: (f) => (!f.media ? null : f.media.text.number ? ON() : OFF('Not set up, and not needed: the team texts photos to photos@sunshineonaranneyday.com, which their phone company sends on as an email.')) },
       ]},
       { t: 'Code', children: [
         { t: 'GitHub repository', s: 'live', k: 'link',

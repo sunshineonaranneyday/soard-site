@@ -781,7 +781,7 @@ function TeamFeed({ ctx, address }) {
   useEffect(() => { load(0); }, []);
   if (!res && !err) return html`<div style="text-align:center;padding:3rem"><span class="spinner" /></div>`;
   if (!res) return html`<div class="card empty" role="alert"><p class="empty__title">What the team sent didn’t load</p><p class="empty__text">${err}</p><div class="empty__actions"><button class="btn btn-ghost btn-sm" onClick=${() => load(0)}>Try again</button></div></div>`;
-  const how = html`emailed to <strong>${address || 'photos@sunshineonaranneyday.com'}</strong> or texted to SOARD Photos’ number`;
+  const how = html`emailed or texted to <strong>${address || 'photos@sunshineonaranneyday.com'}</strong>`;
   if (!res.messages.length) return html`<div class="card empty"><p class="empty__title">Nothing from the team yet</p><p class="empty__text">Photos and videos the team ${how} show up here, newest first.</p></div>`;
   return html`
     <div class="md-team">
@@ -1126,7 +1126,7 @@ function PageVideoCard({ album, video: v, fact, ctx, onPlay }) {
     </div>`;
 }
 
-/** A video from the index: Stream (play, MP4 once made), the Drive archive or JobTread (the original), YouTube (a link) */
+/** A video from the index: Stream (play, MP4 once made), the Drive archive, JobTread or sent in (the original), YouTube (a link) */
 function ItemVideoCard({ item: v, ctx, onPlay, showAlbum = false }) {
   const secs = v.seconds;
   const meta = [secs ? (secs < 120 ? `${secs} seconds` : duration(secs)) : '', bytes(v.size), itemWhen(v), v.sender ? `From ${v.sender}` : SOURCE_WORD[v.source]].filter(Boolean).join(' · ');
@@ -1147,7 +1147,8 @@ function ItemVideoCard({ item: v, ctx, onPlay, showAlbum = false }) {
         ${v.held && html`<p class="md-vcard__meta">${I.lock(11)} Staff only: ${v.why}</p>`}
         <div class="md-vcard__actions">
           ${v.source === 'youtube' ? html`<a class="md-link" href=${v.url} target="_blank" rel="noopener">${I.out(12)} Open on YouTube</a>`
-            : v.source === 'stream' || v.source === 'inbox' ? html`<${VideoDownload} href=${v.download} prepare=${`${API}?item=${encodeURIComponent(v.id)}&mp4=1`} label=${label} ctx=${ctx} />`
+            : v.source === 'stream' || (v.source === 'inbox' && !v.original) ? html`<${VideoDownload} href=${v.download} prepare=${`${API}?item=${encodeURIComponent(v.id)}&mp4=1`} label=${label} ctx=${ctx} />`
+            : v.source === 'inbox' ? html`<a class="btn btn-ghost btn-sm" href=${v.download} download title="The video as it was sent, with where it was taken left out">${I.download(14)} Download original${v.size ? ` (${bytes(v.size)})` : ''}</a>`
             : html`<a class="btn btn-ghost btn-sm" href=${v.download} download>${I.download(14)} Download${v.size ? ` (${bytes(v.size)})` : ''}</a>`}
         </div>
       </div>
@@ -1330,8 +1331,12 @@ function SendDialog({ addToast, ctx, onClose }) {
                 ? html`<span class="md-send__addr">${prettyPhone(data.number)}</span>
                   <div class="md-fact__row"><button class="btn btn-ghost btn-sm" onClick=${() => copy(prettyPhone(data.number), addToast, 'Number copied')}>${I.copy(13)} Copy</button></div>
                   <span class="md-small">${data.text?.connected === false ? html`<span class="md-bad">Twilio isn’t sending its texts here any more.</span>` : 'Phone carriers shrink texted photos (to about 1 MB) and cut long videos. Email keeps them full size.'}</span>`
-                : html`<span class="md-small">SOARD Photos gets a number of its own (a toll-free one that takes photos and videos). Twilio charges for the number each month and a little for each text.</span>
-                  <div class="md-fact__row"><button class="btn btn-primary btn-sm" disabled=${busy} onClick=${() => act({ act: 'setup-text-number' }, 'The text number is set up')}>Set up the text number</button></div>`}
+                : html`<span class="md-send__addr">${data.address}</span>
+                  <span class="md-small">Text photos to the same address: in Messages, put it in To. The phone company sends the text on as an email. Staff phones and the numbers on Who can send are filed; any other number waits below for a look. Phone companies shrink texted photos and cut long videos; email keeps them full size.</span>
+                  <details class="md-small"><summary>A number of its own instead</summary>
+                    <p style="margin:0.4rem 0">A toll-free number that takes photos and videos. Twilio charges for it each month and a little for each text.</p>
+                    <button class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => act({ act: 'setup-text-number' }, 'The text number is set up')}>Set up a text number</button>
+                  </details>`}
             </div>
           </div>
           <ol class="md-steps">

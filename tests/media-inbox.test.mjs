@@ -9,13 +9,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createD1 } from './lib/d1-shim.mjs';
 import { createR2 } from './lib/r2-shim.mjs';
-import { tiff, jpeg, heic } from './lib/exif-fixtures.mjs';
+import { tiff, jpeg, heic, box } from './lib/exif-fixtures.mjs';
+import { jpegFacts, heicExifPlace, heicExifFacts, movieSpot } from '../public/admin/kid-guess.js';
+import * as CLEAN from '../functions/api/_media-clean.js';
 import * as IN from '../functions/api/_media-inbox.js';
 import { onRequestPost as inboxPost } from '../functions/api/media-inbox.js';
 import { onRequestPost as textPost } from '../functions/api/media-text.js';
 import { onRequestGet as fileGet } from '../functions/api/media-file.js';
 import { onRequestGet as adminGet, onRequestPost as adminPost } from '../functions/api/media-admin.js';
-import { onRequestGet as dlGet } from '../functions/api/media-download.js';
+import { onRequestGet as dlGet, onRequestPost as dlPost } from '../functions/api/media-download.js';
 import { onRequestGet as thumbGet } from '../functions/api/media-thumb.js';
 import { search, itemFor } from '../functions/api/_media-search.js';
 import { twilioSignature } from '../functions/api/twilio-status.js';
@@ -335,15 +337,17 @@ test('the link Stream copies a sent-in video by: signed, one original, six hours
   assert.equal(ok.status, 200);
   assert.deepEqual(new Uint8Array(await ok.arrayBuffer()), new Uint8Array([1, 2, 3]));
   assert.equal((await get({ ...link, k: 'raw/email/x.eml' })).status, 404, 'never anything but an original');
-  assert.equal((await get({ ...link, s: link.s.replace(/.$/, '0') })).status, 404);
+  assert.equal((await get({ ...link, s: `${link.s.slice(0, -1)}${link.s.endsWith('0') ? '1' : '0'}` })).status, 404, 'a signature changed');
   assert.equal((await get(await IN.signFileLink(env, 'originals/2026/11/abc/IMG.MOV', Date.now() - 7 * 3600e3))).status, 404, 'run out');
 });
 
 // ─── In Photos & Videos ────────────────────────────────────────────
 
-const ctxOf = (env, qs, { media = null, method = 'GET', body = null } = {}) => ({
+const ctxOf = (env, qs, { media = null, method = 'GET', body = null, form = null } = {}) => ({
   env, waitUntil: () => {}, data: { userEmail: media ? media.email : 'pat@soardcharity.com', ...(media ? { mediaOnly: media } : {}) },
-  request: new Request(`https://admin.test/api/x?${qs}`, { method, body: body ? JSON.stringify(body) : undefined, headers: body ? { 'Content-Type': 'application/json' } : {} }),
+  request: new Request(`https://admin.test/api/x?${qs}`, form
+    ? { method, body: new URLSearchParams(form).toString(), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }
+    : { method, body: body ? JSON.stringify(body) : undefined, headers: body ? { 'Content-Type': 'application/json' } : {} }),
 });
 const SOCIAL = { email: 'sam.social@example.com', name: 'Sam Social' };
 
@@ -368,10 +372,18 @@ test('in Photos & Videos: found by who sent it, photos and videos at once for th
     // Its pictures and its download: the copies made as it came in (a JPEG, nothing of where it was taken)
     const thumb = await thumbGet(ctxOf(env, `id=${encodeURIComponent(p.id)}&s=600`, { media: SOCIAL }));
     assert.equal(await thumb.text(), `JPEG 600 of ${(await env.MEDIA_FILES.get((await itemFor(env.DB, p.id, { staff: true })).ref)).size}`);
+    // The download: the photo as it was sent, its own name and kind, the same size, byte for byte but where it was taken
     const dl = await dlGet(ctxOf(env, `item=${encodeURIComponent(p.id)}`, { media: SOCIAL }));
     assert.equal(dl.headers.get('Content-Type'), 'image/jpeg');
-    assert.match(dl.headers.get('Content-Disposition'), /SOARD-Colin-IMG_7\.jpg/);
-    assert.match(await dl.text(), /^JPEG 12000 of /);
+    assert.match(dl.headers.get('Content-Disposition'), /SOARD-Colin-IMG_7\.jpeg/);
+    const sent = new Uint8Array(await (await env.MEDIA_FILES.get((await itemFor(env.DB, p.id, { staff: true })).ref)).arrayBuffer());
+    const got = new Uint8Array(await dl.arrayBuffer());
+    assert.equal(got.length, sent.length);
+    assert.ok(got.reduce((n, b, i) => n + (b !== sent[i]), 0) < 80, 'only a few bytes differ');
+    assert.ok(jpegFacts(sent.buffer.slice(0)).lat, 'the original says where');
+    const facts = jpegFacts(got.buffer.slice(0));
+    assert.equal(facts.lat, undefined, 'the download doesn’t');
+    assert.ok(facts.taken, 'and still says when');
     // Staff: Send photos
     const inbox = await (await adminGet(ctxOf(env, 'inbox=1'))).json();
     assert.equal(inbox.address, IN.ADDRESS);
@@ -447,6 +459,196 @@ test('From the team: every message the team sent, newest first, for staff and th
     await IN.ensureInbox(again);
     const gates = (await again.prepare("SELECT gate, COUNT(*) AS n FROM media_items WHERE source = 'inbox' GROUP BY gate ORDER BY gate").all()).results;
     assert.deepEqual(gates.map((g) => [g.gate, g.n]), [['open', 3], ['staff', 1]], 'the stranger’s stays staff only');
+  } finally { f.restore(); }
+});
+
+test('a text to the email address (Peter, Nov 28 2026: “do we need a text number if we can text this email address the same way?”): a text from that number, proven by its phone company', () => {
+  // As his came: From +1…@tmomail.net, signed by tmomail.net (DKIM), no DMARC policy
+  assert.equal(IN.gatewayPhone('+14045550100@tmomail.net'), '+14045550100');
+  assert.equal(IN.gatewayPhone('7705550123@vzwpix.com'), '+17705550123');
+  assert.equal(IN.gatewayPhone('4045550199@MMS.ATT.NET'), '+14045550199');
+  assert.equal(IN.gatewayPhone('jane@soardcharity.com'), null);
+  assert.equal(IN.gatewayPhone('4045550100@tmomail.net.example.com'), null, 'only the carriers themselves');
+  assert.equal(IN.sentBy({ channel: 'email', from_addr: '+14045550100@tmomail.net' }), 'text');
+  assert.equal(IN.sentBy({ channel: 'email', from_addr: 'jane@soardcharity.com' }), 'email');
+  for (const [name, shown] of [['Jane Doe', 'Jane Doe'], ['+14045550100', 'A team member'], ['(404) 555-0100', 'A team member'], ['+14045550100@tmomail.net', 'A team member'], ['jane@soardcharity.com', 'A team member'], [null, 'A team member']]) assert.equal(IN.shownName(name), shown, String(name));
+});
+
+test('texted to photos@: a staff phone and a number on Who can send are filed; any other number, or one its carrier didn’t sign, waits for a look; nobody sees the number but staff', async () => {
+  const { env } = await world();
+  const f = fakes();
+  try {
+    await IN.addSender(env.DB, { name: 'Pat Volunteer', phone: '(770) 555-0123' });
+    const pic = () => [{ name: 'IMG_4919.png', type: 'image/png', bytes: photo({ lat: 1, lng: 1, taken: '2026:11:24 10:00:00' }) }];
+    const text = async (key, from, opts = {}) => {
+      await env.MEDIA_FILES.put(`raw/email/${key}.eml`, eml({ from, fromName: '', subject: '', text: opts.text || '', auth: opts.auth || 'dkim-only', files: pic() }));
+      return IN.receiveEmail(env, `raw/email/${key}.eml`, { filing });
+    };
+    const staffPhone = await text('t-staff-000001', '+14045550100@tmomail.net', { text: 'Colin today' });
+    const pat = await text('t-pat00-000002', '7705550123@vzwpix.com');
+    const stranger = await text('t-strng-000003', '4045550199@mms.att.net');
+    const unsigned = await text('t-nosig-000004', '+14045550100@tmomail.net', { auth: 'fail' });
+    assert.deepEqual([staffPhone.state, staffPhone.from_name, staffPhone.album], ['done', 'Staff phone', 'kid:colin'], 'a staff phone: filed by its words');
+    assert.deepEqual([pat.state, pat.from_name], ['done', 'Pat Volunteer']);
+    assert.deepEqual([stranger.state, stranger.from_name, stranger.why], ['held', '+14045550199', 'A number not on Who can send']);
+    assert.deepEqual([unsigned.state, unsigned.why], ['held', 'Its sender couldn’t be proven (the email failed DMARC and DKIM)']);
+    // Each counts as a text, in the index and in What's happening
+    const item = (await rows(env.DB, `json_extract(extra, '$.message') = '${staffPhone.id}'`))[0];
+    assert.deepEqual([item.title, item.path, JSON.parse(item.extra).channel], ['From Staff phone', 'Texted in', 'text']);
+    // From the team: texted; the social media person never sees a number, even once staff let the stranger's through
+    await IN.letThrough(env, stranger.id);
+    const staff = await (await adminGet(ctxOf(env, 'team=1'))).json();
+    assert.ok(staff.messages.every((m) => m.channel === 'text'));
+    assert.equal(staff.messages.find((m) => m.id === stranger.id).address, '4045550199@mms.att.net', 'staff see where it came from');
+    const theirs = await (await adminGet(ctxOf(env, 'team=1', { media: SOCIAL }))).json();
+    assert.deepEqual(theirs.messages.map((m) => m.from).sort(), ['A team member', 'Pat Volunteer', 'Staff phone']);
+    assert.ok(!/\d{7}|tmomail|vzwpix|mms\.att/.test(JSON.stringify(theirs)), 'no number or carrier address anywhere in theirs');
+    const found = await search(env.DB, 'texted', { staff: false });
+    assert.ok(found.items.length === 3 && found.items.every((i) => !/\d{7}/.test(`${i.title} ${i.sender}`)));
+
+    // Texted in before this (Nov 28 2026): named by its carrier address; named again once, on a database's first use since
+    await env.DB.prepare("UPDATE media_inbox SET from_name = '+14045550100@tmomail.net' WHERE id = ?").bind(staffPhone.id).run();
+    await env.DB.prepare("UPDATE media_items SET title = 'From +14045550100@tmomail.net', path = 'Emailed in', extra = json_set(extra, '$.from', '+14045550100@tmomail.net', '$.channel', 'email') WHERE json_extract(extra, '$.message') = ?").bind(staffPhone.id).run();
+    await env.DB.prepare("DELETE FROM media_state WHERE key = 'inbox-texted'").run();
+    const again = await createD1({ bytes: env.DB._db.export() });
+    await IN.ensureInbox(again);
+    assert.equal((await again.prepare('SELECT from_name FROM media_inbox WHERE id = ?').bind(staffPhone.id).first()).from_name, 'Staff phone');
+    const renamed = await again.prepare("SELECT title, path, extra, words FROM media_items WHERE json_extract(extra, '$.message') = ?").bind(staffPhone.id).first();
+    assert.deepEqual([renamed.title, renamed.path, JSON.parse(renamed.extra).from, JSON.parse(renamed.extra).channel], ['From Staff phone', 'Texted in', 'Staff phone', 'text']);
+    assert.ok(!/4045550100|tmomail/.test(renamed.words), 'and the number is out of the search words');
+  } finally { f.restore(); }
+});
+
+// ─── The original, with only where it was taken left out (functions/api/_media-clean.js) ─────
+const readerOf = (u8) => async (at, len) => u8.subarray(at, at + len);
+const cleaned = async (u8, meta) => { const p = await CLEAN.cleanPatches(readerOf(u8), u8.length, meta); return p && { p, out: CLEAN.patchBytes(u8, p) }; };
+const differ = (a, b) => a.reduce((n, x, i) => n + (x !== b[i]), 0);
+const SPOT = { lat: 33.8476, lng: -84.3613, taken: '2026:11:24 10:00:00' };
+const picture_ = () => [0xff, 0xda, 0, 8, 1, 2, 3, 4, 5, 6, 0x12, 0xff, 0x00, 0x34];
+
+test('a JPEG and a HEIC (Peter, Nov 28 2026: “its improtant that it quality of the image stays as cloise to the orignal as possible”): the same bytes but the GPS, still when it was taken', async () => {
+  for (const le of [false, true]) {
+    // A JPEG with a picture after its EXIF, and a second picture (an iPhone HDR photo's) with EXIF of its own
+    const first = jpeg(tiff({ ...SPOT, le }));
+    const picture = [0xff, 0xda, 0, 8, 1, 2, 3, 4, 5, 6, 0x12, 0xff, 0x00, 0x34, 0xff, 0xe1, 0x99];
+    const u8 = new Uint8Array([...first.slice(0, -2), ...picture, 0xff, 0xd9, ...jpeg(tiff({ ...SPOT, le }))]);
+    assert.ok(jpegFacts(u8.buffer.slice(0)).lat);
+    const { p, out } = await cleaned(u8, { type: 'image/jpeg', name: 'IMG_1.JPG' });
+    assert.equal(out.length, u8.length);
+    const f = jpegFacts(out.buffer.slice(0));
+    assert.deepEqual([f.lat, f.lng, !!f.taken], [undefined, undefined, true]);
+    const second = out.subarray(first.length - 2 + picture.length + 2);
+    assert.equal(jpegFacts(second.slice().buffer).lat, undefined, 'the second picture’s too');
+    assert.deepEqual([...out.subarray(first.length - 2, first.length - 2 + picture.length)], picture, 'the picture untouched');
+    assert.ok(differ(u8, out) > 0 && differ(u8, out) < 120);
+    // Stored with the file and read back, and applied as it streams in any size of piece
+    const again = CLEAN.unpackPatches(JSON.parse(JSON.stringify(CLEAN.packPatches(p))));
+    for (const piece of [1, 7, 4096]) {
+      const chunks = [];
+      for (let i = 0; i < u8.length; i += piece) chunks.push(u8.slice(i, i + piece));
+      const streamed = new Uint8Array(await new Response(CLEAN.patchStream(new Blob(chunks).stream(), again)).arrayBuffer());
+      assert.deepEqual(streamed, out, `in pieces of ${piece}`);
+    }
+  }
+  const h = new Uint8Array(heic(tiff(SPOT)));
+  const exif = (u8) => { const at = heicExifPlace(u8.buffer.slice(0)); return heicExifFacts(u8.buffer.slice(at.offset, at.offset + at.length)); };
+  assert.ok(exif(h).lat);
+  const { out } = await cleaned(h, { type: 'image/heic', name: 'IMG_2.HEIC' });
+  assert.deepEqual([exif(out).lat, !!exif(out).taken, out.length], [undefined, true, h.length]);
+  // Nothing to take out (no EXIF at all): nothing changed
+  const none = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, ...picture_(), 0xff, 0xd9]);
+  assert.deepEqual((await cleaned(none, { name: 'a.jpg' })).p, []);
+});
+
+test('XMP and PNG: place fields blanked, still XML, each PNG chunk’s checksum right', async () => {
+  const xmp = '<x:xmpmeta><rdf:Description exif:GPSLatitude="33,50.856N" exif:GPSLongitude="84,21.678W" xmp:CreateDate="2026-11-24"><photoshop:City>Atlanta</photoshop:City></rdf:Description></x:xmpmeta>';
+  const ns = 'http://ns.adobe.com/xap/1.0/\0';
+  const seg = new TextEncoder().encode(ns + xmp);
+  const u8 = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, (seg.length + 2) >> 8, (seg.length + 2) & 255, ...seg, 0xff, 0xd9]);
+  const { out } = await cleaned(u8, { type: 'image/jpeg' });
+  const text = new TextDecoder('latin1').decode(out);
+  assert.match(text, /exif:GPSLatitude=" +" exif:GPSLongitude=" +" xmp:CreateDate="2026-11-24"><photoshop:City> +<\/photoshop:City>/);
+  // A PNG with EXIF (eXIf) and XMP (iTXt)
+  const chunk = (type, data) => {
+    const t = new TextEncoder().encode(type);
+    const out = new Uint8Array(12 + data.length);
+    const v = new DataView(out.buffer);
+    v.setUint32(0, data.length); out.set(t, 4); out.set(data, 8);
+    let c = 0xffffffff; for (const b of [...t, ...data]) { c ^= b; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; }
+    v.setUint32(8 + data.length, (c ^ 0xffffffff) >>> 0);
+    return out;
+  };
+  const crcOk = (u8) => { const v = new DataView(u8.buffer, u8.byteOffset); let o = 8; while (o < u8.length) { const n = v.getUint32(o); let c = 0xffffffff; for (const b of u8.subarray(o + 4, o + 8 + n)) { c ^= b; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; } if (((c ^ 0xffffffff) >>> 0) !== v.getUint32(o + 8 + n)) return false; o += 12 + n; } return true; };
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...chunk('IHDR', new Uint8Array(13)), ...chunk('eXIf', tiff(SPOT)),
+    ...chunk('iTXt', new TextEncoder().encode(`XML:com.adobe.xmp\0\0\0\0\0${xmp}`)), ...chunk('IDAT', new Uint8Array([1, 2, 3])), ...chunk('IEND', new Uint8Array(0))]);
+  const r = await cleaned(png, { type: 'image/png' });
+  assert.ok(crcOk(r.out) && r.out.length === png.length);
+  assert.ok(!/GPSLatitude="\d|Atlanta/.test(new TextDecoder('latin1').decode(r.out)));
+  // EXIF hidden in a "raw profile" text can't be blanked in place: a fresh copy goes out instead
+  const raw = new Uint8Array([...png.subarray(0, 33), ...chunk('zTXt', new TextEncoder().encode('Raw profile type exif\0\0xyz')), ...png.subarray(33)]);
+  assert.equal(await CLEAN.cleanPatches(readerOf(raw), raw.length, { type: 'image/png' }), null);
+});
+
+test('a video: where it was taken (an iPhone’s keys, Android’s ©xyz, 3GPP loci) becomes free space; the picture and sound untouched', async () => {
+  const s = (t) => new TextEncoder().encode(t);
+  const u32 = (x) => [x >>> 24, (x >> 16) & 255, (x >> 8) & 255, x & 255];
+  const data = (text) => box('data', [0, 0, 0, 1, 0, 0, 0, 0], s(text));
+  const keyEntry = (name) => new Uint8Array([...u32(8 + name.length), ...s('mdta'), ...s(name)]);
+  const keys = box('keys', [0, 0, 0, 0], u32(3), keyEntry('com.apple.quicktime.make'), keyEntry('com.apple.quicktime.location.ISO6709'), keyEntry('com.apple.quicktime.location.accuracy.horizontal'));
+  const item = (i, text) => { const b = box('xxxx', data(text)); b.set(u32(i), 4); return b; };
+  const ilst = box('ilst', item(1, 'Apple'), item(2, '+33.8476-084.3613+300.000/'), item(3, '14.0'));
+  const meta = box('meta', box('hdlr', [0, 0, 0, 0], u32(0), s('mdta'), u32(0), u32(0), u32(0), [0]), keys, ilst);
+  const udta = box('udta', box('\u00a9xyz', [0, 18, 0x15, 0xc7], s('+33.8476-084.3613/')), box('loci', new Uint8Array(20).fill(7)));
+  const mdat = box('mdat', new Uint8Array(500).fill(9));
+  const ftyp = box('ftyp', s('qt  '), u32(0));
+  const movie = new Uint8Array([...ftyp, ...mdat, ...box('moov', box('mvhd', new Uint8Array(100)), meta, udta)]);
+  assert.ok(movieSpot(movie.buffer.slice(0)).lat);
+  const { out } = await cleaned(movie, { type: 'video/quicktime', name: 'IMG_3.MOV' });
+  assert.deepEqual(movieSpot(out.buffer.slice(0)), {});
+  assert.equal(out.length, movie.length);
+  const text = new TextDecoder('latin1').decode(out);
+  assert.ok(text.includes('Apple') && text.includes('com.apple.quicktime.make'), 'what isn’t a place stays');
+  assert.equal((text.match(/free/g) || []).length, 4, '©xyz, loci and the two location entries');
+  const at = ftyp.length + 8;
+  assert.deepEqual([...out.subarray(at, at + 500)], [...mdat.subarray(8)], 'the picture and sound untouched');
+  // A movie whose moov can't be found: a fresh copy goes out instead
+  assert.equal(await CLEAN.cleanPatches(readerOf(mdat), mdat.length, { type: 'video/mp4' }), null);
+});
+
+test('downloads: a sent-in photo, video or ZIP is the original as sent but where it was taken; one that can’t be cleaned for sure goes out as a fresh copy', async () => {
+  const { env } = await world();
+  const f = fakes();
+  try {
+    await env.MEDIA_FILES.put('raw/email/d-orig0-000001.eml', eml({ subject: 'Colin', files: [
+      { name: 'IMG_11.HEIC', type: 'image/heic', bytes: heicPhoto(SPOT) },
+      { name: 'IMG_12.jpeg', type: 'image/jpeg', bytes: photo(SPOT) },
+      { name: 'odd.jpeg', type: 'image/jpeg', bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0xff, 0xff, 1, 2, 3, 4, 5, 6, 7, 8]) },
+    ] }));
+    const row = await IN.receiveEmail(env, 'raw/email/d-orig0-000001.eml', { filing });
+    const items = await rows(env.DB, `json_extract(extra, '$.message') = '${row.id}'`);
+    const by = (n) => items.find((i) => i.name === n);
+    assert.ok(Array.isArray(JSON.parse(by('IMG_11.HEIC').extra).clean), 'worked out as it came in');
+    assert.equal(JSON.parse(by('odd.jpeg').extra).clean, false, 'one it can’t read for sure');
+    const get = (it) => dlGet(ctxOf(env, `item=${encodeURIComponent(it.id)}`, { media: SOCIAL }));
+    const h = await get(by('IMG_11.HEIC'));
+    assert.deepEqual([h.headers.get('Content-Type'), /SOARD-Colin-IMG_11\.HEIC/.test(h.headers.get('Content-Disposition'))], ['image/heic', true]);
+    const hb = new Uint8Array(await h.arrayBuffer());
+    const at = heicExifPlace(hb.buffer.slice(0));
+    assert.equal(heicExifFacts(hb.buffer.slice(at.offset, at.offset + at.length)).lat, undefined);
+    const odd = await get(by('odd.jpeg'));
+    assert.match(odd.headers.get('Content-Disposition'), /odd\.jpg/);
+    assert.match(await odd.text(), /^JPEG 12000 of /, 'its fresh full-size copy');
+    // One kept before Nov 28 2026: worked out on its first download, and kept
+    await env.DB.prepare("UPDATE media_items SET extra = json_remove(extra, '$.clean') WHERE id = ?").bind(by('IMG_12.jpeg').id).run();
+    const j = new Uint8Array(await (await get(by('IMG_12.jpeg'))).arrayBuffer());
+    assert.equal(jpegFacts(j.buffer.slice(0)).lat, undefined);
+    assert.ok(Array.isArray(JSON.parse((await rows(env.DB, `id = '${by('IMG_12.jpeg').id}'`))[0].extra).clean));
+    // In a ZIP: the originals, by their own names
+    const zipRes = await dlPost(ctxOf(env, '', { media: SOCIAL, method: 'POST', form: { items: items.map((i) => i.id).join('\n') } }));
+    const zip = new Uint8Array(await zipRes.arrayBuffer());
+    const names = new TextDecoder('latin1').decode(zip);
+    assert.ok(/SOARD-Colin-IMG_11\.HEIC/.test(names) && /SOARD-Colin-IMG_12\.jpeg/.test(names) && /SOARD-Colin-odd\.jpg/.test(names), 'each by the name it went out under');
+    assert.ok(!new TextDecoder('latin1').decode(zip).includes(String.fromCharCode(0, 0, 0, 33, 0, 0, 0, 1)), 'no GPS degrees left in it');
   } finally { f.restore(); }
 });
 

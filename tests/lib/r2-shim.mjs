@@ -16,17 +16,20 @@ const bytesOf = async (body) => {
   return new Uint8Array(await new Response(body).arrayBuffer());
 };
 
-function objectOf(key, o) {
+function objectOf(key, o, range = null) {
+  // A ranged read: the body is that part (R2's size stays the whole object's)
+  const part = range ? o.bytes.subarray(range.offset || 0, range.length != null ? (range.offset || 0) + range.length : undefined) : o.bytes;
   return {
     key,
     size: o.bytes.length,
+    ...(range ? { range } : {}),
     httpMetadata: o.httpMetadata,
     customMetadata: o.customMetadata || {},
     httpEtag: `"${o.etag}"`,
     etag: o.etag,
     uploaded: o.uploaded,
-    get body() { return new Response(o.bytes).body; },
-    arrayBuffer: async () => o.bytes.slice().buffer,
+    get body() { return new Response(part).body; },
+    arrayBuffer: async () => part.slice().buffer,
     text: async () => new TextDecoder().decode(o.bytes),
     json: async () => JSON.parse(new TextDecoder().decode(o.bytes)),
   };
@@ -41,7 +44,7 @@ export function createR2() {
   return {
     objects,
     async put(key, body, opts = {}) { store(key, await bytesOf(body), opts.httpMetadata || {}, opts.customMetadata || {}); return objectOf(key, objects.get(key)); },
-    async get(key) { const o = objects.get(key); return o ? objectOf(key, o) : null; },
+    async get(key, opts = {}) { const o = objects.get(key); return o ? objectOf(key, o, opts.range || null) : null; },
     async head(key) { const o = objects.get(key); return o ? objectOf(key, o) : null; },
     async delete(keys) { for (const k of [].concat(keys)) objects.delete(k); },
     async list({ prefix = '', delimiter, cursor, limit = 1000 } = {}) {
