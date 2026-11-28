@@ -20,6 +20,7 @@
  * POST { act: 'add-person', email, name } / { act: 'remove-person', email }   staff only: who signs in for Photos &
  *                                     Videos only; Cloudflare Access is told at once (./_board-access.js)
  * GET ?inbox=1                      → staff only: Send photos: { address, number, text, replies, wording, senders, messages }
+ * GET ?team=1&offset                → From the team: { messages: [{ …, items }], total, next } (teamFeed below)
  * POST { act: 'add-sender', name, email, phone } / { act: 'remove-sender', id }   who can email or text photos in
  *      { act: 'let-through', id } / { act: 'delete-message', id }               a message from someone not on the list
  *      { act: 'move', ids, album }                                             sent-in files to another album
@@ -34,7 +35,7 @@ import { indexFacts, ensureMediaIndex, libName } from './_media-index.js';
 import { listPeople, addPerson, removePerson, sawPerson, MEDIA_PAGE } from './_media-people.js';
 import { syncBoardAccess, accessStatus } from './_board-access.js';
 import { logAudit } from './_audit.js';
-import { ADDRESS, INBOX_ALBUM, readSettings, writeSettings, listSenders, addSender, removeSender, listMessages, letThrough, moveItems, deleteMessage, setupTextNumber, textNumberStatus, replyText } from './_media-inbox.js';
+import { ADDRESS, INBOX_ALBUM, ensureInbox, readSettings, writeSettings, listSenders, addSender, removeSender, listMessages, letThrough, moveItems, deleteMessage, setupTextNumber, textNumberStatus, replyText } from './_media-inbox.js';
 import * as stream from './_stream-live.js';
 
 const fail = (error, status = 400) => Response.json({ ok: false, error }, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -138,14 +139,16 @@ async function home(env, context) {
   }
   const totals = cards.reduce((t, c) => ({ photos: t.photos + c.photos, videos: t.videos + c.videos }), { photos: 0, videos: 0 });
   const me = { email: context.data?.userEmail || null, role: staff ? 'staff' : 'media', name: context.data?.mediaOnly?.name || null };
+  // From the team's tab: how many messages this person may see there
+  const team = { address: ADDRESS, messages: (await teamFeed(env.DB, { staff, limit: 0 })).total };
   if (!staff) {
     await sawPerson(env.DB, me.email).catch(() => {});
-    return ok({ me, activity, albums: cards, totals });
+    return ok({ me, activity, albums: cards, totals, team });
   }
   const [facts, people, access] = await Promise.all([indexFacts(env.DB), listPeople(env.DB), accessStatus(env).catch(() => null)]);
   // (Send photos in shows once its bucket and the email Worker that makes photos' copies are bound: ./_media-inbox.js)
   const inbox = { ready: !!(env.MEDIA_FILES && env.MEDIA_WORKER) };
-  return ok({ me, activity, albums: cards, totals, facts, people, inbox, access: access ? { ok: !!access.ok, attached: !!access.attached, configured: !!access.configured, error: access.error || null } : null, page: MEDIA_PAGE });
+  return ok({ me, activity, albums: cards, totals, facts, people, inbox, team, access: access ? { ok: !!access.ok, attached: !!access.attached, configured: !!access.configured, error: access.error || null } : null, page: MEDIA_PAGE });
 }
 
 /** New JobTread photos in the last weeks, one line per job per day: progress and reveal photos as the crew takes them */
@@ -178,6 +181,38 @@ async function sentInBatches(DB, staff) {
     };
   });
 }
+
+// ─── From the team ─────────────────────────────────────────────────
+
+/**
+ * Every message the team emailed or texted in, newest first, each with its photos and videos as the index has them
+ * (Peter, Nov 28 2026: "there should be a category for this for the social media person!"). Staff also see the ones
+ * kept for a look (a sender not on the list), marked; the Photos & Videos sign-in sees who by name, never an address
+ * or a number, and only what they may see.
+ */
+export async function teamFeed(DB, { staff = false, offset = 0, limit = 12 } = {}) {
+  await ensureInbox(DB);
+  const where = staff ? "state IN ('done', 'partly', 'held')" : "state IN ('done', 'partly') AND sender_ok = 1";
+  const [page, count] = await Promise.all([
+    DB.prepare(`SELECT * FROM media_inbox WHERE ${where} AND files > 0 ORDER BY received_at DESC LIMIT ? OFFSET ?`).bind(limit, offset).all(),
+    DB.prepare(`SELECT COUNT(*) AS n FROM media_inbox WHERE ${where} AND files > 0`).first(),
+  ]);
+  const msgs = page.results || [];
+  const items = msgs.length ? (await DB.prepare(`SELECT ${ITEM_COLS} FROM media_items WHERE source = 'inbox' AND json_extract(extra, '$.message') IN (${msgs.map(() => '?').join(', ')})
+    ${staff ? '' : `AND ${VISIBLE_SQL}`} ORDER BY COALESCE(taken_at, added_at), id`).bind(...msgs.map((m) => m.id)).all()).results || [] : [];
+  const byMsg = new Map(msgs.map((m) => [m.id, []]));
+  for (const r of items) byMsg.get(JSON.parse(r.extra || '{}').message)?.push(itemOut(r, { staff }));
+  const messages = msgs.filter((m) => byMsg.get(m.id).length).map((m) => ({
+    id: m.id, channel: m.channel, from: m.from_name || (staff ? m.from_addr : null) || 'The team', ...(staff ? { address: m.from_addr, held: !m.sender_ok, why: m.why || null } : {}),
+    receivedAt: m.received_at, subject: m.subject || null, note: m.note || null, album: m.album, albumName: m.album ? libNameOr(byMsg.get(m.id), m.album) : null,
+    items: byMsg.get(m.id),
+  }));
+  const total = count?.n || 0;
+  return { messages, total, next: offset + msgs.length < total ? offset + msgs.length : null };
+}
+const ITEM_COLS = 'id, source, kind, album, album_name, name, path, stage, taken_at, added_at, size, width, height, seconds, ref, title, alt, description, gate, why, check_state, check_why, extra';
+// The album a message went to, by the name its files carry
+const libNameOr = (items, key) => items.find((i) => i.album === key)?.albumName || libName(key);
 
 // ─── One album ─────────────────────────────────────────────────────
 
@@ -239,6 +274,7 @@ export async function onRequestGet(context) {
       const sort = ['best', 'newest', 'oldest'].includes(q.get('sort')) ? q.get('sort') : 'best';
       return ok(await search(env.DB, String(q.get('search') || '').slice(0, 200), { filters, sort, offset, limit: 60, staff }));
     }
+    if (q.has('team')) return ok(await teamFeed(env.DB, { staff, offset: Math.max(0, Math.min(5000, Number(q.get('offset')) || 0)) }));
     if (q.has('inbox')) {
       if (!staff) return fail('Only staff see what’s sent in', 403);
       const [settings, senders, messages, text] = await Promise.all([readSettings(env.DB), listSenders(env.DB), listMessages(env.DB), textNumberStatus(env).catch(() => ({ set: false }))]);

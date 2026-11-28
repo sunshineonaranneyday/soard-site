@@ -43,7 +43,9 @@ const DL = '/api/media-download';
 const SITE = 'https://sunshineonaranneyday.com';
 const SIGN_IN = `${SITE}/admin/media/`;
 
-const TABS = [['kid', 'Reveals', 'reveals'], ['event', 'Events', 'events'], ['community', 'Community', 'community'], ['library', 'Library', 'library'], ['videos', 'Videos', 'videos']];
+// From the team: what the team emails or texts in, for the social media person above all (Peter, Nov 28 2026: "there
+// should be a category for this for the social media person!")
+const TABS = [['kid', 'Reveals', 'reveals'], ['team', 'From the team', 'from-the-team'], ['event', 'Events', 'events'], ['community', 'Community', 'community'], ['library', 'Library', 'library'], ['videos', 'Videos', 'videos']];
 const SOURCE_WORD = { site: 'Website', drive: 'Drive archive', jobtread: 'JobTread', stream: 'Stream', youtube: 'YouTube', inbox: 'Sent in' };
 const STAGE_WORD = { Before: 'Before', During: 'During', After: 'After', none: 'Unsorted' };
 const KIND_WORD = { photo: 'Photos', video: 'Videos' };
@@ -223,7 +225,10 @@ mark.md-hl { background: var(--color-primary-bg); color: inherit; box-shadow: in
 .md-empty-line { margin: 0.5rem 0 1rem; font-size: var(--fs-sm); color: var(--color-text-secondary); }
 
 /* Tabs, chips, cards */
-.md-tabs { margin-bottom: 0; }
+/* Six tabs are wider than a phone, and than the admin beside its sidebar on a tablet: the row scrolls in its own space
+   instead of widening the page */
+.md-tabs { margin-bottom: 0; overflow-x: auto; scrollbar-width: none; }
+.md-tabs::-webkit-scrollbar { display: none; }
 .md-tab-n { margin-left: 0.35rem; font-weight: 500; color: var(--color-text-muted); }
 .md-tools { display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; align-items: center; }
 .md-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
@@ -268,6 +273,13 @@ mark.md-hl { background: var(--color-primary-bg); color: inherit; box-shadow: in
 .md-fact__row { display: flex; flex-wrap: wrap; gap: 0.35rem; }
 .md-caption { white-space: pre-wrap; margin: 0; font-size: var(--fs-sm); line-height: 1.55; max-height: 14rem; overflow: auto; }
 .md-sec { display: grid; gap: 0.75rem; }
+.md-team { display: grid; gap: 1.75rem; }
+.md-msg { padding-top: 1.25rem; border-top: 1px solid var(--color-border); }
+.md-team > .md-msg:first-of-type { padding-top: 0; border-top: 0; }
+.md-msg__who { display: flex; gap: 0.75rem; align-items: flex-start; min-width: 0; }
+.md-msg__who h3 { margin: 0; }
+.md-msg__icon { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 999px; background: var(--tone-info-bg); color: var(--tone-info-fg); }
+.md-msg__words { margin: 0; padding-left: calc(32px + 0.75rem); color: var(--color-text); font-size: var(--fs-sm); }
 .md-sec__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; }
 .md-sec__head h3 .md-muted { font-weight: 500; }
 .md-sec__head p { margin: 0.15rem 0 0; }
@@ -734,6 +746,7 @@ function Home({ home, error, onRetry, tab, ctx }) {
   const counts = {
     kid: albums.filter((a) => a.kind === 'kid').length, event: albums.filter((a) => a.kind === 'event').length,
     community: albums.filter((a) => a.kind === 'community').length, library: albums.filter((a) => a.kind === 'library').length,
+    team: home?.team?.messages ?? null,
   };
   if (!home && !error) return html`<div style="text-align:center;padding:3rem"><span class="spinner" /></div>`;
   if (!home) return html`<div class="card empty" role="alert"><p class="empty__title">Photos & Videos didn’t load</p><p class="empty__text">${error}</p><div class="empty__actions"><button class="btn btn-ghost btn-sm" onClick=${onRetry}>Try again</button></div></div>`;
@@ -746,7 +759,68 @@ function Home({ home, error, onRetry, tab, ctx }) {
           ${label}${counts[k] != null ? html`<span class="md-tab-n">${n0(counts[k])}</span>` : null}
         </button>`)}
     </div>
-    <${Albums} kind=${tab} list=${albums.filter((a) => a.kind === tab)} ctx=${ctx} />`;
+    ${tab === 'team' ? html`<${TeamFeed} ctx=${ctx} address=${home.team?.address} />` : html`<${Albums} kind=${tab} list=${albums.filter((a) => a.kind === tab)} ctx=${ctx} />`}`;
+}
+
+// ─── From the team ────────────────────────────────────────────────
+const whenSent = (at) => new Date(at).toLocaleString('en-US', { weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' }).replace(/, (\d+:\d+)/, ' at $1');
+
+function TeamFeed({ ctx, address }) {
+  const [res, setRes] = useState(null);
+  const [err, setErr] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [viewing, setViewing] = useState(null);
+  const load = async (offset = 0) => {
+    setBusy(true);
+    try {
+      const j = await api(`${API}?team=1&offset=${offset}`);
+      setRes((r) => (offset && r ? { ...j, messages: [...r.messages, ...j.messages] } : j));
+      setErr(null);
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  useEffect(() => { load(0); }, []);
+  if (!res && !err) return html`<div style="text-align:center;padding:3rem"><span class="spinner" /></div>`;
+  if (!res) return html`<div class="card empty" role="alert"><p class="empty__title">What the team sent didn’t load</p><p class="empty__text">${err}</p><div class="empty__actions"><button class="btn btn-ghost btn-sm" onClick=${() => load(0)}>Try again</button></div></div>`;
+  const how = html`emailed to <strong>${address || 'photos@sunshineonaranneyday.com'}</strong> or texted to SOARD Photos’ number`;
+  if (!res.messages.length) return html`<div class="card empty"><p class="empty__title">Nothing from the team yet</p><p class="empty__text">Photos and videos the team ${how} show up here, newest first.</p></div>`;
+  return html`
+    <div class="md-team">
+      <p class="md-small" style="margin:0">Photos and videos the team ${how}, newest first. Each is also in the album it was filed in.</p>
+      ${res.messages.map((m) => html`<${TeamMessage} key=${m.id} m=${m} ctx=${ctx} onView=${setViewing} />`)}
+      ${res.next != null && html`<button class="btn btn-ghost" style="justify-self:center" disabled=${busy} onClick=${() => load(res.next)}>${busy ? 'Loading…' : `Show more (${n0(res.total - res.messages.length)} left)`}</button>`}
+      ${viewing?.list && html`<${Viewer} list=${viewing.list} start=${viewing.i} ctx=${ctx} onClose=${() => setViewing(null)} />`}
+      ${viewing?.video && html`<${VideoViewer} title=${viewing.title} label=${viewing.video.name || 'Video'} uid=${viewing.video.uid} onClose=${() => setViewing(null)} />`}
+    </div>`;
+}
+
+function TeamMessage({ m, ctx, onView }) {
+  const photos = m.items.filter((i) => i.kind === 'photo');
+  const videos = m.items.filter((i) => i.kind === 'video');
+  const what = [photos.length && plural(photos.length, 'photo'), videos.length && plural(videos.length, 'video')].filter(Boolean).join(' and ');
+  // (a ZIP holds photos; each video downloads from its own card)
+  const usable = photos.filter((i) => i.download);
+  const allPicked = usable.length > 0 && usable.every((i) => ctx.picked.has(i.id));
+  const filed = m.album && m.album !== 'lib:inbox' && ctx.byKey.has(m.album);
+  const words = [m.subject, m.note].filter(Boolean).join(' · ');
+  const title = `${m.from} ${m.channel === 'text' ? 'texted' : 'emailed'} ${what}`;
+  return html`
+    <section class="md-sec md-msg" aria-labelledby=${`md-msg-${m.id}`}>
+      <div class="md-sec__head">
+        <div class="md-msg__who">
+          <span class="md-msg__icon" aria-hidden="true">${m.channel === 'text' ? I.phone(16) : I.mail(16)}</span>
+          <div>
+            <h3 id=${`md-msg-${m.id}`}>${title}</h3>
+            <p class="md-small" style="margin:0">${whenSent(m.receivedAt)}${filed
+              ? html` · In <a href=${hashFor({ view: 'album', album: m.album })} onClick=${(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); ctx.open(m.album); }}>${m.albumName}</a>`
+              : ' · Not in an album yet'}${m.held ? html` · <span class="md-chip md-chip--staff" title=${m.why || ''}>${I.lock(10)} Not on the list: staff only</span>` : null}</p>
+          </div>
+        </div>
+        ${usable.length > 1 ? html`<div class="md-sec__tools"><button class="btn btn-ghost btn-sm" onClick=${() => ctx.pickAll(usable, !allPicked)}>${allPicked ? 'Unpick these' : `Pick all ${n0(usable.length)} photos`}</button></div>` : null}
+      </div>
+      ${words && html`<p class="md-msg__words">“${words}”</p>`}
+      ${videos.length ? html`<div class="md-vgrid">${videos.map((v) => html`<${ItemVideoCard} key=${v.id} item=${v} ctx=${ctx} onPlay=${() => onView({ video: v, title })} />`)}</div>` : null}
+      ${photos.length ? html`<div class="md-pgrid">${photos.map((it, i) => html`<${Tile} key=${it.id} item=${it} ctx=${ctx} noSender onOpen=${() => onView({ list: photos, i })} />`)}</div>` : null}
+    </section>`;
 }
 
 function Happening({ activity, ctx }) {
@@ -971,13 +1045,13 @@ function Section({ id, title, note = '', items, ctx, onOpen, stages = false }) {
     </section>`;
 }
 
-function Tile({ item: it, ctx, onOpen, showAlbum = false }) {
+function Tile({ item: it, ctx, onOpen, showAlbum = false, noSender = false }) {
   const sel = ctx.picked.has(it.id);
   const tags = [];
   if (it.tag) tags.push(html`<span class="md-chip">${it.tag}</span>`);
   else if (it.stage && it.source !== 'site') tags.push(html`<span class="md-chip">${it.stage}</span>`);
   if (it.held) tags.push(html`<span class="md-chip md-chip--staff" title=${it.why || ''}>${I.lock(10)} Staff only</span>`);
-  if (it.sender) tags.push(html`<span class="md-chip">${I.inbox(10)} ${it.sender}</span>`);
+  if (it.sender && !noSender) tags.push(html`<span class="md-chip">${I.inbox(10)} ${it.sender}</span>`);
   if (showAlbum && it.albumName) tags.push(html`<span class="md-chip">${it.albumName}</span>`);
   const label = `${it.albumName || 'Photo'}${it.name ? `, ${it.name}` : ''}`;
   return html`

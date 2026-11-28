@@ -155,7 +155,7 @@ test('an email from staff: each original kept as sent, each photo’s copies mad
     assert.equal(row.album, 'kid:colin');
     assert.equal(row.stage, 'During');
     const items = await rows(env.DB);
-    assert.deepEqual(items.map((i) => [i.kind, i.album, i.stage, i.gate]).sort(), [['photo', 'kid:colin', 'During', 'check'], ['photo', 'kid:colin', 'During', 'check'], ['video', 'kid:colin', 'During', 'open']]);
+    assert.deepEqual(items.map((i) => [i.kind, i.album, i.stage, i.gate]).sort(), [['photo', 'kid:colin', 'During', 'open'], ['photo', 'kid:colin', 'During', 'open'], ['video', 'kid:colin', 'During', 'open']]);
     assert.ok(items.every((i) => /Jane Doe/i.test(i.title) && /colin demo day/.test(i.words) && /jane doe/.test(i.words)), 'found by who sent it and what they wrote');
     const keys = [...env.MEDIA_FILES.objects.keys()];
     assert.equal(keys.filter((k) => k.startsWith('originals/')).length, 3, 'every original kept');
@@ -201,10 +201,10 @@ test('someone not on the list, or an email that can’t prove its sender: kept f
     assert.ok(held.every((r) => r.gate === 'staff' && r.album === IN.INBOX_ALBUM && /not on the list/.test(r.why)));
     assert.equal((await IN.sendReply(env, stranger)).sent, false, 'never answered');
     assert.ok(!f.asked.some((a) => a.url === 'https://api.resend.com/emails'));
-    // Staff let it through: filed by its words, open to the address check
+    // Staff let it through: filed by its words, open like the team's
     assert.equal(await IN.letThrough(env, stranger.id), 'kid:colin');
     const moved = (await rows(env.DB, `json_extract(extra, '$.message') = '${stranger.id}'`))[0];
-    assert.deepEqual([moved.album, moved.gate, moved.why], ['kid:colin', 'check', null]);
+    assert.deepEqual([moved.album, moved.gate, moved.why], ['kid:colin', 'open', null]);
     // Someone added to Who can send: theirs files straight away (a personal Gmail, proven by its DKIM)
     await IN.addSender(env.DB, { name: 'Sam Social', email: 'sam.social@gmail.com' });
     await env.MEDIA_FILES.put('raw/email/a-sam00-000001.eml', eml({ from: 'sam.social@gmail.com', fromName: 'Sam', auth: 'dkim-only', subject: 'Ben', files: [{ name: 'z.jpeg', type: 'image/jpeg', bytes: photo({ lat: 1, lng: 1, taken: '2026:11:24 10:00:00' }) }] }));
@@ -347,7 +347,7 @@ const ctxOf = (env, qs, { media = null, method = 'GET', body = null } = {}) => (
 });
 const SOCIAL = { email: 'sam.social@example.com', name: 'Sam Social' };
 
-test('in Photos & Videos: found by who sent it, a photo after the address check, a video at once; its copies and downloads; staff move and delete', async () => {
+test('in Photos & Videos: found by who sent it, photos and videos at once for the social media person; its copies and downloads; staff move and delete', async () => {
   const { env } = await world();
   const f = fakes();
   try {
@@ -359,11 +359,12 @@ test('in Photos & Videos: found by who sent it, a photo after the address check,
     const p = found.items.find((i) => i.kind === 'photo');
     assert.match(p.thumb, /^\/api\/media-thumb\?id=inb%3A/);
     assert.equal(p.sender, 'Jane Doe');
-    // The social sign-in: the video now, the photo once the address check passed it
+    // The social sign-in: the team's photo and video at once, people in them and all (what the team sends is for them);
+    // the photo is still described for search
     const social = async () => (await search(env.DB, 'colin', { staff: false })).items.map((i) => i.kind).sort();
-    assert.deepEqual(await social(), ['video']);
-    await env.DB.prepare("UPDATE media_items SET check_state = 'ok' WHERE source = 'inbox' AND kind = 'photo'").run();
     assert.deepEqual(await social(), ['photo', 'video']);
+    const waiting = await env.DB.prepare('SELECT described_at, prio FROM media_items WHERE id = ?').bind(p.id).first();
+    assert.deepEqual([waiting.described_at, waiting.prio], [null, 1], 'waiting to be described, first in line');
     // Its pictures and its download: the copies made as it came in (a JPEG, nothing of where it was taken)
     const thumb = await thumbGet(ctxOf(env, `id=${encodeURIComponent(p.id)}&s=600`, { media: SOCIAL }));
     assert.equal(await thumb.text(), `JPEG 600 of ${(await env.MEDIA_FILES.get((await itemFor(env.DB, p.id, { staff: true })).ref)).size}`);
@@ -393,6 +394,59 @@ test('in Photos & Videos: found by who sent it, a photo after the address check,
     assert.deepEqual(added.senders.map((s) => [s.name, s.phone]), [['Pat Volunteer', '+17705550123']]);
     assert.equal((await adminPost(ctxOf(env, '', { method: 'POST', body: { act: 'add-sender', name: 'No contact' } }))).status, 400);
     assert.equal((await adminPost(ctxOf(env, '', { media: SOCIAL, method: 'POST', body: { act: 'add-sender', name: 'X', email: 'x@example.com' } }))).status, 403);
+  } finally { f.restore(); }
+});
+
+test('From the team: every message the team sent, newest first, for staff and the social media person; a stranger’s for staff only, an address or number never for them', async () => {
+  const { env } = await world();
+  const f = fakes();
+  try {
+    const send = async (name, opts, at) => {
+      await env.MEDIA_FILES.put(`raw/email/${name}.eml`, eml(opts));
+      return IN.receiveEmail(env, `raw/email/${name}.eml`, { filing, now: at });
+    };
+    const pic = () => [{ name: 'IMG_1.jpeg', type: 'image/jpeg', bytes: photo({ lat: 1, lng: 1, taken: '2026:11:24 10:00:00' }) }];
+    const older = await send('a-team1-000001', { subject: 'Colin demo day', files: [...pic(), { name: 'IMG_2.jpeg', type: 'image/jpeg', bytes: photo({ lat: 1, lng: 1, taken: '2026:11:24 10:05:00' }) }] }, Date.parse('2026-11-24T16:00:00Z'));
+    const stranger = await send('a-strng-000002', { from: 'stranger@gmail.com', fromName: 'Stranger', subject: 'Ben', files: pic() }, Date.parse('2026-11-25T16:00:00Z'));
+    const newer = await send('a-team2-000003', { from: 'sam@soardcharity.com', fromName: 'Sam Lee', subject: 'Photos', text: 'From the shop', files: pic() }, Date.parse('2026-11-26T16:00:00Z'));
+    assert.deepEqual([older.state, stranger.state, newer.state], ['done', 'held', 'done']);
+
+    // Staff: all three, newest first, the stranger's marked; who sent each, by name and address
+    const staff = await (await adminGet(ctxOf(env, 'team=1'))).json();
+    assert.deepEqual(staff.messages.map((m) => [m.from, m.held, m.items.length]), [['Sam Lee', false, 1], ['Stranger', true, 1], ['Jane Doe', false, 2]]);
+    assert.equal(staff.messages[2].address, 'jane@soardcharity.com');
+    assert.deepEqual([staff.messages[2].subject, staff.messages[2].album, staff.messages[2].albumName], ['Colin demo day', 'kid:colin', 'Colin']);
+    assert.equal(staff.messages[0].note, 'From the shop');
+    assert.ok(staff.messages[1].items.every((i) => i.held), 'the stranger’s files are marked staff only');
+
+    // The social media person: the team's two, in full, never the stranger's, never an address
+    const theirs = await (await adminGet(ctxOf(env, 'team=1', { media: SOCIAL }))).json();
+    assert.deepEqual(theirs.messages.map((m) => [m.from, m.items.length]), [['Sam Lee', 1], ['Jane Doe', 2]]);
+    assert.ok(theirs.messages.every((m) => !('address' in m) && !('held' in m)));
+    assert.ok(!JSON.stringify(theirs).includes('@soardcharity.com') && !JSON.stringify(theirs).includes('stranger'));
+    for (const it of theirs.messages.flatMap((m) => m.items)) {
+      assert.match(it.thumb, /^\/api\/media-thumb\?id=inb%3A/);
+      assert.match(it.download, /^\/api\/media-download\?item=inb%3A/);
+      assert.equal((await thumbGet(ctxOf(env, `id=${encodeURIComponent(it.id)}&s=600`, { media: SOCIAL }))).status, 200, 'its picture opens for them');
+    }
+    // The tab's count on the home, each their own
+    assert.equal((await (await adminGet(ctxOf(env, ''))).json()).team.messages, 3);
+    assert.equal((await (await adminGet(ctxOf(env, '', { media: SOCIAL }))).json()).team.messages, 2);
+    // A page at a time
+    const { teamFeed } = await import('../functions/api/media-admin.js');
+    const first = await teamFeed(env.DB, { staff: false, limit: 1 });
+    assert.deepEqual([first.messages.length, first.total, first.next], [1, 2, 1]);
+    const second = await teamFeed(env.DB, { staff: false, offset: first.next, limit: 1 });
+    assert.deepEqual([second.messages[0].from, second.next], ['Jane Doe', null]);
+
+    // The team's photos taken in before Nov 28 2026 waited for the Before-photo check: opened once, on a database's
+    // first use since
+    await env.DB.prepare("UPDATE media_items SET gate = 'check', check_state = 'held', check_why = 'A person in it' WHERE source = 'inbox' AND gate = 'open'").run();
+    await env.DB.prepare("DELETE FROM media_state WHERE key = 'inbox-open'").run();
+    const again = await createD1({ bytes: env.DB._db.export() });
+    await IN.ensureInbox(again);
+    const gates = (await again.prepare("SELECT gate, COUNT(*) AS n FROM media_items WHERE source = 'inbox' GROUP BY gate ORDER BY gate").all()).results;
+    assert.deepEqual(gates.map((g) => [g.gate, g.n]), [['open', 3], ['staff', 1]], 'the stranger’s stays staff only');
   } finally { f.restore(); }
 });
 

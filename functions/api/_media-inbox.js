@@ -42,9 +42,13 @@
  *      it was taken; else Sent in by the team. Before, During or After when
  *      the words say so ("Colin before"). Staff can move any of it.
  *   5. In the index (./_media-index.js) at once, as source 'inbox': searchable
- *      by who sent it and what they wrote. A photo still has the address check
- *      before the people who sign in for Photos & Videos only see it
- *      (./_media-describe.js); a video goes straight through (sent for this).
+ *      by who sent it and what they wrote, and described like every photo
+ *      (./_media-describe.js). What the team sends is for the social media
+ *      person, so the people who sign in for Photos & Videos only see it at
+ *      once, in its own place, From the team (Peter, Nov 28 2026: "there
+ *      should be a category for this for the social media person!"): the
+ *      website's Before-photo check, which holds any photo with a person in
+ *      it, isn't theirs. A sender not on the list: staff only, as ever.
  *   6. A reply to the sender saying what came in and where it went, once Peter
  *      has approved its words (settings.replies; never on by itself).
  *
@@ -95,6 +99,13 @@ export async function ensureInbox(DB) {
   if (_ready.has(DB)) return;
   await ensureMediaIndex(DB);
   await DB.batch(SCHEMA.map((s) => DB.prepare(s)));
+  // Once: the team's photos taken in before Nov 28 2026 waited for the Before-photo check; they're open like the rest
+  if (!(await DB.prepare("SELECT 1 FROM media_state WHERE key = 'inbox-open'").first())) {
+    await DB.batch([
+      DB.prepare("UPDATE media_items SET gate = 'open', why = NULL, updated_at = ? WHERE source = 'inbox' AND gate = 'check'").bind(iso()),
+      DB.prepare("INSERT OR IGNORE INTO media_state (key, value) VALUES ('inbox-open', ?)").bind(iso()),
+    ]);
+  }
   _ready.add(DB);
 }
 export async function readSettings(DB) {
@@ -480,7 +491,7 @@ function itemRow(file, msg, filed, ctx, { sender, now }) {
     id: `inb:${file.id}`, source: 'inbox', kind: file.kind, album: albumKey, name: file.name, path: msg.channel === 'email' ? 'Emailed in' : 'Texted in', stage,
     taken_at: file.facts?.taken || null, added_at: iso(now), size: file.size, width: null, height: null, seconds: null,
     mime: file.type || null, ref: file.key, title: `From ${sender}`, alt: [msg.subject, msg.note].filter(Boolean).join(' · ') || null,
-    gate: !msg.sender_ok ? 'staff' : file.kind === 'video' ? 'open' : 'check',
+    gate: msg.sender_ok ? 'open' : 'staff',
     why: !msg.sender_ok ? `Sent by someone not on the list: ${msg.why}` : null,
     prio: 1, extra: JSON.stringify({ uid: file.uid, message: msg.id, from: sender, channel: msg.channel, previews: file.previews }),
   }, ctx);
@@ -613,7 +624,7 @@ export async function letThrough(env, messageId, { now = Date.now() } = {}) {
   return filed.album;
 }
 
-/** Files moved to another album (staff's pick); open: their gate as a known sender's (photos still checked) */
+/** Files moved to another album (staff's pick); open: their gate as a known sender's (seen by the Photos & Videos sign-in) */
 export async function moveItems(DB, ids, album, { open = false } = {}) {
   const ctx = await loadContext(DB);
   if (!ctx.albums.has(INBOX_ALBUM)) ctx.albums.set(INBOX_ALBUM, { key: INBOX_ALBUM, name: libName(INBOX_ALBUM), public: true });
@@ -623,7 +634,7 @@ export async function moveItems(DB, ids, album, { open = false } = {}) {
   for (const id of ids.filter((x) => /^inb:/.test(x)).slice(0, 500)) {
     const r = await DB.prepare('SELECT * FROM media_items WHERE id = ?').bind(id).first();
     if (!r) continue;
-    const gate = open ? (r.kind === 'video' ? 'open' : 'check') : r.gate;
+    const gate = open ? 'open' : r.gate;
     const base = finish({ ...r, album, gate, why: open ? null : r.why }, ctx).base;
     const words = [base, norm(r.description || ''), r.tags || ''].filter(Boolean).join(' ');
     await DB.prepare('UPDATE media_items SET album = ?, album_name = ?, gate = ?, why = ?, base = ?, words = ?, hash = NULL, updated_at = ? WHERE id = ?')

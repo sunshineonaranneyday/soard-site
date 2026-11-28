@@ -376,7 +376,8 @@ async function typeSearch(page, words) {
 }
 /** The albums on a home tab, in the order shown: their keys from the cards' links ("kid/ava") */
 async function albumOrder(page, tab) {
-  await page.click(`.md-tabs [role="tab"]:nth-child(${['kid', 'event', 'community'].indexOf(tab) + 1})`);
+  const label = { kid: 'Reveals', event: 'Events', community: 'Community' }[tab];
+  await page.evaluate((l) => [...document.querySelectorAll('.md-tabs [role="tab"]')].find((b) => b.textContent.trim().startsWith(l))?.click(), label);
   await sleep(500);
   return page.$$eval('.md-grid .md-card', (els) => els.map((e) => decodeURIComponent((e.getAttribute('href') || '').replace('#media/', ''))));
 }
@@ -612,6 +613,36 @@ await section('Photos sent in by email and text: the panel, the album, a held on
   ok(!errors.length, `no errors${errors.length ? `: ${errors.slice(0, 3).join(' | ')}` : ''}`);
 });
 
+await section('From the team: every message the team sent, newest first, its own tab', async () => {
+  await page.evaluate(() => { location.hash = '#media'; });
+  await page.waitForSelector('.md-tabs', { timeout: 10000 });
+  ok(/From the team\s*3/.test(await text(page, '.md-tabs')), `its tab, after Reveals, with how many (${(await text(page, '.md-tabs')).replace(/\s+/g, ' ')})`);
+  await clickText(page, '.md-tabs [role="tab"]', /From the team/);
+  await page.waitForSelector('.md-msg', { timeout: 10000 });
+  await sleep(1200);
+  ok(page.url().endsWith('#media/from-the-team'), 'its own address');
+  const heads = await page.$$eval('.md-msg h3', (h) => h.map((x) => x.textContent.trim()));
+  ok(heads.length === 3 && /Jane Doe emailed 3 photos and 1 video/.test(heads.join('|')) && /Pat Volunteer texted 2 photos/.test(heads.join('|')) && /Stranger emailed/.test(heads.join('|')), `each message: who, how, what (${heads.join(' | ')})`);
+  const feed = await text(page, '.md-team');
+  ok(/In Ben/.test(feed) && /“Ben progress/.test(feed), 'where it was filed, and what they wrote');
+  const jane = await page.evaluateHandle(() => [...document.querySelectorAll('.md-msg')].find((m) => /Jane Doe/.test(m.querySelector('h3').textContent)));
+  ok((await jane.$$('.md-vgrid .md-vcard, .md-vgrid > *')).length >= 1 && (await jane.$$('.md-tile')).length === 3, 'her video and her three photos');
+  const pickBtn = await jane.$('.md-sec__tools button');
+  ok(/Pick all 3 photos/.test(await pickBtn.evaluate((b) => b.textContent)), 'Pick all says what it picks: her photos');
+  await pickBtn.click();
+  await sleep(300);
+  ok(/^3 photos picked/.test(await text(page, '.md-pickbar')), `Pick all: her three photos, ready as one ZIP; her video downloads from its card (${(await text(page, '.md-pickbar')).split('\n')[0]})`);
+  await clickText(page, '.md-pickbar button', /^Clear$/);
+  await (await jane.$('.md-tile__open')).click();
+  await page.waitForSelector('.md-viewer, [role="dialog"]', { timeout: 5000 });
+  ok(true, 'a photo opens full size');
+  await page.keyboard.press('Escape');
+  await sleep(300);
+  await shot(page, '11-from-the-team.png', { full: false });
+  await axe(page, 'From the team');
+  ok(!errors.length, `no errors${errors.length ? `: ${errors.slice(0, 3).join(' | ')}` : ''}`);
+});
+
 let social;
 await section('The social media person: their own page, nothing staff only', async () => {
   social = await open('/admin/media/', { email: SOCIAL });
@@ -644,20 +675,58 @@ await section('The social media person: their own page, nothing staff only', asy
   ok(!(await social.page.$('.spinner')) || await social.page.$$eval('.spinner', (s) => s.every((x) => !x.offsetParent)), 'no stray spinner on their page');
   await shot(social.page, '10-social-album.png', { full: false });
   await axe(social.page, 'their page');
+  // From the team, theirs: everything the team sent (the stranger's was let through), no address or number
+  await social.page.evaluate(() => { location.hash = '#media/from-the-team'; });
+  await social.page.waitForSelector('.md-msg', { timeout: 10000 });
+  await sleep(1200);
+  const theirs = await text(social.page, '.md-team');
+  ok((await social.page.$$('.md-msg')).length === 3 && /Jane Doe emailed/.test(theirs), 'From the team: the team’s messages, people in the photos and all');
+  ok(!/[\w.]+@(?!sunshineonaranneyday\.com)[\w.]+|\+1\d{10}|\(\d{3}\) \d{3}|Staff only|Not on the list/.test(theirs), 'nobody’s address or number (only photos@ to send to), nothing staff only');
+  await shot(social.page, '11-social-from-the-team.png', { full: false });
+  await axe(social.page, 'their From the team');
   const admin = await open('/admin/index.html', { email: SOCIAL });
   await admin.page.waitForFunction(() => location.pathname.startsWith('/admin/media'), { timeout: 10000 }).catch(() => {});
   ok(admin.page.url().includes('/admin/media/'), `the admin sends them to their page (${admin.page.url().replace(SITE, '')})`);
   ok(!social.errors.length, `no errors on their page${social.errors.length ? `: ${social.errors.slice(0, 3).join(' | ')}` : ''}`);
 });
 
+/**
+ * The page is no wider than the screen: measured against the screen itself (clientWidth), as a phone's browser widens
+ * its layout (and innerWidth) to fit what's too wide. Logs the widest culprits when it isn't
+ */
+async function fitsScreen(page) {
+  const r = await page.evaluate(() => {
+    const W = document.documentElement.clientWidth;
+    const over = document.documentElement.scrollWidth - W;
+    const wide = [...document.querySelectorAll('.md *')].filter((e) => e.offsetParent !== null && e.getBoundingClientRect().right > W + 1)
+      .filter((e) => { for (let p = e.parentElement; p; p = p.parentElement) if (/auto|scroll|hidden/.test(getComputedStyle(p).overflowX)) return false; return true; });
+    return { W, over, wide: wide.slice(0, 4).map((e) => `${e.tagName.toLowerCase()}.${e.className}`) };
+  });
+  if (r.over > 1 || r.wide.length) console.log(`    the page is ${r.over}px wider than the ${r.W}px screen: ${r.wide.join(', ')}`);
+  return r.over <= 1 && !r.wide.length;
+}
+
+await section('The admin beside its sidebar on a tablet: Photos & Videos fits', async () => {
+  const tab = await open('/admin/index.html#media', { width: 820, height: 1100 });
+  await tab.page.waitForSelector('.md-grid', { timeout: 20000 });
+  await sleep(800);
+  ok(await fitsScreen(tab.page), 'nothing past the edge at 820 wide, the tabs scroll in their own row');
+  await tab.page.close();
+});
+
 await section('A phone', async () => {
   const phone = await open('/admin/media/', { email: SOCIAL, width: 390, height: 844 });
   await phone.page.waitForSelector('.md-grid', { timeout: 20000 });
   await sleep(1000);
-  const wide = await phone.page.evaluate(() => [...document.querySelectorAll('.md *')].filter((e) => e.getBoundingClientRect().right > innerWidth + 1 && e.offsetParent !== null)
-    .filter((e) => { for (let p = e.parentElement; p; p = p.parentElement) if (/auto|scroll/.test(getComputedStyle(p).overflowX)) return false; return true; }).map((e) => e.className).slice(0, 4));
-  ok(!wide.length, `nothing spills past the edge${wide.length ? ` (${wide.join(', ')})` : ''}`);
+  ok(await fitsScreen(phone.page), 'nothing spills past the edge of the screen');
   await shot(phone.page, '11-phone.png', { full: false });
+  await phone.page.evaluate(() => { location.hash = '#media/from-the-team'; });
+  await phone.page.waitForSelector('.md-msg', { timeout: 10000 });
+  await sleep(1000);
+  ok(await fitsScreen(phone.page), 'From the team fits a phone');
+  await phone.page.$eval('.md-tabs', (e) => window.scrollTo(0, e.getBoundingClientRect().top + window.scrollY - 8));
+  await sleep(800);
+  await shot(phone.page, '13-phone-from-the-team.png', { full: false });
   await typeSearch(phone.page, 'ava after');
   await phone.page.keyboard.press('Enter');
   await waitResults(phone.page);
