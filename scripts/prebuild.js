@@ -22,6 +22,7 @@ import {
   writeCollection, writeSiteConfig, writeTheaterKids, writeRevealDays,
 } from './d1-helpers.js';
 import { PAST_REVEALS_SQL } from '../functions/live/_past-reveal-rule.js';
+import { REVEAL_DAYS_KEY } from '../functions/api/_reveal-days.js';
 
 loadEnv();
 
@@ -103,8 +104,8 @@ try {
     if (!pastReveals) throw new Error('the broadcasts weren’t read');
     const [pastJobs, taskRows] = await Promise.all([
       query("SELECT slug, draft_date FROM past_jobs WHERE kind = 'kid' AND draft_date IS NOT NULL"),
-      // The Reveal task days the kid status sweep keeps (functions/api/_kid-status.js REVEAL_DAYS_KEY)
-      query("SELECT value FROM kid_status_state WHERE key = 'reveal_days'"),
+      // The Reveal task days the kid status sweep keeps (functions/api/_reveal-days.js REVEAL_DAYS_KEY)
+      query(`SELECT value FROM kid_status_state WHERE key = '${REVEAL_DAYS_KEY}'`),
     ]);
     const taskDays = JSON.parse(taskRows[0]?.value || '{}');
     console.log(`  reveal days: ${writeRevealDays({ pastJobs, taskDays, siteRows, broadcasts: pastReveals })} kids`);

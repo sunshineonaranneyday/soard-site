@@ -192,19 +192,28 @@ const DB = await createD1({ schemaSql: [
   'CREATE TABLE site_config (key TEXT PRIMARY KEY, data TEXT, updated_at TEXT)',
   'CREATE TABLE audit_log (id INTEGER PRIMARY KEY, user_email TEXT, action TEXT, entity_type TEXT, entity_slug TEXT, entity_name TEXT, changes TEXT, path TEXT, git_status TEXT, created_at TEXT)',
   `CREATE TABLE broadcasts (id TEXT PRIMARY KEY, kid_slug TEXT, kid_name TEXT, title TEXT, message TEXT, image TEXT, scheduled_at TEXT, live_at TEXT, ended_at TEXT, phase TEXT, live_video_uid TEXT, replay_uid TEXT, fb_live_video_id TEXT, fb_permalink TEXT, source TEXT, data TEXT, created_at TEXT, updated_at TEXT)`,
-  `CREATE TABLE past_jobs (key TEXT PRIMARY KEY, kind TEXT NOT NULL, slug TEXT NOT NULL, name TEXT NOT NULL, year INTEGER NOT NULL, folder TEXT, close_on TEXT, close_how TEXT, job_id TEXT, made_by TEXT, state TEXT NOT NULL DEFAULT 'listed', updated_at TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE past_jobs (key TEXT PRIMARY KEY, kind TEXT NOT NULL, slug TEXT NOT NULL, name TEXT NOT NULL, year INTEGER NOT NULL, folder TEXT, close_on TEXT, close_how TEXT, job_id TEXT, made_by TEXT, state TEXT NOT NULL DEFAULT 'listed', draft_date TEXT, updated_at TEXT NOT NULL DEFAULT '')`,
+  'CREATE TABLE kid_status_state (key TEXT PRIMARY KEY, value TEXT)',
   'CREATE TABLE photo_stages (file_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, name TEXT, kind TEXT, taken TEXT, camera INTEGER, stage TEXT, why TEXT, reads INTEGER NOT NULL DEFAULT 0, decided_at TEXT, written_at TEXT)',
   'CREATE TABLE team (slug TEXT PRIMARY KEY, name TEXT, "group" TEXT, order_num INTEGER, data TEXT NOT NULL, updated_at TEXT)', 'CREATE TABLE reveal_board_emails (slug TEXT PRIMARY KEY, email TEXT NOT NULL, updated_at TEXT)',
 ] });
-for (const k of KIDS) await DB.prepare('INSERT INTO kids VALUES (?, ?, ?)').bind(k.slug, k.name, JSON.stringify(k)).run();
+// (made-up kids and events stored out of order: the albums must come out in reveal order, not the table's)
+for (const k of RW ? KIDS : [...KIDS].reverse()) await DB.prepare('INSERT INTO kids VALUES (?, ?, ?)').bind(k.slug, k.name, JSON.stringify(k)).run();
 for (const e of EVENTS) await DB.prepare('INSERT INTO events VALUES (?, ?, ?)').bind(e.slug, e.title, JSON.stringify(e)).run();
 for (const p of COMMUNITY) await DB.prepare('INSERT INTO community VALUES (?, ?, ?)').bind(p.slug, p.name, JSON.stringify(p)).run();
 if (RW) {
   for (const b of RW.broadcasts) await DB.prepare('INSERT INTO broadcasts (id, kid_slug, kid_name, live_at, ended_at, replay_uid, fb_permalink, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(b.id, b.kid_slug, b.kid_name, b.live_at, b.ended_at, b.replay_uid, b.fb_permalink, b.data).run();
-  for (const j of RW.pastJobs) await DB.prepare("INSERT INTO past_jobs (key, kind, slug, name, year, folder, close_on, close_how, job_id, made_by, state) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, 'site', 'made')").bind(j.key, j.kind, j.slug, j.slug, j.folder, j.close_on, j.close_how, j.job_id).run();
+  // Every past live reveal, as the live page's rule reads them (what orders the kids revealed on our stream)
+  for (const b of RW.pastReveals || []) await DB.prepare('INSERT OR REPLACE INTO broadcasts (id, kid_slug, kid_name, title, message, image, scheduled_at, live_at, ended_at, replay_uid, source, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(b.id, b.kid_slug, b.kid_name, b.title, b.message, b.image, b.scheduled_at, b.live_at, b.ended_at, b.replay_uid, b.source, b.data).run();
+  for (const j of RW.pastJobs) await DB.prepare("INSERT INTO past_jobs (key, kind, slug, name, year, folder, close_on, close_how, job_id, made_by, state, draft_date) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, 'site', 'made', ?)").bind(j.key, j.kind, j.slug, j.slug, j.folder, j.close_on, j.close_how, j.job_id, j.draft_date || null).run();
+  await DB.prepare("INSERT INTO kid_status_state VALUES ('reveal_days', ?)").bind(JSON.stringify(RW.taskDays || {})).run();
 } else await DB.prepare('INSERT INTO broadcasts (id, kid_slug, kid_name, live_at, ended_at, replay_uid, fb_permalink, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind('live-1', 'ava', 'Ava', liveAt.toISOString(), new Date(+liveAt + 12 * 60e3).toISOString(), UID('b'), 'https://www.facebook.com/example/videos/1',
   JSON.stringify({ reel: { sourceUid: UID('b'), cut: { start: 444, end: 463 }, caption: 'Ava rolled into her new bathroom for the first time on Friday, and that smile says it all.\n\n#SunshineOnARanneyDay', permalink: 'https://www.instagram.com/reel/EXAMPLE/', publishedAt: new Date(NOW - 4 * DAY).toISOString() } })).run();
-if (!RW) for (const [key, folder, close] of [['ava', 'Ava Sample', ymd(+liveAt)], ['example-0', 'Example A Smith', `${Y - 1}-05-01`]]) await DB.prepare("INSERT INTO past_jobs (key, kind, slug, name, year, folder, close_on, close_how, job_id, made_by, state) VALUES (?, 'kid', ?, ?, ?, ?, ?, 'reveal date', ?, 'site', 'made')").bind(key, key, key, Y, folder, close, `JPAST${key}`).run();
+if (!RW) {
+  for (const [key, folder, close] of [['ava', 'Ava Sample', ymd(+liveAt)], ['example-0', 'Example A Smith', `${Y - 1}-05-01`]]) await DB.prepare("INSERT INTO past_jobs (key, kind, slug, name, year, folder, close_on, close_how, job_id, made_by, state, draft_date) VALUES (?, 'kid', ?, ?, ?, ?, ?, 'reveal date', ?, 'site', 'made', ?)").bind(key, key, key, Y, folder, close, `JPAST${key}`, close).run();
+  // Example I's Reveal task day: revealed after Example A that year, so it comes first though A-to-Z it wouldn't
+  await DB.prepare("INSERT INTO kid_status_state VALUES ('reveal_days', ?)").bind(JSON.stringify({ 'example-8': `${Y - 1}-09-10` })).run();
+}
 await DB.prepare("INSERT INTO site_config VALUES ('broadcast-config', ?, '')").bind(JSON.stringify({ youtube: { channelUrl: 'https://www.youtube.com/@examplechannel/live' } })).run();
 await DB.prepare("INSERT INTO site_config VALUES ('reveals', ?, '')").bind(JSON.stringify(REVEALS)).run();
 // Cloudflare's Images binding, standing in: a real JPEG of the size asked (the walk's originals are made-up bytes)
@@ -362,6 +371,13 @@ async function typeSearch(page, words) {
   await page.keyboard.press('Backspace');
   await page.type('.md-search__box input', words, { delay: 30 });
 }
+/** The albums on a home tab, in the order shown: their keys from the cards' links ("kid/ava") */
+async function albumOrder(page, tab) {
+  await page.click(`.md-tabs [role="tab"]:nth-child(${['kid', 'event', 'community'].indexOf(tab) + 1})`);
+  await sleep(500);
+  return page.$$eval('.md-grid .md-card', (els) => els.map((e) => decodeURIComponent((e.getAttribute('href') || '').replace('#media/', ''))));
+}
+
 async function waitResults(page) {
   await page.waitForFunction(() => /result|Nothing/.test(document.querySelector('.md-count-line')?.textContent || '') && !/Searching/.test(document.querySelector('.md-count-line')?.textContent || ''), { timeout: 10000 });
   await sleep(500);
@@ -375,6 +391,19 @@ if (RW) {
     await pg.waitForSelector('.md-grid', { timeout: 30000 });
     await sleep(2500);
     await shot(pg, 'real-1-home.png', { full: false });
+    // Reveals in reveal order: the live Meet the Kids page's own order (MEDIA_WALK_KIDS_ORDER, its slugs as drawn)
+    const reveals = (await albumOrder(pg, 'kid')).map((k) => k.replace(/^kid\//, ''));
+    console.log(`    Reveals: ${reveals.slice(0, 12).join(', ')}, …`);
+    await pg.$eval('.md-tabs', (e) => window.scrollTo(0, e.getBoundingClientRect().top + window.scrollY - 16));
+    await sleep(1500);
+    await shot(pg, 'real-0-reveals-order.png', { full: false });
+    await pg.evaluate(() => window.scrollTo(0, 0));
+    if (process.env.MEDIA_WALK_KIDS_ORDER) {
+      const meet = JSON.parse(readFileSync(process.env.MEDIA_WALK_KIDS_ORDER, 'utf8'));
+      const ours = reveals.filter((s) => meet.includes(s));
+      const off = ours.findIndex((s, i) => s !== meet[i]);
+      ok(off < 0 && ours.length === meet.length, off < 0 ? `the Reveals tab lists all ${meet.length} kids in Meet the Kids’ order` : `Reveals tab differs from Meet the Kids at ${off}: ${ours.slice(Math.max(0, off - 2), off + 3).join(', ')} vs ${meet.slice(Math.max(0, off - 2), off + 3).join(', ')}`);
+    }
     for (const [q, name] of [['max', 'real-2-search-max.png'], ['colin during', 'real-3-colin-progress.png'], ['wheelchair smiling', 'real-4-wheelchair.png']]) {
       await typeSearch(pg, q);
       await pg.keyboard.press('Enter');
@@ -399,6 +428,11 @@ if (RW) {
     await pg.waitForSelector('.md-grid', { timeout: 30000 });
     await sleep(2500);
     await shot(pg, 'real-7-social-home.png', { full: false });
+    if (process.env.MEDIA_WALK_KIDS_ORDER) {
+      const meet = JSON.parse(readFileSync(process.env.MEDIA_WALK_KIDS_ORDER, 'utf8'));
+      const theirs = (await albumOrder(pg, 'kid')).map((k) => k.replace(/^kid\//, ''));
+      ok(theirs.join() === meet.filter((s) => theirs.includes(s)).join() && theirs.length === meet.length, `their Reveals tab, the same order (${theirs.length} kids)`);
+    }
     await pg.evaluate(() => { location.hash = '#media/kid/max'; });
     await pg.waitForSelector('.md-album__head', { timeout: 15000 });
     await sleep(3000);
@@ -425,6 +459,13 @@ await section('Staff: the home, with every source and the index’s state', asyn
   const recent = await text(page, '.md-now__col:last-child');
   ok(/progress photos of Ben/.test(recent), 'JobTread’s new progress photos are in What’s happening');
   ok(/Not public yet/.test(await text(page, '.md-grid')), 'a draft’s album, marked, for staff');
+  // In reveal order, as Meet the Kids lists them: the next reveal first, then the newest reveal first in each year
+  // (Example I's Reveal task day is after Example A's reviewed day; Example E's day isn't known, so it's last that year)
+  const kids = await albumOrder(page, 'kid');
+  ok(kids.slice(0, 6).join() === 'kid/ben,kid/cal,kid/ava,kid/example-8,kid/example-0,kid/example-4', `Reveals in reveal order (${kids.slice(0, 6).join(', ')})`);
+  ok(kids.slice(6).join() === ['example-1', 'example-5', 'example-9', 'example-2', 'example-6', 'example-3', 'example-7'].map((k) => `kid/${k}`).join(), 'older years newest first, a year with no days known by name');
+  ok((await albumOrder(page, 'event')).join() === 'event/golf,event/gala', 'Events as /events/ lists them: the one ahead first, then the newest');
+  await albumOrder(page, 'kid');
   await shot(page, '1-staff-home.png', { full: false });
   await axe(page, 'the home');
 });
@@ -576,6 +617,8 @@ await section('The social media person: their own page, nothing staff only', asy
   ok(/SOARD Photos & Videos/.test(await text(social.page, '.md-topbar')), 'their own page, with Sign out');
   ok(!(await social.page.$('.md-head__actions')) && !(await social.page.$('.md-status')), 'no staff panels');
   ok(!/Not public yet/.test(await text(social.page, '.md-grid')) && !/Cal/.test(await text(social.page, '.md-grid')), 'no draft album');
+  ok((await albumOrder(social.page, 'kid')).slice(0, 4).join() === 'kid/ben,kid/ava,kid/example-8,kid/example-0', 'their Reveals in reveal order too');
+  await albumOrder(social.page, 'kid');
   await shot(social.page, '9-social-home.png', { full: false });
   await social.page.evaluate(() => { location.hash = '#media/kid/ava'; });
   await social.page.waitForSelector('.md-album__head', { timeout: 10000 });
