@@ -662,7 +662,10 @@ export async function photosStatus(DB) {
     first: hadOn?.key ? { key: hadOn.key, name: hadRows.find((r) => r.key === hadOn.key)?.name || hadOn.key } : null,
     next: hadRows.find((r) => !r.photos_listed_at)?.name || null,
     held: hadRows.find((r) => r.key === heldFirst?.key)?.name || null,
-    rows: hadRows.filter((r) => r.photos_listed_at).map((r) => ({ key: r.key, name: r.name, note: r.photos_note })) };
+    rows: hadRows.filter((r) => r.photos_listed_at).map((r) => ({ key: r.key, name: r.name, note: r.photos_note })),
+    // The ones left in Drive for a person to look at, with the JobTread photo of the same size
+    maybe: (((await DB.prepare("SELECT key, drive_id, name, path, jt_file_id FROM past_photos WHERE state = 'maybe' ORDER BY key, path, name LIMIT 40").all()).results) || [])
+      .map((r) => ({ ...r, job: hadRows.find((h) => h.key === r.key)?.name || r.key })) };
   return { by, stages, jobsListed: listed?.n || 0, jobsToList: toList?.n || 0, failed, newest, on, lastRun, lastError, check, had, today: todayEastern() };
 }
 

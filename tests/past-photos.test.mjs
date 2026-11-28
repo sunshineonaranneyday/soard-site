@@ -342,7 +342,7 @@ test('a page whose job JobTread already had: compared first, only the new photos
   assert.deepEqual(st.made.map((f) => [f.name, f.targetId]).sort(), [['DSC_0001.jpg', 'JLOGAN'], ['IMG_7778.jpg', 'JLOGAN'], ['IMG_7779.jpg', 'JLOGAN'], ['image.jpg', 'JLOGAN']]);
   assert.equal((await setPhotosScope(env.DB, 'had-all')).ok, true);
   ph = await photosStatus(env.DB);
-  assert.deepEqual([ph.had.scope, ph.had.by.copied, ph.had.rows[0].name, ph.had.first.name], ['all', 4, 'Logan (2023)', 'Logan (2023)']);
+  assert.deepEqual([ph.had.scope, ph.had.by.copied, ph.had.rows[0].name, ph.had.first.name, ph.had.maybe], ['all', 4, 'Logan (2023)', 'Logan (2023)', []]);
   // The check looks for the site's copies by their ids on a job that has its own files too
   const c = await checkInJobTread(env.DB, 'g', { fetchImpl, now: t });
   assert.deepEqual([c.jobs, c.match, c.site, c.jobtread, c.extraJobs], [1, 1, 4, 4, 0]);

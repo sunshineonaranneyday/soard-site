@@ -2827,6 +2827,8 @@
     .pj-had h4 { margin: 0 0 0.15rem; font-size: var(--fs-sm); }
     .pj-had > .kd-fold__hint { margin: 0 0 0.6rem; }
     .pj-had__list li { font-size: var(--fs-sm); }
+    .pj-had__maybe { margin: 0.6rem 0; font-size: var(--fs-sm); }
+    .pj-had__maybe summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; }
     .kd-toolbar { position: sticky; top: 0; z-index: 30; display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin: 0 -0.5rem 0.75rem; padding: 0.5rem; background: var(--color-bg); }
     .kd-toolbar.is-stuck { box-shadow: 0 1px 0 var(--color-border), 0 8px 16px -12px rgba(26,27,31,0.25); }
     .kd-search { position: relative; }
@@ -11777,6 +11779,9 @@
           ${copying || copied || waiting ? html`<span>${copying ? `${copying[0].toUpperCase()}${copying.slice(1)}: ` : ''}${copied.toLocaleString()} copied, ${(waiting + held).toLocaleString()} waiting${failed ? `, ${failed} couldn’t be copied` : ''}</span>` : null}
         </div>
         ${had.rows?.length ? html`<ul class="kd-fold-list pj-had__list">${had.rows.map((r) => html`<li key=${r.key}><strong>${r.name}</strong> <span class="text-muted">${r.note || ''}</span></li>`)}</ul>` : null}
+        ${had.maybe?.length ? html`<details class="pj-had__maybe"><summary>The ${kdPlural(had.maybe.length, 'photo')} that might be there, left in Drive</summary>
+          <p class="kd-fold__hint">Each is the same size as a photo added to the job from JobTread’s phone app, which keeps no camera time, so only a look can say. Open one in Drive beside the job’s photos in JobTread.</p>
+          <ul class="kd-fold-list pj-had__list">${had.maybe.map((m) => html`<li key=${m.drive_id}><strong>${m.job}</strong> <a href=${`https://drive.google.com/file/d/${m.drive_id}/view`} target="_blank" rel="noopener">${m.name}</a> <span class="text-muted">${m.path || ''}</span></li>`)}</ul></details>` : null}
         <div class="kd-fold__form">
           ${!had.scope && held && had.held ? html`<button type="button" class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => run('photos', { action: 'photos', scope: 'had-first' })}>Copy ${had.held}’s new photos first</button>` : null}
           ${had.scope === 'first' && copied ? html`<button type="button" class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => run('photos', { action: 'photos', scope: 'had-all' })}>Copy every job’s new photos</button>` : null}

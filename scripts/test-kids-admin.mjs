@@ -125,7 +125,8 @@ function makeApi() {
         // Every job's, done, and JobTread's own count read back (checkInJobTread)
         if (b.scope === 'all') Object.assign(pj.photos, { by: { copied: 4, skipped: 1 }, jobsToList: 0, check: { at: new Date().toISOString(), jobs: 2, match: 2, shortJobs: 0, short: [], extraJobs: 0, extra: [], site: 4, jobtread: 4, tags: { files: 4, same: 4, differ: [] } },
           // The pages whose job JobTread already had, compared (compareNext), their new photos held for a founder
-          had: { jobs: 2, compared: 2, by: { 'in-jobtread': 300, held: 25 }, scope: null, first: null, next: null, held: 'Logan (2023)',
+          had: { jobs: 2, compared: 2, by: { 'in-jobtread': 300, held: 25, maybe: 1 }, scope: null, first: null, next: null, held: 'Logan (2023)',
+            maybe: [{ key: 'logan-2023', job: 'Logan (2023)', drive_id: 'DRIVEMAYBE01', name: 'IMG_0802.JPG', path: 'Demo Day/Pictures' }],
             rows: [{ key: 'logan-2023', name: 'Logan (2023)', note: '180 photos: 160 already in JobTread, 20 new' }, { key: 'desmond', name: 'Desmond (2024)', note: '145 photos: 140 already in JobTread, 5 new' }] } });
         if (b.scope === 'had-first') Object.assign(pj.photos.had, { scope: 'first', first: { key: 'logan-2023', name: 'Logan (2023)' }, by: { 'in-jobtread': 300, held: 5, copied: 20 } });
         if (b.scope === 'had-all') Object.assign(pj.photos.had, { scope: 'all', by: { 'in-jobtread': 300, copied: 25 } });
@@ -634,6 +635,8 @@ try {
     // The pages whose job JobTread already had: compared first, only the new photos, the first job's alone first
     const had = await page.evaluate(() => document.querySelector('.pj-had')?.textContent || '');
     ok(/Jobs JobTread already had/.test(had) && /All 2 jobs compared/.test(had) && /300 already in JobTread, 25 new/.test(had) && /Logan \(2023\) 180 photos: 160 already in JobTread, 20 new/.test(had), `${label}: the jobs JobTread already had show what's there and what's new (${had.slice(0, 200)})`);
+    ok(await page.evaluate(() => /The 1 photo that might be there, left in Drive/.test(document.querySelector('.pj-had__maybe summary')?.textContent || '')
+      && document.querySelector('.pj-had__maybe a')?.href === 'https://drive.google.com/file/d/DRIVEMAYBE01/view'), `${label}: the photos that might be there are listed, each opening in Drive`);
     ok(await clickText(page, '.pj-had .btn', 'Copy Logan (2023)’s new photos first'), `${label}: the first one's new photos can be copied first`);
     await sleep(400);
     ok(api.st.calls.some((c) => c.body?.action === 'photos' && c.body?.scope === 'had-first'), `${label}: that asks for the first one's only`);
