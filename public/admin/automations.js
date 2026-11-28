@@ -840,7 +840,7 @@ const MAP = { t: 'SOARD', children: [
           when: 'Once a founder turns it on in Admin → Kids → Past makeovers in JobTread (the first job’s photos alone first, then every job’s). Every minute on the live hub’s heartbeat: one Drive folder read, or photos copied for up to 18 seconds.',
           does: 'Copies each past makeover’s photos from its folder in Drive (Photos & Video → _Makeover Photos (to JobTread)) onto the closed JobTread job the site made for it, tagged Before, During or After when its folder or the day it was taken says so; the rest untagged, staff only. JobTread fetches each from a short link the site signs for six hours (/api/drive-file), streamed from Drive.',
           touches: ['Google Drive', 'JobTread', 'D1'], where: 'functions/api/_past-photos.js and drive-file.js (from broadcast-hooks.js)',
-          info: 'Only the jobs the site made for past projects, so nothing lands twice; photos only (videos wait for the website library, papers for the documents step); up to 100 MB a photo. Every photo is a row in D1 (past_photos), so a stopped run picks up where it left off and never copies one twice. Drive keeps every original.',
+          info: 'A job the site made gets every photo. A page whose job JobTread already had is compared first, with what JobTread holds on the job and its customer: the same file, the same second on the same camera (a CompanyCam copy) or the same name counts as already there, and only the new ones go, once a founder starts them (the first job’s alone first). Photos only (videos wait for the website library, papers for the documents step); up to 100 MB a photo. Every photo is a row in D1 (past_photos), so a stopped run picks up where it left off and never copies one twice. Drive keeps every original.',
           live: (f) => {
             const p = f.pastPhotos;
             if (!p || !p.on?.scope) return OFF(p?.by?.copied ? `Stopped: ${p.by.copied.toLocaleString()} photos copied.` : 'Not turned on.');
@@ -848,14 +848,19 @@ const MAP = { t: 'SOARD', children: [
             if (p.lastError && (!p.lastRun || p.lastError.at > p.lastRun.at)) return ATTN(`The last run failed (${stamp(p.lastError.at)}): ${p.lastError.error}`, p.lastRun?.at);
             if (by.failed) return ATTN(`${by.failed} photos couldn’t be copied (${(p.failed || []).map((x) => x.error).filter(Boolean)[0] || 'JobTread refused'}).`, p.lastRun?.at);
             if (p.lastRun?.at && stale(p.lastRun.at, 10 * MIN)) return ATTN(`Hasn’t run since ${stamp(p.lastRun.at)}. It rides on the live hub’s heartbeat.`, p.lastRun.at);
+            // The pages whose job JobTread already had (compareNext)
+            const h = p.had;
+            const hb = h?.by || {};
+            const fresh = (hb.held || 0) + (hb.listed || 0) + (hb.copied || 0) + (hb.failed || 0);
+            const had = h?.jobs ? ` Jobs JobTread already had: ${h.compared} of ${h.jobs} compared, ${(hb['in-jobtread'] || 0).toLocaleString()} photos already there, ${fresh.toLocaleString()} new${hb.copied ? ` (${hb.copied.toLocaleString()} copied)` : ''}${hb.held && !h.scope ? ', waiting for a founder to start them' : ''}.` : '';
             // All in: JobTread's own count, read back once by the heartbeat (checkInJobTread)
             const c = p.check;
             if (by.copied && !by.listed && !p.jobsToList) {
               const tagsOff = c?.tags?.files ? c.tags.files - c.tags.same : 0;
               if (c && (c.shortJobs || tagsOff)) return ATTN(`All copied, but JobTread ${c.shortJobs ? `holds fewer on ${c.shortJobs} jobs (${(c.short || []).map((x) => x.key).join(', ')})` : `shows another tag on ${tagsOff} photos`} (checked ${stamp(c.at)}).`, p.lastRun?.at);
-              return ON(`All copied: ${by.copied.toLocaleString()} photos${by.skipped ? `, ${by.skipped} over 100 MB left in Drive` : ''}.${c ? ` JobTread holds every one on all ${c.jobs} jobs (checked ${stamp(c.at)}).` : ''}`, p.lastRun?.at);
+              return ON(`All copied: ${by.copied.toLocaleString()} photos${by.skipped ? `, ${by.skipped} over 100 MB left in Drive` : ''}.${c ? ` JobTread holds every one on all ${c.jobs} jobs (checked ${stamp(c.at)}).` : ''}${had}`, p.lastRun?.at);
             }
-            return ON(`${(by.copied || 0).toLocaleString()} copied, ${(by.listed || 0).toLocaleString()} waiting${p.jobsToList ? `, ${p.jobsToList} folders to read` : ''}.`, p.lastRun?.at);
+            return ON(`${(by.copied || 0).toLocaleString()} copied, ${(by.listed || 0).toLocaleString()} waiting${p.jobsToList ? `, ${p.jobsToList} folders to read` : ''}.${had}`, p.lastRun?.at);
           } },
         { t: 'A family replied → staff alert', s: 'live', k: 'event',
           when: 'A family answers a JobTread message, by replying to its email or in JobTread. The Applicants sync reads JobTread about every minute, and each reply alerts once.',

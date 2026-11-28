@@ -2823,6 +2823,10 @@
     .pj-group { margin-bottom: 1.25rem; }
     .pj-group h3 { margin: 0 0 0.15rem; font-size: var(--fs-base); }
     .pj-group > .kd-fold__hint { margin: 0 0 0.6rem; }
+    .pj-had { margin-top: 1rem; padding-top: 0.85rem; border-top: 1px solid var(--color-border); }
+    .pj-had h4 { margin: 0 0 0.15rem; font-size: var(--fs-sm); }
+    .pj-had > .kd-fold__hint { margin: 0 0 0.6rem; }
+    .pj-had__list li { font-size: var(--fs-sm); }
     .kd-toolbar { position: sticky; top: 0; z-index: 30; display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin: 0 -0.5rem 0.75rem; padding: 0.5rem; background: var(--color-bg); }
     .kd-toolbar.is-stuck { box-shadow: 0 1px 0 var(--color-border), 0 8px 16px -12px rgba(26,27,31,0.25); }
     .kd-search { position: relative; }
@@ -11751,7 +11755,34 @@
           ${scope !== 'all' && copied ? html`<button type="button" class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => run('photos', { action: 'photos', scope: 'all' })}>Copy every job’s photos</button>` : null}
           ${scope ? html`<button type="button" class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => run('photos', { action: 'photos', scope: 'off' })}>Stop</button>` : null}
         </div>
+        ${ph.had?.jobs ? html`<${PastPhotosHad} had=${ph.had} on=${scope === 'all'} busy=${busy} run=${run} />` : null}
       </section>`;
+    }
+
+    // The pages whose job JobTread already had: each folder compared with JobTread first, only the new photos copied
+    function PastPhotosHad({ had, on, busy, run }) {
+      const b = had.by || {};
+      const same = b['in-jobtread'] || 0, held = b.held || 0, waiting = b.listed || 0, copied = b.copied || 0, failed = b.failed || 0;
+      const fresh = held + waiting + copied + failed;
+      const status = had.compared < had.jobs
+        ? `${had.compared} of ${kdPlural(had.jobs, 'job')} compared${on && had.next ? `, ${had.next} now` : ''}`
+        : `All ${kdPlural(had.jobs, 'job')} compared`;
+      const copying = had.scope === 'all' ? 'copying the new ones to every job' : had.scope === 'first' ? `copying ${had.first?.name || 'the first one'}’s new ones first` : null;
+      return html`<div class="pj-had">
+        <h4>Jobs JobTread already had</h4>
+        <p class="kd-fold__hint">These pages already had their job, so each folder is compared with what JobTread holds on the job and its customer before anything is copied. A photo counts as already there when it’s the same file, was taken the same second on the same camera (a CompanyCam copy keeps that, not the name), or has the same name. Only the new ones are copied.</p>
+        <div class="kd-fold__done">
+          <span>${status}</span>
+          ${same || fresh ? html`<span>${same.toLocaleString()} already in JobTread, ${fresh.toLocaleString()} new</span>` : null}
+          ${copying || copied || waiting ? html`<span>${copying ? `${copying[0].toUpperCase()}${copying.slice(1)}: ` : ''}${copied.toLocaleString()} copied, ${(waiting + held).toLocaleString()} waiting${failed ? `, ${failed} couldn’t be copied` : ''}</span>` : null}
+        </div>
+        ${had.rows?.length ? html`<ul class="kd-fold-list pj-had__list">${had.rows.map((r) => html`<li key=${r.key}><strong>${r.name}</strong> <span class="text-muted">${r.note || ''}</span></li>`)}</ul>` : null}
+        <div class="kd-fold__form">
+          ${!had.scope && held && had.held ? html`<button type="button" class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => run('photos', { action: 'photos', scope: 'had-first' })}>Copy ${had.held}’s new photos first</button>` : null}
+          ${had.scope === 'first' && copied ? html`<button type="button" class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => run('photos', { action: 'photos', scope: 'had-all' })}>Copy every job’s new photos</button>` : null}
+          ${had.scope ? html`<button type="button" class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => run('photos', { action: 'photos', scope: 'had-off' })}>Stop</button>` : null}
+        </div>
+      </div>`;
     }
 
     function PastJobsDialog({ data, onChange, onClose, addToast }) {
