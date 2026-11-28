@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { createD1 } from './lib/d1-shim.mjs';
-import { isPhoto, stageFor, signDriveLink, checkDriveLink, maybeRunPastPhotos, setPhotosScope, photosStatus, uploadNotices, ensurePastPhotos, checkInJobTread, matchPhotos, jpegSize, PHOTOS_DRIVE, HOLDING } from '../functions/api/_past-photos.js';
+import { isPhoto, stageFor, signDriveLink, checkDriveLink, maybeRunPastPhotos, setPhotosScope, photosStatus, uploadNotices, ensurePastPhotos, checkInJobTread, matchPhotos, maybeSame, jpegSize, PHOTOS_DRIVE, HOLDING } from '../functions/api/_past-photos.js';
 import { checkImport, importRows, ensurePastJobs } from '../functions/api/_past-jobs.js';
 import { onRequestGet as driveFile } from '../functions/api/drive-file.js';
 
@@ -364,4 +364,18 @@ test('a JPEG’s size from its frame header, past its EXIF', () => {
   assert.deepEqual(jpegSize(both.buffer), { width: 4032, height: 3024 });
   assert.deepEqual(jpegSize(exif.buffer), { width: null, height: null }, 'no frame header before the picture');
   assert.deepEqual(jpegSize(new Uint8Array([1, 2, 3, 4]).buffer), { width: null, height: null });
+});
+
+test('a new photo the same size as a JobTread phone upload with no camera time might be there: left in Drive, one for one', () => {
+  const drive = [
+    { drive_id: 'a', name: 'IMG_0802.JPG', width: 3024, height: 4032, taken_exact: null },              // a texted photo: no time
+    { drive_id: 'b', name: 'IMG_0803.JPG', width: 4032, height: 3024, taken_exact: null },              // the other way up
+    { drive_id: 'c', name: 'IMG_0804.JPG', width: 4032, height: 3024, taken_exact: null },              // only two uploads like that
+    { drive_id: 'd', name: 'DSC02027.jpg', width: 5144, height: 3432, taken_exact: '2023-07-24 10:56:46' }, // a size no upload has
+    { drive_id: 'e', name: 'IMG_1.jpg', width: 1200, height: 1600, taken_exact: '2023-07-24 10:00:00' },    // timed, against a timed one
+  ];
+  const jt = [{ file_id: 'J1', width: 4032, height: 3024, taken: null }, { file_id: 'J2', width: 3024, height: 4032, taken: null },
+    { file_id: 'J3', width: 1200, height: 1600, taken: '2023-07-24 11:00:00' }, { file_id: 'J4', width: 4032, height: 3024, taken: null }];
+  const m = maybeSame(drive, jt, new Map([['x', { id: 'J4' }]]));
+  assert.deepEqual([...m], [['a', 'J1'], ['b', 'J2']], 'J4 is already another photo’s; two timed photos of one size are two photos');
 });
