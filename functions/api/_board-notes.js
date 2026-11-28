@@ -32,10 +32,12 @@
  * what a founder changed in Board since stays theirs, and is said.
  */
 
-import { getMeeting, patchMeeting, saveMeeting, listMeetings, getSettings, approveMinutes, putFile, rewriteFile, deleteFile, roster, ID } from './_board.js';
+import { getMeeting, patchTogether, listMeetings, getSettings, putFile, stageRewrite, fileRowOf, takeFileOff, bytesOff, roster, ID, addressesNow, boardFiles } from './_board.js';
+import { namesIn } from './_member-places.js';
+import { asSend, readDown } from './_board-roles.js';
 import { mergeAttendance, minutesPeople } from './_board-minutes.js';
-import { minutesDocx, minutesFileName, approveWords, noteLines } from '../../public/admin/board-minutes-template.js';
-import { isDate, todayEastern, endedClock, minutesTarget } from '../../public/admin/board-shared.js';
+import { minutesDocx, minutesFileName, approveWords, noteLines, nextLine } from '../../public/admin/board-minutes-template.js';
+import { isDate, todayEastern, endedClock, minutesTarget, meetingName, unzip } from '../../public/admin/board-shared.js';
 
 export const MAX_NOTE = 20000;
 export const MAX_LINE = 1000;
@@ -47,6 +49,12 @@ const RESULTS = ['passed', 'failed', 'tabled'];
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 const no = (message, status) => Object.assign(new Error(message), { status });
+// A send or a correction is one step (patchTogether): one that stopped before it landed left nothing done, and says so
+// (round 11's words for a step refused whole). Board QA round 12, Nov 23 2026
+export const NOTES_NOT_SENT = 'We couldn’t send the minutes just now, so nothing was changed. Please try again in a moment.';
+const KEPT_CHANGING = 'The meeting kept changing while this was saved, so nothing was changed. Try again in a moment.';
+/** A step whose Word file was made from a copy of the meeting that changed before it was written: made again */
+export const AGAIN = Symbol('made again');
 // (a vertical tab or a form feed from a paste is a line break, never nothing: words on either side stay apart)
 const words = (v, max) => String(v ?? '').replace(/\r\n?|[\u000B\u000C]/g, '\n').replace(/[\u0000-\u0008\u000E-\u001F]/g, '').slice(0, max);
 const one = (v, max) => words(v, max).replace(/\s+/g, ' ').trim();
@@ -144,14 +152,17 @@ export async function notesFor(env, id, w, { quick = false } = {}) {
  * what each box of words started from; `wasText`: the same for a row's words. Words saved over it since by someone else
  * stay: → { at, clashes: [{ key, theirs, field }] } (`field: 'text'`: a row's words, and the whole row waits for the choice)
  */
-export async function saveNotes(env, id, { changes, was = null, wasText = null } = {}, w, { now = Date.now() } = {}) {
+export async function saveNotes(env, id, { changes: sentChanges, was: sentWas = null, wasText = null } = {}, w, { now = Date.now() } = {}) {
   const m = await meetingFor(env, id, w);
   if (m.minutes === 'approved') throw no('These minutes are approved, so they can’t change here', 409);
-  if (!changes || typeof changes !== 'object' || Array.isArray(changes)) throw no('What changed?', 400);
-  const entries = Object.entries(changes);
-  if (entries.length > MAX_KEYS) throw no('That’s too much to save at once', 413);
+  if (!sentChanges || typeof sentChanges !== 'object' || Array.isArray(sentChanges)) throw no('What changed?', 400);
+  if (Object.keys(sentChanges).length > MAX_KEYS) throw no('That’s too much to save at once', 413);
   const at = iso(now);
-  if (!entries.length) return { at, clashes: [] };
+  if (!Object.keys(sentChanges).length) return { at, clashes: [] };
+  // A person's mark and a to-do's owner at the address their person has now: a page whose roll was read before a rename
+  // never keeps the old one (Board QA round 9: Sam's "Here" was lost, and the minutes said he wasn't there)
+  const { changes, was, from, gone, moved } = await notesFollow(env.DB, m, sentChanges, sentWas);
+  const entries = Object.entries(changes);
   const patch = Object.fromEntries(entries.map(([k, v]) => [k, cleanChange(k, v)]));
   const clashes = [];
   const asked = (map) => !!map && typeof map === 'object' && entries.some(([k]) => k in map);
@@ -166,7 +177,8 @@ export async function saveNotes(env, id, { changes, was = null, wasText = null }
       // What it started from, and what it tried to save with no answer back (the server may well have it)
       const started = [].concat(was[k]);
       if (guarded(k)) {
-        const theirs = cur[k] ?? '';
+        // (a mark followed to its person's new address: what's there, else what's still at the old one)
+        const theirs = (k in cur || !from[k] ? cur[k] : cur[from[k]]) ?? '';
         if (!started.map((x) => cleanChange(k, x) ?? '').includes(theirs) && theirs !== (patch[k] ?? '')) { clashes.push({ key: k, theirs }); delete patch[k]; }
       } else if (k[0] === 'm' && patch[k] && 'result' in patch[k]) {
         const theirs = cur[k]?.result ?? '';
@@ -174,7 +186,10 @@ export async function saveNotes(env, id, { changes, was = null, wasText = null }
       }
     }
   }
-  if (!Object.keys(patch).length) return { at, clashes };
+  const told = Object.keys(moved).length ? { addressesNow: moved } : {};
+  if (!Object.keys(patch).length) return { at, clashes, ...told };
+  // (the old address's box goes with it: nobody's now, and never left to bring them back)
+  for (const k of gone) if (!(k in patch)) patch[k] = null;
   const json = JSON.stringify(patch);
   if (json.length > MAX_ROW) throw no('That’s too much to save at once', 413);
   const by = w.member?.email || w.adminEmail || '';
@@ -185,7 +200,46 @@ export async function saveNotes(env, id, { changes, was = null, wasText = null }
   const r = await env.DB.prepare(`INSERT INTO board_minutes_notes (meeting_id, data, updated_at, updated_by, took) VALUES (?1, json_patch('{}', ?2), ?3, ?4, NULLIF(?6, ''))
     ON CONFLICT(meeting_id) DO UPDATE SET data = json_patch(data, ?2), updated_at = CASE WHEN ?7 = 1 THEN updated_at ELSE ?3 END, updated_by = ?4, took = CASE WHEN json_patch(data, ?2) = '{}' THEN NULL ELSE COALESCE(took, NULLIF(?6, '')) END WHERE length(data) + length(?2) < ?5`).bind(id, json, at, by, MAX_ROW, took, quiet).run();
   if (!((r?.meta?.changes ?? r?.changes ?? 0) > 0)) throw no('These notes have grown too long to keep here. Send what you have, then keep going in a Word file.', 413);
-  return { at: quiet ? '' : at, clashes };
+  return { at: quiet ? '' : at, clashes, ...told };
+}
+
+// (any rename at all: a mark the meeting's roll can't have is followed whenever its person's new address is on it)
+const EVER = '1970-01-01T00:00:00.000Z';
+/**
+ * The notes' person keys (`r:<key>`) and to-do owners followed through People's renames (./_board.js addressesNow): an
+ * address the meeting doesn't name, whose person was renamed to one it does, is theirs, whoever has the old one now (a
+ * newcomer given it is never marked there in their place). A read that fails throws, a 503 in words, and nothing is saved.
+ * → { changes, was, from: { newKey: oldKey }, gone: [old keys], moved: { old: new } }
+ */
+export async function notesFollow(DB, m, changes, was = null) {
+  const slugOk = (x) => typeof x === 'string' && /^[a-z0-9-]{1,80}$/.test(x) && !namesIn(m, x);
+  const asked = new Set();
+  for (const [k, v] of Object.entries(changes)) {
+    if (k.startsWith('r:') && slugOk(k.slice(2))) asked.add(k.slice(2));
+    if (k.startsWith('a:') && v && typeof v === 'object' && slugOk(v.owner)) asked.add(v.owner);
+  }
+  const moved = asked.size ? await addressesNow(DB, [...asked], { since: EVER, moved: (slug) => namesIn(m, slug) }) : {};
+  if (!Object.keys(moved).length) return { changes, was, from: {}, gone: [], moved };
+  const out = {};
+  const wasOut = was && typeof was === 'object' ? {} : was;
+  const from = {};
+  const gone = [];
+  for (const [k, v] of Object.entries(changes)) {
+    let key = k;
+    let val = v;
+    if (k.startsWith('r:') && moved[k.slice(2)]) {
+      key = `r:${moved[k.slice(2)]}`;
+      gone.push(k);
+      // (the page sent the new address's box too: that one stands)
+      if (key in changes) continue;
+      from[key] = k;
+    }
+    if (k.startsWith('a:') && v && typeof v === 'object' && moved[v.owner]) val = { ...v, owner: moved[v.owner] };
+    out[key] = val;
+    if (wasOut && was && k in was) wasOut[key] = was[k];
+  }
+  if (wasOut && was) for (const [k, v] of Object.entries(was)) if (!(k in changes)) wasOut[k] = v;
+  return { changes: out, was: wasOut, from, gone, moved };
 }
 
 const said = (v) => (typeof v === 'string' ? words(v, MAX_NOTE).trim() : '');
@@ -294,7 +348,13 @@ export function applyNotes(cur, notes, { sent = null, people = [], target = null
   const person = (p, status) => ({ ...(p.slug ? { slug: p.slug } : {}), name: p.name, org: p.org || '', kind: ['staff', 'guest'].includes(p.kind) ? p.kind : 'board', status });
   const read = [];
   for (const p of list) { const status = marked.get(p.key) || p.status || checkins[p.slug] || ''; if (status) read.push(person(p, status)); }
-  for (const [key, status] of marked) { if (list.some((x) => x.key === key)) continue; const p = people.find((x) => x.slug === key); if (p) read.push(person(p, status)); }
+  // (a mark for nobody on the list or on People is never dropped without a word: `unplaced`, and the send says so. Round 9)
+  const unplaced = [];
+  for (const [key, status] of marked) {
+    if (list.some((x) => x.key === key)) continue;
+    const p = people.find((x) => x.slug === key);
+    if (p) read.push(person(p, status)); else if (status !== 'absent') unplaced.push({ key, status });
+  }
   const touched = marked.size > 0 || list.some((p) => !p.status && checkins[p.slug]);
   const merged = touched ? mergeAttendance({ ...cur, attendance: list }, { attendance: read }, { keepMarked: false }) : list;
   const attendance = [...merged, ...guests.filter((name) => !merged.some((p) => p.key === `guest:${name.toLowerCase()}`)).map((name) => ({ key: `guest:${name.toLowerCase()}`, name, org: '', kind: 'guest', status: 'present', rsvp: '' }))];
@@ -401,6 +461,7 @@ export function applyNotes(cur, notes, { sent = null, people = [], target = null
     },
     approves: target && minutesItem && votes[minutesItem.id]?.result === 'passed' ? target.id : '',
     kept,
+    unplaced,
     read: { notes: Object.keys(shown).length, motions: motions.length, actions: actions.length },
     // What the Word file says: the same as the meeting, never what was only typed
     record: {
@@ -459,103 +520,379 @@ export const notesWaiting = async (DB) => (await notesState(DB)).waiting;
  * → { read: { attendance, notes, motions, actions, ai }, approvedPrev, sent, kept, cleared }
  */
 export async function sendNotes(env, id, w, { now = Date.now() } = {}) {
-  const held = await meetingFor(env, id, w);
-  // (a meeting the chair ended ahead of its date has been held)
-  if (!isDate(held.date) || (held.date > todayEastern(now) && !held.live?.endedAt)) throw no('The minutes come in on the day of the meeting or after', 400);
-  if (held.minutes === 'approved') throw no('These minutes are approved, so they can’t change here', 409);
-  const nothing = (x) => !anythingIn(parse(x?.data)) && !parse(x?.sent).at;
-  if (nothing(await rowOf(env.DB, id))) throw no('Nothing is typed yet', 400);
-  if (!await claimSending(env.DB, id, now)) throw no('These are being sent right now. Give it a moment.', 409);
-  let fileId = '';
+  let claimed = false;
+  let landed = false;
+  // Made before the step and taken back should it not land: this send's Word file (its bytes kept, its row going in with
+  // the rest), and the Word file of the minutes its vote approves, brought up to what they say
+  let staged = null;
+  let fresh = null;
+  const drop = async () => { await staged?.drop(); await fresh?.drop(); staged = null; fresh = null; };
   try {
-    // (read with the claim held: a send or a correction that finished a moment ago is what this goes from)
-    const m = await getMeeting(env.DB, id);
-    const row = await rowOf(env.DB, id);
-    if (!m) throw no('That meeting is gone', 404);
-    if (m.minutes === 'approved') throw no('These minutes are approved, so they can’t change here', 409);
-    if (nothing(row)) throw no('Nothing is typed yet', 400);
-    const notes = parse(row?.data);
-    const lastSent = parse(row?.sent);
-    const anything = anythingIn(notes);
-    const [people, meetings, settings, seats, checkins] = await Promise.all([minutesPeople(env.DB), listMeetings(env.DB), getSettings(env.DB), roster(env.DB, { withEmails: true }), checkinsOf(env.DB, id)]);
-    const target = minutesTarget(m, meetings.filter((x) => !x.practice));
-    const by = w.member?.email || w.adminEmail || '';
-    const fileName = minutesFileName(m);
-    // Who took them is settled by the first send: fixing a word later, in whoever's hands, doesn't change it
-    const taker = lastSent.at ? lastSent.taker || '' : row.took || '';
-    const opts = { sent: lastSent, people, target, checkins, taker, fileName, now };
-    let tookBy = '';
-    if (anything) {
-      const seen = applyNotes(m, notes, opts);
-      // The secretary, once they've typed anything; else whoever kept them, who isn't always who pressed Send (nobody known: nobody named)
-      const typedBy = [...seats.board, ...seats.staff].find((p) => p.email && String(p.email).toLowerCase() === String(row.updated_by || '').toLowerCase());
-      tookBy = 'by' in lastSent ? lastSent.by : row.took || typedBy?.name || staffName(seats.staff, row.updated_by) || '';
-      const bytes = minutesDocx(seen.next, { meetings, quorum: settings.quorum, people, filled: { ...seen.record, by: tookBy } });
-      // (a founder made the last one staff-only: this one stays that way)
-      const staffOnly = !!m.files.find((f) => f.id === lastSent.fileId)?.staffOnly;
-      fileId = (await putFile(env, { ownerType: 'meeting', ownerId: id, file: new File([bytes], fileName, { type: DOCX }), kind: 'minutes', by, staffOnly })).id;
-    }
-    let done = null;
-    const meeting = await patchMeeting(env.DB, id, (cur) => { done = applyNotes(cur, notes, opts); return done.next; }, { by });
-    if (!meeting) throw no('That meeting is gone', 404);
+    const held = await meetingFor(env, id, w);
+    // (a meeting the chair ended ahead of its date has been held)
+    if (!isDate(held.date) || (held.date > todayEastern(now) && !held.live?.endedAt)) throw no('The minutes come in on the day of the meeting or after', 400);
+    if (held.minutes === 'approved') throw no('These minutes are approved, so they can’t change here', 409);
+    const nothing = (x) => !anythingIn(parse(x?.data)) && !parse(x?.sent).at;
+    if (nothing(await rowOf(env.DB, id))) throw no('Nothing is typed yet', 400);
+    if (!await claimSending(env.DB, id, now)) throw no('These are being sent right now. Give it a moment.', 409);
+    claimed = true;
+    for (let tries = 1; ; tries++) {
+      // (read with the claim held: a send or a correction that finished a moment ago is what this goes from)
+      const m = await getMeeting(env.DB, id);
+      const row = await rowOf(env.DB, id);
+      if (!m) throw no('That meeting is gone', 404);
+      if (m.minutes === 'approved') throw no('These minutes are approved, so they can’t change here', 409);
+      if (nothing(row)) throw no('Nothing is typed yet', 400);
+      // Marks and to-dos at the addresses their people have now (a page that saved them before a rename reached it, or a
+      // draft from before saves followed them), kept that way in the draft too, so the old address is nobody's for good
+      const typedNotes = parse(row?.data);
+      const followed = await notesFollow(env.DB, m, typedNotes);
+      const notes = followed.changes;
+      if (followed.gone.length) {
+        await env.DB.prepare('UPDATE board_minutes_notes SET data = ? WHERE meeting_id = ? AND data = ?').bind(JSON.stringify(notes), id, row.data).run().catch((e) => console.error('[board] notes followed', e?.message || e));
+      }
+      const lastSent = parse(row?.sent);
+      const anything = anythingIn(notes);
+      // The Word file the last send kept goes with this send (while it's still the send's: sendsFile), its row read now and
+      // taken off in the same step: never left naming the minutes as they were, or bytes that are gone (Board QA round 12,
+      // Nov 23 2026: its delete came after the step and failed quietly, and the board page listed the old words, or a file
+      // that opened 404, or withdrawn minutes)
+      const old = lastSent.fileId ? await fileRowOf(env.DB, lastSent.fileId) : null;
+      // (People not answering: nothing is sent, said so: never a file or an email naming nobody, round 10)
+      const [people, meetings, settings, seats, checkins] = await Promise.all([minutesPeople(env.DB), listMeetings(env.DB), getSettings(env.DB), roster(env.DB, { withEmails: true }), checkinsOf(env.DB, id)])
+        .catch((e) => { throw asSend(e); });
+      const target = minutesTarget(m, meetings.filter((x) => !x.practice));
+      const by = w.member?.email || w.adminEmail || '';
+      const fileName = minutesFileName(m);
+      // Who took them is settled by the first send: fixing a word later, in whoever's hands, doesn't change it
+      const taker = lastSent.at ? lastSent.taker || '' : row.took || '';
+      const opts = { sent: lastSent, people, target, checkins, taker, fileName, now };
+      let tookBy = '';
+      let approving = null;
+      let facts = null;
+      if (anything) {
+        const seen = applyNotes(m, notes, opts);
+        // A mark for someone not on this meeting's list or on People, after following renames: named, and nothing goes,
+        // never the minutes saying whoever it was for wasn't there
+        if (seen.unplaced.length) throw Object.assign(no(await unplacedWords(env.DB, seen.unplaced), 409), { extra: { unplaced: seen.unplaced.map((x) => `r:${x.key}`) } });
+        // The secretary, once they've typed anything; else whoever kept them, who isn't always who pressed Send (nobody known: nobody named)
+        const typedBy = [...seats.board, ...seats.staff].find((p) => p.email && String(p.email).toLowerCase() === String(row.updated_by || '').toLowerCase());
+        tookBy = 'by' in lastSent ? lastSent.by : row.took || typedBy?.name || staffName(seats.staff, row.updated_by) || '';
+        // (what the minutes state that no meeting keeps, as they're written now: kept with the send's record, below, and
+        // every Word file made for them after goes by these)
+        facts = factsNow(seen.next, { meetings, settings, target });
+        const bytes = minutesDocx(seen.next, { next: facts.next, quorum: facts.quorum, people, filled: { ...seen.record, by: tookBy } });
+        // (a founder made the last one staff-only: this one stays that way)
+        const staffOnly = !!m.files.find((f) => f.id === lastSent.fileId)?.staffOnly;
+        // (its bytes kept now; its row goes in with the rest, below)
+        staged = await putFile(env, { ownerType: 'meeting', ownerId: id, file: new File([bytes], fileName, { type: DOCX }), kind: 'minutes', by, staffOnly, stage: true });
+        // The minutes this vote approves are approved as a Word file that says what they say: brought up to them first,
+        // in the same step (Board QA round 12, Nov 23 2026: a correction stood while its Word file kept the old words, and
+        // this vote approved that file as the minutes)
+        approving = seen.approves && seen.approves !== lastSent.approved ? meetings.find((x) => x.id === seen.approves && x.minutes !== 'approved') || null : null;
+        if (approving) fresh = await freshMinutesFile(env, approving, { people, now });
+      }
 
-    // The approval follows the vote: passed approves the meeting it's about, and a vote corrected takes back the approval this made
-    let approved = '';
-    let undone = 0;
-    let withdrawn = false;
-    if (done.approves) {
-      const t = meetings.find((x) => x.id === done.approves);
-      // Approved by the last send and put back to draft in Board since: Board's word stands, and is said
-      if (lastSent.approved === done.approves) { approved = done.approves; if (t?.minutes !== 'approved') undone = 1; } else if (t && t.minutes !== 'approved') { await approveMinutes(env, t.id, { on: m.date, by }); approved = t.id; }
+      // All of it in one step, or none of it (Board QA round 11, Nov 23 2026: the notes went on the meeting, then a read
+      // failed, and the last minutes' approval, the send's record and the Word file the meeting named were lost or deleted):
+      // the notes on the meeting, the approval the vote decides (passed approves the meeting it's about; a vote corrected
+      // takes back the approval the last send made), the Word file in place of the last one, the approved minutes' own
+      // Word file brought up, and the send's record. Everything it goes by is read first; each meeting is written only
+      // over the copy read for it (./_board.js patchTogether), and the Word files are made from those very copies
+      let done = null;
+      let approved = '';
+      let undone = 0;
+      let withdrawn = false;
+      let freshIn = false;
+      let replaced = false;
+      const others = [...new Set([target?.id, lastSent.approved].filter((x) => x && x !== id))];
+      let r;
+      try {
+        r = await patchTogether(env.DB, [id, ...others], ([cur, ...rest]) => {
+          if (!cur) throw no('That meeting is gone', 404);
+          if (cur.minutes === 'approved') throw no('These minutes are approved, so they can’t change here', 409);
+          // (changed since its Word file was made from it: made again)
+          if (staged && (cur.updatedAt || '') !== (m.updatedAt || '')) throw AGAIN;
+          const of = (x) => rest[others.indexOf(x)] || null;
+          done = applyNotes(cur, notes, opts);
+          const writes = [[cur, done.next]];
+          approved = '';
+          undone = 0;
+          withdrawn = false;
+          freshIn = false;
+          if (done.approves) {
+            const t = of(done.approves);
+            // Approved by the last send and put back to draft in Board since: Board's word stands, and is said
+            if (lastSent.approved === done.approves) { approved = done.approves; if (t?.minutes !== 'approved') undone = 1; } else if (t && t.minutes !== 'approved') {
+              // (approved only as the copy its Word file was brought up from)
+              if (t.id !== approving?.id || (t.updatedAt || '') !== (approving.updatedAt || '')) throw AGAIN;
+              writes.push([t, { ...t, minutes: 'approved', approvedOn: isDate(m.date) ? m.date : todayEastern(now) }]);
+              approved = t.id;
+              freshIn = !!fresh;
+            }
+          }
+          if (lastSent.approved && lastSent.approved !== approved) {
+            const t = of(lastSent.approved);
+            // (only the approval taken back, on the meeting as it is: never a copy of it read before)
+            if (t?.minutes === 'approved') { writes.push([t, { ...t, minutes: 'draft', approvedOn: '' }]); withdrawn = true; }
+          }
+          // (what was sent, to bring the kept Word file up to a founder's fixes without what's only typed since, and what
+          // the minutes state as they're written: factsNow)
+          const keeps = anything ? JSON.stringify({ ...done.sent, fileId: staged.id, approved, taker, by: tookBy, notes, facts }) : null;
+          // (taken back off, nobody took these minutes: the next to type them does)
+          const record = { sql: `UPDATE board_minutes_notes SET sent = ?${anything ? '' : ', took = NULL'} WHERE meeting_id = ?`, bind: [keeps, id] };
+          // The last send's Word file goes only while it's still the send's: one a founder has filed under Other, put on an
+          // item or renamed since is theirs and stays (Board QA round 13, Nov 24 2026: the next send deleted it however
+          // Board had kept it, and an item kept naming a file that was gone). Taken off as every file is (takeFileOff):
+          // its row, its bytes and every item that names it, in this one step, and only while it's still as read
+          const ours = old ? sendsFile(cur, lastSent) : null;
+          const off = ours ? takeFileOff(done.next, lastSent.fileId, old, { only: { kind: 'minutes', name: ours.name } }) : null;
+          if (off?.next) writes[0] = [cur, off.next];
+          replaced = !!ours;
+          return { writes, also: [...(staged ? [staged.insert] : []), ...(off ? off.also : []), ...(freshIn ? fresh.also : []), record] };
+        }, { by });
+      } catch (err) {
+        await drop();
+        if (err === AGAIN && tries < 3) continue;
+        throw err === AGAIN ? no(KEPT_CHANGING, 409) : err;
+      }
+      landed = true;
+      // In: the meeting names its Word file now, so nothing here takes it back off. The last send's file and the approved
+      // minutes' old words: their bytes go, now that no row names them (one that doesn't is the heartbeat's)
+      const brought = freshIn ? fresh : null;
+      if (!freshIn) await fresh?.drop();
+      staged = null;
+      fresh = null;
+      if (replaced) await bytesOff(env, [old.r2_key]);
+      await brought?.done();
+      const board = r.meetings[id].attendance.filter((p) => p.kind === 'board');
+      return {
+        sent: anything ? done.sent.at : '',
+        cleared: !anything,
+        approvedPrev: !!approved && approved !== lastSent.approved,
+        withdrawn,
+        kept: done.kept + undone,
+        read: {
+          attendance: { here: board.filter((p) => p.status === 'present' || p.status === 'remote').length, of: board.length },
+          ...done.read, ai: false,
+        },
+      };
     }
-    if (lastSent.approved && lastSent.approved !== approved) {
-      const t = await getMeeting(env.DB, lastSent.approved);
-      if (t?.minutes === 'approved') { await saveMeeting(env.DB, { ...t, minutes: 'draft', approvedOn: '' }, { by }); withdrawn = true; }
-    }
-
-    // (what was sent, to bring the kept Word file up to a founder's fixes without what's only typed since)
-    const keeps = anything ? JSON.stringify({ ...done.sent, fileId, approved, taker, by: tookBy, notes }) : null;
-    // (taken back off, nobody took these minutes: the next to type them does)
-    await env.DB.prepare(`UPDATE board_minutes_notes SET sent = ?${anything ? '' : ', took = NULL'} WHERE meeting_id = ?`).bind(keeps, id).run();
-    fileId = '';
-    // The Word file the last send kept: this one takes its place
-    if (lastSent.fileId) await deleteFile(env, lastSent.fileId).catch(() => {});
-    const board = meeting.attendance.filter((p) => p.kind === 'board');
-    return {
-      sent: anything ? done.sent.at : '',
-      cleared: !anything,
-      approvedPrev: !!approved && approved !== lastSent.approved,
-      withdrawn,
-      kept: done.kept + undone,
-      read: {
-        attendance: { here: board.filter((p) => p.status === 'present' || p.status === 'remote').length, of: board.length },
-        ...done.read, ai: false,
-      },
-    };
   } catch (err) {
-    // Nothing went on the meeting: the Word file made for it goes too
-    if (fileId) await deleteFile(env, fileId).catch(() => {});
-    throw err;
+    // Nothing went in: the Word files' bytes made for it go too (no row names them), and a database that didn't answer
+    // is said in words, never "something went wrong" over a step that left nothing done
+    if (landed) throw err;
+    await drop();
+    throw err?.status ? err : readDown(NOTES_NOT_SENT, err);
   } finally {
-    await releaseSending(env.DB, id);
+    if (claimed) await releaseSending(env.DB, id).catch((err) => console.error('[board-notes] the send claim', id, err?.message || err));
   }
 }
 
+const HOW_SAID = { present: 'Here', remote: 'on video', excused: 'Excused' };
+/** "Sam Ortiz is marked Here in your notes, but isn’t on this meeting’s list…": who, by the name they last had on People */
+async function unplacedWords(DB, list) {
+  const named = [];
+  for (const x of list) {
+    const r = await DB.prepare("SELECT entity_name FROM audit_log WHERE entity_type = 'team' AND entity_slug = ? AND entity_name IS NOT NULL ORDER BY id DESC LIMIT 1").bind(x.key).first().catch(() => null);
+    named.push(`${r?.entity_name || `“${x.key}”`} (${HOW_SAID[x.status] || x.status})`);
+  }
+  const who = named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}` : named[0];
+  return `${who} ${named.length > 1 ? 'are' : 'is'} marked in your notes but ${named.length > 1 ? 'aren’t' : 'isn’t'} on this meeting’s list, so the minutes weren’t sent. Mark them on the list again, or take that mark out, then send.`;
+}
+
+// ─── The Word file a send kept, saying what the minutes say ─────────
+//
+// Board QA round 12, Nov 23 2026: a correction was made and the founder told "Made. The minutes say that now.", while
+// the Word file the board opens kept the old words (its rewrite came after, and failed quietly), and the next meeting's
+// vote approved that file as the minutes. The file is made before the step that changes what it says, from the very copy
+// that step writes over, and goes in with it: the correction, or the approval, and its file land together or not at all.
+
+/** JSON's merge patch, as SQLite's json_patch writes it (a null takes a field off): a record as a statement will leave it */
+export function mergePatch(target, patch) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return patch;
+  const out = target && typeof target === 'object' && !Array.isArray(target) ? { ...target } : {};
+  for (const [k, v] of Object.entries(patch)) { if (v === null) delete out[k]; else out[k] = mergePatch(out[k], v); }
+  return out;
+}
 /**
- * The Word file a send kept, brought up to what the meeting says now: a founder's fix in Board goes in by itself, the same
- * file in the same place, and only what was sent counts (never what's typed since). Called after Board saves.
+ * Whether a meeting has a Word file a send kept (`last`: its notes' record of that send): typed minutes, with that file
+ * still theirs: still filed as the minutes and on none of the agenda's items. One a founder has filed under something
+ * else or put on an item is theirs, and its words are never written over (Board QA round 13)
  */
-export async function refreshMinutesFile(env, id, { now = Date.now() } = {}) {
-  const last = parse((await env.DB.prepare('SELECT sent FROM board_minutes_notes WHERE meeting_id = ?').bind(id).first())?.sent);
-  if (!last.fileId || !last.notes) return false;
-  const m = await getMeeting(env.DB, id);
-  if (!m?.minutesFrom?.typed || !m.files.some((f) => f.id === last.fileId)) return false;
-  const [people, meetings, settings, checkins] = await Promise.all([minutesPeople(env.DB), listMeetings(env.DB), getSettings(env.DB), checkinsOf(env.DB, id)]);
-  const seen = applyNotes(m, last.notes, { sent: last, people, target: minutesTarget(m, meetings.filter((x) => !x.practice)), checkins, taker: last.taker || '', fileName: m.minutesFrom.name, now });
-  // Who was there and the words under each item as the meeting has them, whatever going over the notes again would make of them:
-  // the notes only say which items carry words. It never writes anything but this file
+export const keptFile = (m, last) => {
+  const f = m?.minutesFrom?.typed && last?.fileId && last.notes ? (m.files || []).find((x) => x.id === last.fileId) : null;
+  return !!f && f.kind === 'minutes' && !onItem(m, f.id);
+};
+const onItem = (m, id) => (m?.sections || []).some((s) => s.items.some((it) => (it.docs || []).includes(id)));
+const sameName = (a, b) => String(a || '').replace(/\s+/g, ' ').trim().slice(0, 200) === String(b || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+/**
+ * The last send's Word file, when it's still the send's to replace: the kept file (keptFile), under the name the send
+ * gave it (the minutes' own record of it). One a founder has filed under something else, put on an item or renamed is
+ * theirs, and stays. → the file as the meeting lists it, or null
+ */
+const sendsFile = (m, last) => {
+  if (!keptFile(m, last)) return null;
+  const f = m.files.find((x) => x.id === last.fileId);
+  return sameName(f.name, m.minutesFrom?.name) ? f : null;
+};
+// ─── What the minutes state, as they're written ─────────────────────
+//
+// Board QA round 14, Nov 24 2026: approved minutes' Word file said "Next meeting: … March 4" and "Quorum: 4 of 6" as the
+// board approved it, then "March 11" and "3 of 6" once the March meeting moved or Settings' quorum changed: the file was
+// made again from Settings and the other meetings as they were by then. A minutes file says only what the minutes say.
+// What the template needs that no meeting keeps (the quorum, the next meeting, the meeting their vote approves) is kept
+// with the send's record as the minutes are written (`facts`), and every Word file made for them after goes by it.
+
+/**
+ * What typed minutes state that their own meeting doesn't keep, as they're written (a send): Settings' quorum then (0:
+ * none set, so a majority of the board on their own roll), the next meeting as it was named then (the template's
+ * nextLine), and the meeting their approve-the-minutes vote is about (`target`: its name, as the vote's words say it).
+ * → { quorum, next: { name, when } | null, target: { id, name } | null }
+ */
+export const factsNow = (m, { meetings = [], settings = {}, target = null } = {}) => ({
+  quorum: Number(settings?.quorum) > 0 ? Math.round(Number(settings.quorum)) : 0,
+  next: nextLine(m, meetings),
+  target: target ? { id: target.id || '', name: meetingName(target) } : null,
+});
+const unXml = (s) => String(s).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+// The template's own lines (../../public/admin/board-minutes-template.js documentXml): the quorum in its muted run, and
+// the bold "Next meeting: " followed by the meeting. Notes under an item are plain runs, so never taken for either
+const QUORUM_RUN = /<w:rPr><w:color w:val="6B6B6B"\/><\/w:rPr><w:t xml:space="preserve">Quorum: (\d+) of \d+ board members, here or on video\.<\/w:t>/;
+const NEXT_RUN = /<w:rPr><w:b\/><\/w:rPr><w:t xml:space="preserve">Next meeting: <\/w:t><\/w:r><w:r><w:t xml:space="preserve">([^<]*)<\/w:t>/g;
+const APPROVE = approveWords(null).replace(/last meeting$/, '');
+/**
+ * Minutes sent before their record kept `facts`: what they state, as their Word file says it at its last write (the
+ * quorum and the next meeting, read from the file itself), and the meeting their vote approves as the meeting's own
+ * motion says it. Never Settings or another meeting as they are now. A file with no bytes states nothing: the quorum is
+ * then a majority of the board on their own roll, and there's no next meeting
+ */
+async function factsInFile(env, m, fileId) {
+  const row = await env.DB.prepare('SELECT r2_key FROM board_files WHERE id = ?').bind(fileId).first();
+  const obj = row?.r2_key ? await boardFiles(env)?.get(row.r2_key) : null;
+  let doc = '';
+  if (obj) {
+    const bytes = new Uint8Array(await new Response(obj.body).arrayBuffer());
+    try { doc = new TextDecoder().decode((await unzip(bytes, ['word/document.xml']))['word/document.xml'] || new Uint8Array()); } catch { doc = ''; }
+  }
+  const line = [...doc.matchAll(NEXT_RUN)].at(-1)?.[1];
+  const at = line === undefined ? -1 : unXml(line).indexOf(', ');
+  const vote = (m.motions || []).find((x) => String(x.text || '').startsWith(APPROVE))?.text.slice(APPROVE.length) || '';
+  return {
+    quorum: Number(QUORUM_RUN.exec(doc)?.[1]) || 0,
+    next: line === undefined ? null : at < 0 ? { name: unXml(line), when: '' } : { name: unXml(line).slice(0, at), when: unXml(line).slice(at + 2) },
+    target: vote && vote !== 'last meeting' ? { id: '', name: vote } : null,
+  };
+}
+/**
+ * What else a kept Word file is made from, read first (a read that fails throws, and nothing is made): People's names,
+ * the meeting's own check-ins, and what its minutes state (`last.facts`, kept as they were written; an older record's,
+ * from its file: factsInFile). Never Settings or another meeting as they are now. `have`: what the caller has read already
+ */
+export async function fileInputs(env, m, last, have = {}) {
+  const [people, checkins, facts] = await Promise.all([have.people || minutesPeople(env.DB), checkinsOf(env.DB, m.id), last.facts || factsInFile(env, m, last.fileId)]);
+  return { people, checkins, facts };
+}
+/**
+ * The kept Word file's bytes for the meeting as it is (`m`), by what the last send put there (`last`): only what was sent
+ * counts, never what's typed since, and who was there and the words under each item as the meeting has them, whatever
+ * going over the notes again would make of them (the notes only say which items carry words). The quorum, the next
+ * meeting and the meeting their vote approves are as the minutes state them (`facts`: fileInputs). Pure
+ */
+export function minutesFileBytes(m, last, { people, checkins, facts }, now = Date.now()) {
+  // (the meeting their vote approves, by the name the minutes give it)
+  const target = facts.target ? { id: facts.target.id || '', title: facts.target.name } : null;
+  const seen = applyNotes(m, last.notes, { sent: last, people, target, checkins, taker: last.taker || '', fileName: m.minutesFrom.name, now });
   const onMeeting = new Map((m.sections || []).flatMap((s) => [[s.id, s.notes || ''], ...s.items.map((it) => [it.id, it.notes || ''])]));
   const words = Object.fromEntries(Object.keys(seen.record.words).map((k) => [k, onMeeting.get(k) ?? '']));
   const guests = m.attendance.filter((p) => p.kind === 'guest' && (p.status === 'present' || p.status === 'remote')).map((p) => p.name);
-  return rewriteFile(env, last.fileId, minutesDocx(m, { meetings, quorum: settings.quorum, people, filled: { ...seen.record, words, guests, by: last.by || '' } }));
+  return minutesDocx(m, { next: facts.next, quorum: facts.quorum, people, filled: { ...seen.record, words, guests, by: last.by || '' } });
+}
+
+/**
+ * Whether a step may make typed minutes' kept Word file again: the one guard every way it's made goes through
+ * (stageMinutesFile). Approved minutes are the record, and nothing rewrites their Word file (round 8's rule): while
+ * they're approved as the site has them (`was`) and stay approved as the step leaves them (`m`), never, whatever the step
+ * (the heartbeat, a save of the held meeting, anything else). A step that approves them brings their file up as it
+ * approves them (Board QA round 13); one that takes the approval back may bring it up with them, as a draft's. Changing
+ * approved minutes is only by taking the approval back first. `was` not said: as the step leaves them, so a step that
+ * doesn't say can never rewrite approved minutes' file. Board QA round 14, Nov 24 2026: the heartbeat, and a founder's
+ * later save of the held meeting, made approved minutes' file again (the same file, new words)
+ */
+export const fileMayChange = (m, was = m) => !(was?.minutes === 'approved' && m?.minutes === 'approved');
+/**
+ * The one way typed minutes' kept Word file is made again: from the meeting as a step will leave it (`m`), its new bytes
+ * put first under a key of their own, staged for that step's own write (the file's row moved onto them with what changes
+ * the minutes: ./_board.js stageRewrite). Board's save (Mark them approved, a fix to their words), Board's approve, the
+ * secretary's approving send, a correction made and the heartbeat all go by it, and by its guard (fileMayChange: `was`,
+ * the minutes as the site has them before the step). Everything it goes by is read here, before anything is written: a
+ * read or the file store that fails throws, and the step doesn't go. `last`: the send's record, when the caller has it
+ * (a correction's, as it will leave it). `unlessSame`: nothing when the file says that already, byte for byte.
+ * → { also, drop, done } | null (approved minutes, no kept Word file, or nothing to change)
+ */
+export async function stageMinutesFile(env, m, { was = m, last = null, now = Date.now(), unlessSame = false, ...have } = {}) {
+  if (!fileMayChange(m, was)) return null;
+  if (!m?.minutesFrom?.typed) return null;
+  const sent = last || parse((await env.DB.prepare('SELECT sent FROM board_minutes_notes WHERE meeting_id = ?').bind(m.id).first())?.sent);
+  if (!keptFile(m, sent)) return null;
+  return stageRewrite(env, sent.fileId, minutesFileBytes(m, sent, await fileInputs(env, m, sent, have), now), { unlessSame });
+}
+/** The kept Word file brought up to what the minutes say, when it doesn't already (stageMinutesFile, `unlessSame`) */
+export const minutesFileStep = (env, m, opts = {}) => stageMinutesFile(env, m, { ...opts, unlessSame: true });
+/**
+ * Typed minutes about to be approved (`t`, as read), their kept Word file brought up to what they say first, staged for
+ * the approval's own step: approved minutes' file is their record, so it says what they say as it's approved (never a
+ * file older than their last change). Approved already: nothing (fileMayChange). Everything it goes by is read here,
+ * before anything is written: a read that fails throws, and nothing is approved. The step approves only the copy it was
+ * made from (`t.updatedAt`). → { also, drop, done } | null (no kept Word file to bring up, or it says that already)
+ */
+export const freshMinutesFile = (env, t, opts = {}) => minutesFileStep(env, t, { ...opts, was: t });
+
+/**
+ * The Word file a send kept, brought up to what the meeting says now, in one step with nothing else (its new bytes made
+ * first, the row moved onto them only over the meeting they were made from: one saved since brings it up itself). The
+ * heartbeat's (maybeBringUpMinutesFiles), for anything that wrote the minutes without it: every person's save carries
+ * the file in its own write (./_board.js saveMeeting). Approved minutes' never (fileMayChange). → whether it was brought up
+ */
+export async function refreshMinutesFile(env, id, { now = Date.now(), ...have } = {}) {
+  const last = parse((await env.DB.prepare('SELECT sent FROM board_minutes_notes WHERE meeting_id = ?').bind(id).first())?.sent);
+  if (!last.fileId || !last.notes) return false;
+  const m = await getMeeting(env.DB, id);
+  if (!keptFile(m, last)) return false;
+  const staged = await minutesFileStep(env, m, { was: m, now, last, ...have });
+  if (!staged) return false;
+  const guard = " AND (SELECT COUNT(*) FROM board_meetings WHERE id = ? AND COALESCE(updated_at, '') = ?) = 1";
+  let r;
+  try {
+    r = await env.DB.batch(staged.also.map((s) => env.DB.prepare(`${s.sql}${guard}`).bind(...s.bind, id, m.updatedAt || '')));
+  } catch (err) { await staged.drop(); throw err; }
+  const moved = r[staged.also.findIndex((s) => s.sql.startsWith('UPDATE board_files'))];
+  if (!((moved?.meta?.changes ?? moved?.changes ?? 0) > 0)) { await staged.drop(); return false; }
+  await staged.done();
+  return true;
+}
+
+/**
+ * Heartbeat: every typed minutes' Word file a send kept that's behind what its own minutes say now, brought up
+ * (refreshMinutesFile: nothing changes for one that says it already, byte for byte). Whatever wrote the minutes without
+ * their file (a write that isn't a person's save), its file follows within minutes, and the board page's "The minutes as
+ * written" never keeps words the minutes don't have. Board QA round 13, Nov 24 2026: a correction saved with the file's
+ * update failing left the board reading the old words until some later save, and nothing tried again. Only draft
+ * minutes: approved minutes' file is their record (fileMayChange), and they never take the place of a draft's here.
+ * Settings and the other meetings aren't read: a file says only what its own minutes say (factsNow). → how many were brought up
+ */
+export async function maybeBringUpMinutesFiles(env, { now = Date.now(), limit = 6 } = {}) {
+  if (!boardFiles(env)) return 0;
+  // (draft minutes whose meeting was written in the last month: a file can only fall behind when its own minutes are
+  // written. People's names, read once for all of them)
+  const rows = (await env.DB.prepare(`SELECT n.meeting_id AS id FROM board_minutes_notes AS n JOIN board_meetings AS m ON m.id = n.meeting_id
+    WHERE (CASE WHEN json_valid(n.sent) THEN json_extract(n.sent, '$.fileId') END) IS NOT NULL AND COALESCE(m.updated_at, '') > ?
+      AND COALESCE(CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.minutes') END, '') <> 'approved' ORDER BY m.updated_at DESC LIMIT ?`).bind(new Date(now - 31 * 86400000).toISOString(), limit).all()).results || [];
+  if (!rows.length) return 0;
+  const people = await minutesPeople(env.DB);
+  let n = 0;
+  for (const r of rows) {
+    try { if (await refreshMinutesFile(env, r.id, { now, people })) n += 1; } catch (err) { console.error('[board-notes] bringing up a minutes file', r.id, err?.message || err); }
+  }
+  return n;
 }

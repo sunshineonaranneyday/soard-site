@@ -32,16 +32,17 @@
  * a meeting ahead not shared yet that they present in (only their own items), so the ask's link opens.
  */
 
-import { getMeeting, listMeetings, patchMeeting, roster, attachToItem, getSettings, sendApprovedAgenda, SITE } from './_board.js';
-import { peopleRows, boardAdmins, readState, writeState, readSettings, normEmail, isStaffEmail } from './_board-roles.js';
+import { getMeeting, listMeetings, patchMeeting, setOnMeetingStmt, roster, attachToItem, getSettings, sendApprovedAgenda, agendaReads, agendaGoesNow, agendaClaimKey, AGENDA_CLAIM_MS, presenterGate, snapshotFor, boardCopy, SITE, NOTED_LATER, nothingDone, landedOr, NOTHING_SENT } from './_board.js';
+import { peopleRows, boardAdmins, readState, writeState, readSettings, normEmail, isStaffEmail, readDown, PEOPLE_DOWN, stateReady } from './_board-roles.js';
 import { organizerFor } from './_board-invite.js';
 import { accessToken, GMAIL_READ_SCOPE } from './_google-calendar.js';
 import { header, bytesOf, partsOf } from './_mailbox.js';
+import { sendTrouble, emailConfigured } from './_broadcast-notify.js';
 import { booksNow } from './_quickbooks.js';
 import {
-  presentersOf, reportsOn, agendaIsDraft, meetingName, sectionPlan, isFilled, forBoard, todayEastern, isDate, LIMITS, showsOf, timeRange, isNothingNew,
+  presentersOf, reportsOn, agendaIsDraft, meetingName, sectionPlan, isFilled, forBoard, todayEastern, isDate, LIMITS, showsOf, timeRange, isNothingNew, cleanMeeting,
   reportSlides, slidesOfItem, isCopyName,
-  partName,
+  partName, CHAIR_DAYS as CHAIR_REVIEW_DAYS, reviewOver, heldNoSend,
 } from '../../public/admin/board-shared.js';
 import { mdToDoc, docToMd, mdPlain } from '../../public/admin/board-md.js';
 import { viaGateway, aiCapped } from './_ai.js';
@@ -55,7 +56,7 @@ const DAY = 24 * 60 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
 export const ASK_DAYS = 14;
 export const DUE_DAYS = 7;
-export const CHAIR_DAYS = 6;
+export const CHAIR_DAYS = CHAIR_REVIEW_DAYS;
 const REMIND_DAYS = 2;
 const SEND_HOURS = { from: 8, to: 19 };
 const NOTE_MAX = 2000;
@@ -85,6 +86,12 @@ const hourEastern = (t) => new Date(wallOf(t)).getUTCHours();
 /** Emails go out between 8 AM and 7 PM Eastern */
 export const sendingHours = (t) => hourEastern(t) >= SEND_HOURS.from && hourEastern(t) < SEND_HOURS.to;
 const daysUntil = (today, date) => Math.round((Date.parse(`${date}T12:00:00Z`) - Date.parse(`${today}T12:00:00Z`)) / DAY);
+/**
+ * Before it's shared, a meeting opens to who presents in it only in the two weeks the asks go out in, once its agenda
+ * isn't a draft (the board page's `presenting`; ./_board.js presenterGate goes by it too, so nothing else of it answers)
+ */
+export const presentingWindow = (m, today, template) => !!m && !m.shared && !m.notBoard && !m.practice && isDate(m.date) && m.date >= today
+  && daysUntil(today, m.date) <= ASK_DAYS && !agendaIsDraft(m, template);
 
 /** "Wednesday, November 4 at noon" (short: "Wed, Nov 4 at noon") */
 export function dueWords(t, { short = false } = {}) {
@@ -987,8 +994,10 @@ export async function runAsks(env, { fetchImpl = fetch, now = Date.now() } = {})
       await setAsk(env.DB, a.id, { error: String(e.message).slice(0, 300) }).catch(() => {});
     }
   }
-  // The chair's review, once (not on the meeting's day)
-  if (chair && today < fresh.date && !asks.some((a) => a.kind === 'chair')) {
+  // The chair's review, once (not on the meeting's day), and never for a meeting on the board page already: its review
+  // is over (./board-shared.js reviewOver, as the review page and Board say it). QA round 7, Nov 21 2026: the chair was
+  // emailed to review a meeting the board could already see
+  if (chair && today < fresh.date && !asks.some((a) => a.kind === 'chair') && !reviewOver(fresh)) {
     const dues = [...current, ...lists].filter((a) => ['asked', 'late', 'in'].includes(a.status) && a.due).map((a) => Date.parse(a.due));
     if (now >= chairAt(fresh.date, dues)) {
       const all = await asksFor(env.DB, m.id);
@@ -1043,11 +1052,15 @@ export async function sendTests(ctx, m, books) {
   mails.push({ to: [money.person], cc: [...(chair && chair.slug !== money.person.slug ? [chair] : []), ...cc], subject: re, ...lateEmail({ m, it: money.it, person: money.person, due, from, chair: chair && chair.slug !== money.person.slug ? chair : null, now: due }) });
   mails.push({ to: [money.person], subject: re, ...thanksEmail({ m, it: money.it, person: money.person, from }) });
   if (chair) {
+    // The chair's review and its approval only when they'll really go: never for a meeting whose review is over (on the
+    // board page, or approved: ./board-shared.js reviewOver, the rule runAsks sends it by). The chair's question can still
+    // go then, from the review page. QA round 7, Nov 21 2026 (the lead): Test previews what will really happen
+    const over = reviewOver(m, { approved: (await asksFor(ctx.env.DB, m.id)).some((a) => a.kind === 'chair' && a.status === 'approved') });
     const asks = want.map((w) => ({ kind: 'report', itemId: w.it.id, status: 'asked', due: nowIso(due) }));
     const review = chairEmail({ m, chair, from, asks, people: [...people.board, ...people.staff], cc });
-    mails.push({ to: [chair], cc, ...review });
+    if (!over) mails.push({ to: [chair], cc, ...review });
     mails.push({ to: [money.person], cc: [chair, ...cc], subject: re, ...questionEmail({ m, it: money.it, person: money.person, asker: chair, question: `(${firstName(chair.name)}’s question goes here, as typed on the review page.)`, from }) });
-    mails.push({ to: [chair], cc, subject: `Re: ${review.subject}`, ...body([`Thanks, ${firstName(chair.name)}. The agenda for the ${meetingName(m)} on ${longDay(m.date)} is approved.`, `${firstName(from.name) || 'SOARD'}`]) });
+    if (!over) mails.push({ to: [chair], cc, subject: `Re: ${review.subject}`, ...body([`Thanks, ${firstName(chair.name)}. The agenda for the ${meetingName(m)} on ${longDay(m.date)} is approved.`, `${firstName(from.name) || 'SOARD'}`]) });
   }
   for (const mail of mails) await send(ctx, mail);
   return mails.length;
@@ -1110,10 +1123,11 @@ async function sendList(ctx, m, person, items) {
 /** Gmail said no (a 4xx): the email didn't go */
 const gmailRefused = (e) => /Gmail answered 4\d\d/.test(String(e?.message || ''));
 
+/** An email as a reply in an ask's conversation, after its newest message */
+const threaded = (a, mail) => ({ ...mail, subject: /^re:/i.test(a.subject) ? a.subject : `Re: ${a.subject}`, threadId: a.thread, inReplyTo: a.msgIds.at(-1) || '', references: a.msgIds.slice(0, -1).join(' ') });
 /** An email in an ask's conversation, after its newest message, as a reply to it */
 async function replyInThread(ctx, a, mail) {
-  const last = a.msgIds.at(-1) || '';
-  const sent = await send(ctx, { ...mail, subject: /^re:/i.test(a.subject) ? a.subject : `Re: ${a.subject}`, threadId: a.thread, inReplyTo: last, references: a.msgIds.slice(0, -1).join(' ') });
+  const sent = await send(ctx, threaded(a, mail));
   await setAsk(ctx.env.DB, a.id, { msgIds: [...a.msgIds, sent.messageId].filter(Boolean) });
   return sent;
 }
@@ -1236,13 +1250,31 @@ async function mailer(env, { fetchImpl = fetch, now = Date.now() } = {}) {
   return ctx;
 }
 
-/** The chair (their seat on People → Board), or one of Board's admins, on a meeting ahead → { m, asker: { slug, name, email } } */
-async function chairGate(env, meetingId, { member = null, admin = false, adminEmail = '' } = {}) {
+/**
+ * The chair (their seat on People → Board) on the agenda their review page shows them (underReview: approving it shares
+ * it and emails it to the board, so never another meeting's), or one of Board's admins on any meeting ahead
+ * → { m, asker: { slug, name, email } }
+ */
+async function chairGate(env, meetingId, { member = null, admin = false, adminEmail = '' } = {}, { notBoardOk = false } = {}) {
   await ensureAsks(env.DB);
   if (!admin && member?.seat !== 'chair') throw err('Only the board chair reviews the agenda', 403);
+  if (member) {
+    const today = todayEastern();
+    const [meetings, { template }] = await Promise.all([listMeetings(env.DB), getSettings(env.DB)]);
+    const m = underReview(meetings, today, template);
+    // (any other meeting, there or not, answers the same)
+    if (!m || m.id !== String(meetingId || '')) throw err('That agenda isn’t up for your review', 404);
+    return { m, asker: { slug: member.slug, name: member.name, email: normEmail(member.email) } };
+  }
   const m = await getMeeting(env.DB, String(meetingId || ''));
-  if (!m || m.notBoard || !isDate(m.date) || m.date < todayEastern()) throw err('That meeting isn’t ahead', 404);
-  if (member) return { m, asker: { slug: member.slug, name: member.name, email: normEmail(member.email) } };
+  if (!m) throw err('That meeting is gone', 404);
+  if (!isDate(m.date) || m.date < todayEastern()) throw err('That meeting isn’t ahead', 404);
+  // (held today, its time over or the chair ended it: approving it would email the board its agenda to read first.
+  // board-shared.js heldNoSend, the check every send that looks ahead makes. Board QA round 12)
+  if (heldNoSend(m)) throw err(heldNoSend(m), 409);
+  // One that isn't a board meeting has no review; approving its agenda in Board is what makes it one (chairApprove).
+  // QA round 6, Nov 21 2026: Board's Approve on one three days ahead was told "That meeting isn't ahead"
+  if (m.notBoard && !notBoardOk) throw err('That meeting isn’t a board meeting, so it has no review. Approving its agenda in Board makes it one.', 409);
   const people = await peopleRows(env.DB);
   const first = String(adminEmail).split('@')[0];
   return { m, asker: { slug: '', name: people.find((p) => p.group !== 'board' && String(p.name || '').toLowerCase().startsWith(first))?.name || first, email: normEmail(adminEmail) } };
@@ -1260,8 +1292,17 @@ export function questionEmail({ m, it, person, asker, question, from }) {
   ]);
 }
 
-/** The chair's question on an item's report, to who presents it (board members with an email) → { questions } */
-export async function askPresenter(env, { meetingId, itemId, question }, w, { fetchImpl = fetch, now = Date.now() } = {}) {
+/**
+ * The chair's question on an item's report, to who presents it (board members with an email) → { questions }
+ * Everything it goes by is read before anything is sent or written, so the database failing there sent nothing, said so
+ * (NOTHING_SENT). Each email goes before its record (a conversation's id is Gmail's answer), and what went is written in
+ * one step after: one that couldn't be written, or a second presenter's email that didn't go, answers with who it went
+ * to (`sent`, `later`, `reread`), never "nothing was sent" over an email someone has (Board QA round 13, Nov 24 2026)
+ */
+export async function askPresenter(env, args, w, opts = {}) {
+  return asking(env, args, w, opts).catch(nothingDone(NOTHING_SENT));
+}
+async function asking(env, { meetingId, itemId, question }, w, { fetchImpl = fetch, now = Date.now() } = {}) {
   const { m, asker } = await chairGate(env, meetingId, w);
   const text = String(question || '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, NOTE_MAX);
   if (!text) throw err('What’s the question?', 400);
@@ -1279,34 +1320,81 @@ export async function askPresenter(env, { meetingId, itemId, question }, w, { fe
     }
     return { questions: await questionsFor(env.DB, m.id), test: true };
   }
-  const id = uid('q_');
-  await env.DB.prepare('INSERT INTO board_ask_questions (id, meeting_id, item_id, by_slug, by_name, text, at, to_names) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .bind(id, m.id, it.id, asker.slug, asker.name, text, nowIso(now), to.map((p) => p.name).join(' & ')).run();
-  try {
-    const asks = await asksFor(env.DB, m.id);
-    for (const person of to) {
-      const mail = questionEmail({ m, it, person, asker, question: text, from: ctx.senders.from });
-      const copy = [...(asker.email && asker.email !== ctx.senders.from.email ? [asker] : []), ...ctx.senders.cc].filter((c, i, all) => c.email !== person.email && all.findIndex((x) => x.email === c.email) === i);
-      const a = asks.find((x) => ['report', 'question'].includes(x.kind) && x.itemId === it.id && x.slug === person.slug && x.thread && !['failed', 'unknown'].includes(x.status));
-      if (a) { await replyInThread(ctx, a, { to: [person], cc: copy, ...mail }); continue; }
+  // (the conversations out to them, and the questions the meeting has: read before anything goes)
+  const [asks, had] = await Promise.all([asksFor(env.DB, m.id), questionsFor(env.DB, m.id)]);
+  const at = nowIso(now);
+  const went = [];
+  const writes = [];
+  let trouble = null;
+  for (const person of to) {
+    const mail = questionEmail({ m, it, person, asker, question: text, from: ctx.senders.from });
+    const copy = [...(asker.email && asker.email !== ctx.senders.from.email ? [asker] : []), ...ctx.senders.cc].filter((c, i, all) => c.email !== person.email && all.findIndex((x) => x.email === c.email) === i);
+    const a = asks.find((x) => ['report', 'question'].includes(x.kind) && x.itemId === it.id && x.slug === person.slug && x.thread && !['failed', 'unknown'].includes(x.status));
+    try {
+      if (a) {
+        const sent = await send(ctx, threaded(a, { to: [person], cc: copy, ...mail }));
+        went.push(person);
+        writes.push(env.DB.prepare('UPDATE board_asks SET msg_ids = ?, updated_at = ? WHERE id = ?').bind(JSON.stringify([...a.msgIds, sent.messageId].filter(Boolean)), at, a.id));
+        continue;
+      }
       // No ask out to them (their report came another way): a conversation of its own, read the way an ask's is
       const subject = `${meetingName(m)}: a question about ${yourReport(it)}`;
       const sent = await send(ctx, { to: [person], cc: copy, subject, ...mail });
+      went.push(person);
       // Its own kind: never counted as a report asked for, and never in the way of the ask itself
-      await env.DB.prepare(`INSERT OR REPLACE INTO board_asks (id, kind, meeting_id, item_id, slug, name, email, title, subject, due, status, asked_at, thread, msg_ids, files, updated_at)
+      writes.push(env.DB.prepare(`INSERT OR REPLACE INTO board_asks (id, kind, meeting_id, item_id, slug, name, email, title, subject, due, status, asked_at, thread, msg_ids, files, updated_at)
         VALUES (?, 'question', ?, ?, ?, ?, ?, ?, ?, '', 'question', ?, ?, ?, '[]', ?)`)
-        .bind(uid('ask_'), m.id, it.id, person.slug, person.name, person.email, it.title, subject, nowIso(now), sent.threadId, JSON.stringify([sent.messageId].filter(Boolean)), nowIso(now)).run();
+        .bind(uid('ask_'), m.id, it.id, person.slug, person.name, person.email, it.title, subject, at, sent.threadId, JSON.stringify([sent.messageId].filter(Boolean)), at));
+    } catch (e) {
+      // (nobody has it yet: refused as it was, nothing kept; someone has it: kept and said below)
+      if (!went.length) throw e;
+      console.error('[board-asks] a question', e?.message || e);
+      trouble = person;
+      break;
     }
-  } catch (e) {
-    await env.DB.prepare('DELETE FROM board_ask_questions WHERE id = ?').bind(id).run();
-    throw e;
   }
-  return { questions: await questionsFor(env.DB, m.id) };
+  // What went, in one step: the question (to whom it went) with each conversation's record
+  const id = uid('q_');
+  const toNames = went.map((p) => p.name).join(' & ');
+  const q = { id, itemId: it.id, text, by: asker.name, to: toNames, at, answeredAt: '' };
+  const questions = [...had, q];
+  const missed = trouble ? ` It didn’t go to ${firstName(trouble.name)}: ask again in a moment.` : '';
+  try {
+    // (its answer lost: noted if the question is there, the conversations with it in the same batch)
+    await landedOr(() => env.DB.batch([env.DB.prepare('INSERT INTO board_ask_questions (id, meeting_id, item_id, by_slug, by_name, text, at, to_names) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(id, m.id, it.id, asker.slug, asker.name, text, at, toNames), ...writes]), async () => !!(await env.DB.prepare('SELECT 1 AS y FROM board_ask_questions WHERE id = ?').bind(id).first()));
+  } catch (e) {
+    console.error('[board-asks] noting a question', e?.message || e);
+    // (the note's answer lost and the look failing too: whether it's on the agenda can't be told yet, said so)
+    if (e?.extra?.unsure) return { questions: had, sent: toNames, reread: true, later: `Sent to ${toNames}. The site can’t tell yet whether it’s on the agenda: reload the page in a moment to see.${missed}` };
+    return { questions: had, sent: toNames, reread: true, later: `Sent to ${toNames}. The site couldn’t note it on the agenda just now, so their answer may not show under the report: read it in your email.${missed}` };
+  }
+  return { questions, ...(trouble ? { sent: toNames, reread: true, later: `Sent to ${toNames}.${missed}` } : {}) };
 }
 
-/** The chair approves the agenda: kept, and said in the review's conversation so the founders see it → { approvedAt, approvedBy } */
-export async function chairApprove(env, { meetingId }, w, { fetchImpl = fetch, now = Date.now(), always = false } = {}) {
-  const { m, asker } = await chairGate(env, meetingId, w);
+/** Approve the agenda refused before its one write landed, or at it: nothing of it was done (Board's own words, round 12) */
+export const APPROVE_DOWN = 'The site couldn’t approve the agenda just now, so nothing was changed. Please try again in a moment.';
+/**
+ * The chair approves the agenda: kept, and said in the review's conversation so the founders see it → { approvedAt, approvedBy }
+ * Every read before the approval's one write; after it, nothing it does can turn the answer into a refusal (its email,
+ * its note: each said in words beside the approval). So the database failing before or at that write is APPROVE_DOWN,
+ * on the chair's review as in Board (Board QA round 13, Nov 24 2026: the review said "Something went wrong")
+ */
+export async function chairApprove(env, args, w, opts = {}) {
+  return approving(env, args, w, opts).catch(nothingDone(APPROVE_DOWN));
+}
+async function approving(env, { meetingId }, w, { fetchImpl = fetch, now = Date.now(), always = false } = {}) {
+  // (a "not a board meeting" ahead can be approved in Board: approving it makes it a board meeting, below)
+  const { m, asker } = await chairGate(env, meetingId, w, { notBoardOk: always && !!w?.admin });
+  // On the board page already, its review is over (./board-shared.js reviewOver): the review's Approve never shares it or
+  // emails the board again, and says so (approved by the chair before: who and when, as for any approved agenda).
+  // Approving in Board itself (always) is the founders' own, and goes on as it does. QA round 7, Nov 21 2026 (the lead)
+  if (!always && reviewOver(m)) {
+    await ensureAsks(env.DB);
+    const had = askOf(await env.DB.prepare("SELECT * FROM board_asks WHERE kind = 'chair' AND meeting_id = ? AND status = 'approved'").bind(m.id).first());
+    if (had) return { approvedAt: had.inAt, approvedBy: had.name, already: true, ...(had.email && normEmail(had.email) === normEmail(asker.email) ? { mine: true } : {}) };
+    throw Object.assign(err('It’s on the board page already, so there’s nothing left to review.', 409), { extra: { over: true } });
+  }
   // Test or off: the note as it'd go (test), nothing kept, so the real review still goes once it's On. Approving in
   // Board itself (always) is real either way: nothing else lets a meeting's agenda reach the board
   if (!always && asksMode(await readSettings(env.DB)) !== 'on') {
@@ -1318,21 +1406,63 @@ export async function chairApprove(env, { meetingId }, w, { fetchImpl = fetch, n
     }
     return { approvedAt: nowIso(now), approvedBy: asker.name, test: true };
   }
-  const row = askOf(await env.DB.prepare("SELECT * FROM board_asks WHERE kind = 'chair' AND meeting_id = ?").bind(m.id).first());
-  if (row?.status === 'approved') return { approvedAt: row.inAt, approvedBy: row.name, already: true };
-  if (row) await env.DB.prepare("UPDATE board_asks SET status = 'approved', in_at = ?, name = ?, updated_at = ? WHERE id = ?").bind(nowIso(now), asker.name, nowIso(now), row.id).run();
-  else {
-    await env.DB.prepare(`INSERT INTO board_asks (id, kind, meeting_id, item_id, slug, name, email, title, status, asked_at, in_at, msg_ids, files, updated_at)
-      VALUES (?, 'chair', ?, '', ?, ?, ?, '', 'approved', ?, ?, '[]', '[]', ?)`).bind(uid('ask_'), m.id, asker.slug || 'admin', asker.name, asker.email, nowIso(now), nowIso(now), nowIso(now)).run();
+  // Everything that decides who gets the agenda's email (whether the board has had the sign-in email, who's on the board
+  // at which address, who it's from), read for certain before the approval is written: People not answering refuses the
+  // approval in round 10's words with nothing saved, never "approved, but its email didn't go … tries again by itself"
+  // (Board QA round 11, Nov 23 2026: the approval was kept, and with the sign-in email not sent nothing tried again)
+  const reads = emailConfigured(env) ? await agendaReads(env).catch((e) => { throw e?.unread ? readDown(PEOPLE_DOWN, e.cause || e) : e; }) : null;
+  // One approval, whoever presses at once (a double press, a second tab, the other admin, the chair): each write goes only
+  // while the meeting has none (one statement, so only one of them writes it), and the others are told it's approved
+  const at = nowIso(now);
+  let row = null;
+  let claimed = false;
+  // Approving one that isn't a board meeting makes it one, as sharing it does (./_board.js notBoardAfter): its agenda
+  // then goes to the board the way any approved agenda does (QA round 6, Nov 21 2026). Written with the approval in one
+  // step, only with this approval: both land or neither (Board QA round 12: a press's work all or none)
+  const madeBoard = !!m.notBoard;
+  // The agenda going to the board now (the board knows how to sign in): on the board page, and its email claimed for
+  // this send, with the approval in the same step, so nothing between the approval and its email is left to a write
+  // that may not land (Board QA round 12); its email then goes from what was read before (agendaReads)
+  const goes = !!reads && agendaGoesNow({ ...m, notBoard: false }, reads.told, now);
+  if (goes) await stateReady(env.DB);
+  for (let wrote = false, i = 0; !wrote; i++) {
+    if (i === 3) throw err('Someone else was approving this agenda at the same moment. Look again in a moment.', 409);
+    row = askOf(await env.DB.prepare("SELECT * FROM board_asks WHERE kind = 'chair' AND meeting_id = ? ORDER BY status = 'approved' DESC").bind(m.id).first());
+    // (`mine`: approved by the one pressing now, in another tab: Board says "You approved it already". Round 12)
+    if (row?.status === 'approved') return { approvedAt: row.inAt, approvedBy: row.name, already: true, ...(row.email && normEmail(row.email) === normEmail(asker.email) ? { mine: true } : {}) };
+    const none = "NOT EXISTS (SELECT 1 FROM board_asks WHERE kind = 'chair' AND meeting_id = ? AND status = 'approved')";
+    const approval = row
+      // (who approved it, by name and address: Board says "You approved it already" to them. Round 12)
+      ? env.DB.prepare(`UPDATE board_asks SET status = 'approved', in_at = ?, name = ?, email = ?, updated_at = ? WHERE id = ? AND ${none}`).bind(at, asker.name, asker.email || '', at, row.id, m.id)
+      : env.DB.prepare(`INSERT OR IGNORE INTO board_asks (id, kind, meeting_id, item_id, slug, name, email, title, status, asked_at, in_at, msg_ids, files, updated_at)
+        SELECT ?, 'chair', ?, '', ?, ?, ?, '', 'approved', ?, ?, '[]', '[]', ? WHERE NOT EXISTS (SELECT 1 FROM board_asks WHERE kind = 'chair' AND meeting_id = ?)`)
+        .bind(uid('ask_'), m.id, asker.slug || 'admin', asker.name, asker.email, at, at, at, m.id);
+    const ours = { sql: "EXISTS (SELECT 1 FROM board_asks WHERE kind = 'chair' AND meeting_id = ? AND status = 'approved' AND in_at = ? AND name = ?)", bind: [m.id, at, asker.name] };
+    const also = [
+      ...(madeBoard || (goes && !m.shared) ? [await setOnMeetingStmt(env.DB, m.id, { ...(madeBoard ? { notBoard: false } : {}), ...(goes && !m.shared ? { shared: true } : {}) }, { by: asker.email || '', also: ours })] : []),
+      ...(goes ? [env.DB.prepare(`INSERT INTO board_state (key, data, updated_at) SELECT ?, ?, ? WHERE ${ours.sql} ON CONFLICT(key) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at WHERE board_state.updated_at < ?`)
+        .bind(agendaClaimKey(m.id), JSON.stringify({ at }), at, ...ours.bind, new Date(now - AGENDA_CLAIM_MS).toISOString())] : []),
+    ];
+    // (its answer lost: written if the approval there is this one, at its time by its name; its email's claim with it)
+    const res = await landedOr(() => (also.length ? env.DB.batch([approval, ...also]) : approval.run().then((x) => [x])), async () => !!(await env.DB.prepare(`SELECT 1 AS y WHERE ${ours.sql}`).bind(...ours.bind).first()));
+    const lost = !!res?.lost;
+    wrote = lost || (res[0]?.meta?.changes ?? res[0]?.changes ?? 0) > 0;
+    claimed = goes && wrote && (lost ? !!(await env.DB.prepare('SELECT 1 AS y FROM board_state WHERE key = ? AND updated_at = ?').bind(agendaClaimKey(m.id), at).first().catch(() => null)) : (res.at(-1)?.meta?.changes ?? res.at(-1)?.changes ?? 0) > 0);
   }
-  // The approval is what emails the board the agenda (./_board.js sendApprovedAgenda), or once they've had the sign-in email
+  // The approval is what emails the board the agenda (./_board.js sendApprovedAgenda), or once they've had the sign-in
+  // email. One that didn't go is said as that, in words (`agendaError`): never as waiting for the sign-in email
   let agenda = '';
+  let agendaError = '';
+  // (gone, and its record couldn't be written just now: said as gone, with the page to show it in a moment. Round 12)
+  let unrecorded = false;
   try {
-    const r = await sendApprovedAgenda(env, m.id, { now });
-    agenda = r?.sent ? 'sent' : r?.waiting ? 'waiting' : '';
+    const r = goes && !claimed ? null : await sendApprovedAgenda(env, m.id, { now, reads, claimed, meeting: reads ? { ...m, notBoard: false, ...(claimed ? { shared: true } : {}) } : null });
+    agenda = r?.sent || r?.going ? 'sent' : r?.waiting ? 'waiting' : '';
+    unrecorded = !!(r?.sent && r.unrecorded);
   } catch (e) {
-    agenda = 'waiting';
     console.error('[board-asks] agenda email', e.message);
+    agenda = 'failed';
+    agendaError = agendaTrouble(e);
   }
   const next = agenda === 'sent' ? ' It’s on its way to the board.' : agenda === 'waiting' ? ' It goes to the board as soon as they’ve had the email on how to sign in.' : '';
   try {
@@ -1345,17 +1475,51 @@ export async function chairApprove(env, { meetingId }, w, { fetchImpl = fetch, n
   } catch (e) {
     console.error('[board-asks] approved', e.message);
   }
-  return { approvedAt: nowIso(now), approvedBy: asker.name, agenda };
+  return { approvedAt: at, approvedBy: asker.name, agenda, ...(agendaError ? { agendaError } : {}), ...(madeBoard ? { madeBoard } : {}), ...(unrecorded ? { later: NOTED_LATER, reread: true } : {}) };
 }
 
-/** The chair's own note on an item (the chair's and the admins' only); empty takes it off → { notes } */
-export async function chairNote(env, { meetingId, itemId, text }, w) {
+/**
+ * Why the approved agenda's email didn't go, in words for whoever approved it (never Resend's code or a program's
+ * error), and what happens next: Board tries again by itself, unless it may have gone already
+ */
+function agendaTrouble(e) {
+  const r = e?.result;
+  // (the site truly can't tell whether Resend took it: asked again under the same number, Resend sends each only once.
+  // Board QA round 12)
+  if (e?.went) return 'The agenda is approved. Its email to the board may have gone (the site stopped partway through sending it). Board asks Resend again by itself in a few minutes, and Resend sends each one only if it hasn’t already.';
+  if (r?.failed) {
+    const t = sendTrouble(r.errors, { sent: r.sent, failed: r.failed });
+    return `The agenda is approved. ${t.words} ${t.unsure ? 'Board asks Resend again by itself in a few minutes, and Resend sends each one only if it hasn’t already.' : 'Board tries again by itself in a few minutes, or press Email the board.'}`;
+  }
+  if (e?.status && e.status < 500) return `The agenda is approved, but its email to the board didn’t go: ${String(e.message).replace(/[.\s]+$/, '')}.`;
+  return 'The agenda is approved, but its email to the board didn’t go. Board tries again by itself in a few minutes, or press Email the board.';
+}
+
+/**
+ * The chair's own note on an item (the chair's and the admins' only); empty takes it off → { notes }
+ * Read first (the meeting's notes too), one write, the answer from what it wrote: never a read after it, which failing
+ * would say a kept note wasn't (Board QA round 13)
+ */
+export async function chairNote(env, args, w) {
+  return noting(env, args, w).catch(nothingDone());
+}
+async function noting(env, { meetingId, itemId, text }, w) {
   const { m, asker } = await chairGate(env, meetingId, w);
   if (!m.sections.some((s) => s.items.some((x) => x.id === itemId))) throw err('That item isn’t on the agenda any more', 404);
   const words = String(text || '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, NOTE_MAX);
-  if (!words) await env.DB.prepare('DELETE FROM board_chair_notes WHERE meeting_id = ? AND item_id = ?').bind(m.id, itemId).run();
-  else await env.DB.prepare('INSERT OR REPLACE INTO board_chair_notes (meeting_id, item_id, text, by_name, at) VALUES (?, ?, ?, ?, ?)').bind(m.id, itemId, words, asker.name, nowIso()).run();
-  return { notes: await chairNotesFor(env.DB, m.id) };
+  const notes = await chairNotesFor(env.DB, m.id);
+  const at = nowIso();
+  // (its answer lost: written if the site has it so)
+  const now = () => env.DB.prepare('SELECT text, by_name, at FROM board_chair_notes WHERE meeting_id = ? AND item_id = ?').bind(m.id, itemId).first();
+  if (!words) {
+    await landedOr(() => env.DB.prepare('DELETE FROM board_chair_notes WHERE meeting_id = ? AND item_id = ?').bind(m.id, itemId).run(), async () => !(await now()));
+    delete notes[itemId];
+  } else {
+    await landedOr(() => env.DB.prepare('INSERT OR REPLACE INTO board_chair_notes (meeting_id, item_id, text, by_name, at) VALUES (?, ?, ?, ?, ?)').bind(m.id, itemId, words, asker.name, at).run(),
+      async () => { const r = await now(); return !!r && r.text === words && r.at === at; });
+    notes[itemId] = { text: words, by: asker.name || '', at };
+  }
+  return { notes };
 }
 
 async function chairNotesFor(DB, meetingId) {
@@ -1419,19 +1583,70 @@ async function readChairReplies(ctx, m, a) {
   return out;
 }
 
+/**
+ * The agenda the chair is asked to review: the next meeting ahead, in the same two weeks the asks go out in (the chair
+ * sees an agenda before the board does, but not long before), once it isn't a draft. The review page shows it, and the
+ * chair's Approve, notes and questions reach it and nothing else (chairGate). One whose review is over (approved, or on
+ * the board page already: ./board-shared.js reviewOver) is still shown, as over (reviewFor), never as one to approve
+ */
+export function underReview(meetings, today, template) {
+  const m = nextUp(meetings, today);
+  return m && !agendaIsDraft(m, template) && daysUntil(today, m.date) <= ASK_DAYS ? m : null;
+}
+
+/**
+ * Why the chair's review of the next meeting `m` isn't open, so a review link says the true reason (../../public/admin/
+ * board/chair.js): its agenda already approved (`approved`: the chair's ask, approved, who and when; or the meeting on
+ * the board page already, where nothing ahead goes before its agenda is approved: ./_board.js holdUntilApproved), more
+ * than two weeks ahead (the day it opens, and whether its agenda is written yet), not written yet, or the review not on
+ * for the chair (`on`: Board → Settings has the asks On; till then only Board's admins review) → { meetingId, why,
+ * opens?, draft?, approvedBy?, approvedAt? } | null (it's open). Whether the review is on is decided before the date
+ * and the agenda's state: while it's off, no day it opens and no "once it's written" is promised (QA round 6)
+ */
+export function reviewShutWhy(m, { today, template, approved = null, on = true }) {
+  if (!m) return null;
+  if (reviewOver(m, { approved })) return { meetingId: m.id, why: 'approved', approvedBy: approved?.name || '', approvedAt: approved?.inAt || '' };
+  if (!on) return { meetingId: m.id, why: 'off' };
+  if (daysUntil(today, m.date) > ASK_DAYS) return { meetingId: m.id, why: 'early', opens: addDays(m.date, -ASK_DAYS), draft: agendaIsDraft(m, template) };
+  if (agendaIsDraft(m, template)) return { meetingId: m.id, why: 'draft' };
+  return null;
+}
+/**
+ * Why the review of the next meeting isn't open (reviewShutWhy), for a review link to say. While the review isn't on
+ * for the chair, that's the reason for every meeting ahead, so the same rule is asked of each of them and the later
+ * ones it's true of go with it, `later` (QA round 7: a link to the meeting after next said it wasn't on the board page;
+ * one already approved is still said to be, as round 5 decided)
+ */
+async function reviewShutFor(env, { meetings, today, on }) {
+  const m = nextUp(meetings, today);
+  if (!m) return null;
+  const { template } = await getSettings(env.DB);
+  const why = async (x) => reviewShutWhy(x, { today, template, approved: (await asksFor(env.DB, x.id)).find((a) => a.kind === 'chair' && a.status === 'approved') || null, on });
+  const shut = await why(m);
+  if (on) return shut;
+  // (ahead as the next one is: nextUp's own rule, asked of each)
+  const later = [];
+  for (const x of meetings) if (x.id !== m.id && nextUp([x], today) === x && (await why(x))?.why === 'off') later.push(x.id);
+  return later.length ? { ...shut, later } : shut;
+}
+
 /** What the chair's review page shows (the chair and Board's admins): the whole agenda ahead, approved or not, the chair's notes, the questions, each report's ask */
 async function reviewFor(env, { meetings, today }) {
   const settings = await getSettings(env.DB);
-  const m = nextUp(meetings, today);
-  // The same two weeks the asks go out in: the chair sees an agenda ahead before the board does, but not long before
-  if (!m || agendaIsDraft(m, settings.template) || daysUntil(today, m.date) > ASK_DAYS) return null;
+  const m = underReview(meetings, today, settings.template);
+  if (!m) return null;
   const [asks, notes, questions] = await Promise.all([asksFor(env.DB, m.id), chairNotesFor(env.DB, m.id), questionsFor(env.DB, m.id)]);
   const chair = asks.find((a) => a.kind === 'chair');
   return {
-    meeting: { ...forBoard({ ...m, shared: true }), shared: !!m.shared },
+    // (its locked numbers' meetings only the board's: _board.js snapshotFor)
+    meeting: { ...forBoard({ ...m, shared: true }), shared: !!m.shared, snapshot: snapshotFor(m.snapshot, meetings) },
     sentAt: chair?.status && chair.status !== 'approved' || chair?.thread ? chair.askedAt : '',
     approvedAt: chair?.status === 'approved' ? chair.inAt : '',
     approvedBy: chair?.status === 'approved' ? chair.name : '',
+    // Its review over (./board-shared.js reviewOver): approved, or on the board page already, which counts as approved.
+    // Shown as an approved agenda is (who and when, when the chair approved it), never with an Approve to press. QA
+    // round 7, Nov 21 2026 (the lead): a meeting on the board page keeps its review page, as over
+    over: reviewOver(m, { approved: chair?.status === 'approved' }),
     notes,
     questions,
     reports: perItem(asks, [m]).filter((a) => a.kind === 'report' && !['dropped', 'sending', 'question', 'failed', 'unknown'].includes(a.status))
@@ -1447,16 +1662,18 @@ const NOTE_KEY = /^(act|pos|bud)\|.{1,400}$/s;
 export async function saveLineNote(env, { meetingId, itemId, key, line = '', text = '' }, { member = null, admin = false, adminEmail = '' } = {}) {
   await ensureAsks(env.DB);
   if (!NOTE_KEY.test(String(key || ''))) throw err('Which line?', 400);
-  const m = await getMeeting(env.DB, String(meetingId || ''));
-  const today = todayEastern();
-  if (!m || (!admin && !forBoard(m) && !(isDate(m.date) && m.date >= today && !m.notBoard))) throw err('That meeting isn’t on the board page', 404);
-  const it = m.sections.flatMap((s) => s.items).find((x) => x.id === itemId);
-  if (!it) throw err('That item isn’t on the agenda any more', 404);
+  // Who may write on the item: the same as for its report (presenterGate), in this note's own words
+  let m;
+  let it;
+  try {
+    ({ m, it } = await presenterGate(env, String(meetingId || ''), String(itemId || ''), { member, admin }));
+  } catch (e) {
+    if (e.status === 403 && member) throw err('Only the person presenting this item can note its lines', 403);
+    if (e.status === 409 && member) throw err('This meeting’s minutes are approved, so its notes stay as they were', 409);
+    throw e;
+  }
   let by = { slug: '', name: '' };
   if (member) {
-    const people = await roster(env.DB);
-    if (!presentersOf(it, [...people.board, ...people.staff]).some((p) => p.slug === member.slug)) throw err('Only the person presenting this item can note its lines', 403);
-    if (m.minutes === 'approved') throw err('This meeting’s minutes are approved, so its notes stay as they were', 409);
     by = { slug: member.slug, name: member.name };
   } else {
     const people = await peopleRows(env.DB);
@@ -1485,49 +1702,64 @@ export async function notesFor(DB, ids) {
 /**
  * What the board page adds for these: the notes on the meetings the viewer sees; a member's own asks (each with
  * when it's due); and a meeting ahead not shared yet that the member presents in, with only their own items, so
- * the ask's link opens their report. An admin's asks are every ask on a meeting ahead.
+ * the ask's link opens their report. An admin's asks are every ask on a meeting ahead. Each is its own part: one whose
+ * read fails is marked in `unread` (lineNotes, myAsks, presenting, review), never answered as none (Board QA round 13:
+ * a failed read of the notes drew the statements as if nobody had noted them, and the same catch emptied the asks and
+ * the meetings they present in)
  */
 export async function portalExtras(env, { member = null, admin = false, meetings = [], people = null, today = todayEastern() }) {
-  try {
-    await ensureAsks(env.DB);
+  const unread = {};
+  // (People not answering: the page says so with Try again, never a page without the member's asks: round 10)
+  const lost = (part, also) => (e) => { if (e?.unread || e?.setup) throw e; console.error(`[board-asks] portal ${part}`, e?.message || e); unread[part] = true; return also; };
+  const ready = await ensureAsks(env.DB).then(() => true, (e) => { if (e?.unread || e?.setup) throw e; console.error('[board-asks] portal', e?.message || e); return false; });
+  if (!ready) return { review: null, reviewShut: null, lineNotes: {}, myAsks: [], presenting: [], unread: { lineNotes: true, myAsks: true, presenting: true, review: true } };
+  const ahead = meetings.filter((m) => isDate(m.date) && m.date >= today && !m.notBoard);
+  // Before it's shared: only the two weeks the asks go out in, and only an agenda that isn't a draft
+  const presenting = member ? await (async () => {
     const everyone = people ? [...people.board, ...people.staff] : await roster(env.DB).then((r) => [...r.board, ...r.staff]);
-    const ahead = meetings.filter((m) => isDate(m.date) && m.date >= today && !m.notBoard);
     const { template } = await getSettings(env.DB);
-    // Before it's shared: only the two weeks the asks go out in, and only an agenda that isn't a draft
-    const presenting = member ? ahead.filter((m) => !m.shared && daysUntil(today, m.date) <= ASK_DAYS && !agendaIsDraft(m, template)).map((m) => {
+    return ahead.filter((m) => presentingWindow(m, today, template)).map((m) => {
       const mine = (it) => presentersOf(it, everyone).some((p) => p.slug === member.slug);
       // Their items keep the numbers the whole agenda gives them (3.2), as the board page will show
       const full = forBoard({ ...m, shared: true });
       const num = new Map(full.sections.flatMap((s, si) => s.items.map((it, ii) => [it.id, { n: `${si + 1}.${ii + 1}`, sectionN: si + 1 }])));
-      const sections = m.sections.map((s) => ({ ...s, items: s.items.filter(mine).map((it) => ({ ...it, ...(num.get(it.id) || {}) })) })).filter((s) => s.items.length);
+      // (a part only by its name and its time, to put their items under: never its own notes, the secretary's)
+      const sections = m.sections.map((s) => ({ id: s.id, title: s.title, minutes: s.minutes, notes: '', items: s.items.filter(mine).map((it) => ({ ...it, ...(num.get(it.id) || {}) })) })).filter((s) => s.items.length);
       if (!sections.length) return null;
       const seen = forBoard({ ...m, shared: true, sections });
       const docs = new Set(seen.sections.flatMap((s) => s.items.flatMap((it) => it.docs || [])));
-      return { ...seen, files: seen.files.filter((f) => docs.has(f.id)), shared: false, presenting: true };
-    }).filter(Boolean) : [];
-    const visible = admin ? meetings.map((m) => m.id) : [...meetings.filter((m) => m.shared).map((m) => m.id), ...presenting.map((m) => m.id)];
-    const notes = await notesFor(env.DB, visible);
-    // A meeting not shared yet: only the notes on their own items
-    for (const m of presenting) {
-      const own = new Set(m.sections.flatMap((s) => s.items.map((it) => it.id)));
-      const kept = Object.fromEntries(Object.entries(notes[m.id] || {}).filter(([itemId]) => own.has(itemId)));
-      if (Object.keys(kept).length) notes[m.id] = kept; else delete notes[m.id];
-    }
-    const rows = perItem(((await env.DB.prepare("SELECT * FROM board_asks WHERE kind IN ('report', 'list') AND status NOT IN ('dropped', 'sending', 'question', 'failed', 'unknown')").all()).results || []).map(askOf)
-      .filter((a) => ahead.some((m) => m.id === a.meetingId) && (admin || a.slug === member?.slug)), ahead);
-    // The chair's review page: the chair (by seat) and Board's admins
-    const on = asksMode(await readSettings(env.DB)) === 'on';
-    const review = admin || (member?.seat === 'chair' && on) ? await reviewFor(env, { meetings, today }) : null;
-    return {
-      review,
-      lineNotes: notes,
-      myAsks: rows.map((a) => ({ meetingId: a.meetingId, itemId: a.itemId, due: a.due, status: a.status === 'asked' && Date.parse(a.due) <= Date.now() ? 'late' : a.status === 'asked' ? 'asked' : a.status, title: a.title, ...(admin ? { name: a.name } : {}) })),
-      presenting,
-    };
-  } catch (e) {
-    console.error('[board-asks] portal', e.message);
-    return { review: null, lineNotes: {}, myAsks: [], presenting: [] };
+      // Only what their items need: the meeting's name, day, time and place, their own items and those items' documents.
+      // Nothing else of a meeting the board can't see yet (its other items, motions, action items, who's coming, notes)
+      const bare = cleanMeeting({ id: m.id, date: m.date, start: m.start, end: m.end, location: m.location, address: m.address, minutes: m.minutes });
+      return { ...bare, title: meetingName(m), sections: seen.sections, files: seen.files.filter((f) => docs.has(f.id)), shared: false, presenting: true };
+    }).filter(Boolean);
+  })().catch(lost('presenting', [])) : [];
+  const visible = admin ? meetings.map((m) => m.id) : [...meetings.filter((m) => boardCopy(m)).map((m) => m.id), ...presenting.map((m) => m.id)];
+  const notes = await notesFor(env.DB, visible).catch(lost('lineNotes', {}));
+  // A meeting not shared yet: only the notes on their own items
+  for (const m of presenting) {
+    const own = new Set(m.sections.flatMap((s) => s.items.map((it) => it.id)));
+    const kept = Object.fromEntries(Object.entries(notes[m.id] || {}).filter(([itemId]) => own.has(itemId)));
+    if (Object.keys(kept).length) notes[m.id] = kept; else delete notes[m.id];
   }
+  const rows = await env.DB.prepare("SELECT * FROM board_asks WHERE kind IN ('report', 'list') AND status NOT IN ('dropped', 'sending', 'question', 'failed', 'unknown')").all()
+    .then((r) => perItem((r.results || []).map(askOf).filter((a) => ahead.some((m) => m.id === a.meetingId) && (admin || a.slug === member?.slug)), ahead)).catch(lost('myAsks', []));
+  // The chair's review page: the chair (by seat) and Board's admins
+  // (read only for whoever it's for: the chair and Board's admins)
+  const [review, reviewShut] = !(admin || member?.seat === 'chair') ? [null, null] : await (async () => {
+    const on = asksMode(await readSettings(env.DB)) === 'on';
+    const r = admin || (member?.seat === 'chair' && on) ? await reviewFor(env, { meetings, today }) : null;
+    // …and when it isn't open, why, so a link to it says the true reason (only to them)
+    return [r, !r && (admin || member?.seat === 'chair') ? await reviewShutFor(env, { meetings, today, on: admin || on }) : null];
+  })().catch(lost('review', [null, null]));
+  return {
+    review,
+    reviewShut,
+    lineNotes: notes,
+    myAsks: rows.map((a) => ({ meetingId: a.meetingId, itemId: a.itemId, due: a.due, status: a.status === 'asked' && Date.parse(a.due) <= Date.now() ? 'late' : a.status === 'asked' ? 'asked' : a.status, title: a.title, ...(admin ? { name: a.name } : {}) })),
+    presenting,
+    ...(Object.keys(unread).length ? { unread } : {}),
+  };
 }
 
 /** What Board and Automations show: the next meeting's asks, the chair's review, and the last run */

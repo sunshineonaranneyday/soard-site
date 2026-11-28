@@ -12,16 +12,25 @@
  * POST { action: 'renew' }                     another year, when the term is near its end
  * POST { action: 'activity', events, touch }   what they looked at (../../public/admin/board/activity.js)
  * Only an advisor answers, signs or introduces: someone looking on their behalf has no seat here.
+ * Each of their writes lands at the address they have as it's written, found by the email they signed in with, never
+ * the address read when the request began (./_member-write.js; Advisory Board QA round 21), and the notice to whoever
+ * runs the group names whose record it landed on, as that same write found them (Advisory Board QA round 22: never read
+ * again by the record's address afterwards, which during a swap of two addresses was the other person), and a renewal's
+ * date is the term that same write saved (round 23: ./_advisory.js termWritten).
  */
 
 import { whoIs, answerAsk, addIntro, requestHost, signDoc, renew, getSettings } from './_advisory.js';
 import { advisoryPortalData } from './_advisory-portal.js';
-import { noticeLead } from './_advisory-mail.js';
+import { leadNotice, sendNotice } from './_advisory-mail.js';
 import { noteGet, noteEvents } from './_board-activity.js';
+import { PEOPLE_DOWN, PEOPLE_DOWN_SENT, SIGN_IN_DOWN } from './_board-roles.js';
 
 const fail = (error, status = 400, extra = {}) => Response.json({ ok: false, error, ...extra }, { status });
 const fromError = (e) => {
-  if (e.status && e.status < 500) return fail(e.message, e.status, e.changed ? { changed: true } : {});
+  // (a 503 is ours and in words: a read of who's signed in didn't answer, said with Try again, never "not for you")
+  if (e.status && (e.status < 500 || (e.status === 503 && e.unread))) return fail(e.message, e.status, e.changed ? { changed: true } : {});
+  // (a change of their web address still moving their records: nothing written, said in words: ./_member-write.js)
+  if (e.moving) return fail(e.message, 503, { moving: true });
   console.error('[advisory]', e?.message || e);
   return Response.json({ ok: false, error: 'That didn’t go through. Try again in a moment.' }, { status: 500 });
 };
@@ -34,7 +43,10 @@ export async function onRequestGet(context) {
     if (!w) return fail(REFUSED, 403);
     if (w.kind === 'advisor') await later(context, noteGet(context.env, w, context.request));
     return Response.json(await advisoryPortalData(context.env, w), { headers: { 'Cache-Control': 'no-store' } });
-  } catch (e) { return fromError(e); }
+  } catch (e) {
+    // (the page's read of People that didn't answer: the sign-in's words with Try again, never a page of nobody: round 10)
+    return fromError(e?.unread && [PEOPLE_DOWN, PEOPLE_DOWN_SENT].includes(e.message) ? Object.assign(e, { message: SIGN_IN_DOWN }) : e);
+  }
 }
 
 export async function onRequestPost(context) {
@@ -49,27 +61,33 @@ export async function onRequestPost(context) {
       return Response.json({ ok: true });
     }
     if (!w.answers) return fail('Only an Advisory Board member can do this', 403);
+    // The notice to whoever runs the group is owed in the member's own write (./_advisory-mail.js leadNotice), naming them
+    // as that write found them; it's sent once the write is done, and the heartbeat sends it if that send can't
+    // (Advisory Board QA round 25: sent after the write, a send that failed lost it)
     switch (body.action) {
       case 'answer': {
-        const mine = await answerAsk(env.DB, String(body.askId || ''), w.slug, { answer: body.answer, note: body.note });
-        if (mine.answer === 'yes') await later(context, noticeLead(env, { kind: 'answer', who: w, askId: body.askId, note: mine.note }));
+        const { slug, name, notice, ...mine } = await answerAsk(env.DB, String(body.askId || ''), w, { answer: body.answer, note: body.note }, {
+          notice: (me, a) => leadNotice('answer', { name: me.person.name, note: a.note, ref: `${a.askId}:${me.slug}:${a.at}` }) });
+        if (notice) await later(context, sendNotice(env, notice));
         return Response.json({ ok: true, mine });
       }
       case 'intro': {
-        const intro = await addIntro(env.DB, w.slug, body);
-        await later(context, noticeLead(env, { kind: 'intro', who: w, intro }));
+        // (its id is the page's, made once for the form: pressed again, the one made, never a second, ./_advisory.js)
+        const intro = await addIntro(env.DB, w, body, { notice: (me, x) => leadNotice('intro', { name: me.person.name, intro: x, ref: x.id }) });
+        await later(context, sendNotice(env, `notice:intro:${intro.id}`));
         return Response.json({ ok: true, intro: { id: intro.id, name: intro.name, company: intro.company, status: intro.status, at: intro.at, updatedAt: intro.updatedAt } });
       }
       case 'host': {
-        const hosted = await requestHost(env.DB, w.slug, body);
-        await later(context, noticeLead(env, { kind: 'host', who: w, hosted }));
+        const hosted = await requestHost(env.DB, w, body, { notice: (me, x) => leadNotice('host', { name: me.person.name, hosted: x, ref: x.id }) });
+        await later(context, sendNotice(env, `notice:host:${hosted.id}`));
         return Response.json({ ok: true, hosted: { id: hosted.id, title: hosted.title, status: hosted.status, when: hosted.when, note: '' } });
       }
       case 'sign':
         return Response.json({ ok: true, signed: await signDoc(env.DB, String(body.docId || ''), w, body.name, { version: body.version }) });
       case 'renew': {
-        const term = await renew(env.DB, w.slug, await getSettings(env.DB));
-        await later(context, noticeLead(env, { kind: 'renew', who: w, term }));
+        const { landedOn, notice, ...term } = await renew(env.DB, w, await getSettings(env.DB), {
+          notice: (me, t) => leadNotice('renew', { name: me.person.name, term: t, ref: `${me.slug}:${t.ends}` }) });
+        if (notice) await later(context, sendNotice(env, notice));
         return Response.json({ ok: true, term });
       }
       default: return fail('Unknown action');

@@ -14,14 +14,14 @@
  */
 
 import {
-  whoIs, getSettings, saveSettings, listAsks, saveAsk, putAskOut, closeAsk, deleteAsk, answersTo, listWishes, saveWish, deleteWish, listIntros, setIntroStatus,
-  listHosted, setHosted, setHostedLink, allTerms, setTerm, listDocs, saveDoc, deleteDoc, signatures, missingEmails, isId, webLink, DOC_KINDS, INTRO_STATUSES, INTRO_HELP, HOSTED_STATUSES, GROUP_ADDRESS, SHELVES } from './_advisory.js';
-import { activeAdvisors, peopleRows, readState, signInWhy } from './_board-roles.js';
+  whoIs, getSettings, saveSettings, leadNamed, listAsks, saveAsk, closeAsk, deleteAsk, answersTo, listWishes, saveWish, deleteWish, listIntros,
+  listHosted, setHostedLink, allTerms, setTerm, listDocs, saveDoc, deleteDoc, signatures, missingEmails, isId, webLink, DOC_KINDS, INTRO_STATUSES, INTRO_HELP, HOSTED_STATUSES, GROUP_ADDRESS, SHELVES } from './_advisory.js';
+import { activeAdvisors, peopleRows, readState, signInWhy, asSend, PEOPLE_DOWN, PEOPLE_DOWN_SENT, SIGN_IN_DOWN } from './_board-roles.js';
 import { putFile, deleteFile, boardFileProblem } from './_board.js';
 import { logAudit } from './_audit.js';
 import { moneyView, goalNow, creditGift, uncreditGift, matchPage, findGifts, campaignFromUrl, campaignExists, sameLink } from './_advisory-money.js';
 import { pickableKids, pickKid, clearKid, kidCard } from './_advisory-sponsor.js';
-import { sendAsk, sendIntroUpdate, sendHostUpdate, sendWelcome, sendWelcomeTo, mailLog, welcomedSlugs, welcomeRecords, welcomeOf } from './_advisory-mail.js';
+import { askPress, statusPress, sendWelcome, sendWelcomeTo, mailLog, welcomedSlugs, welcomeRecords, welcomeOf } from './_advisory-mail.js';
 import { adminMeetings, meetingAction } from './_advisory-meetings.js';
 import { advisoryBits, sharableBoardDocs } from './_board.js';
 import { boardPapers } from './_advisory-portal.js';
@@ -91,7 +91,9 @@ export async function onRequestGet(context) {
       adminMeetings(env), pickableKids(env), mailLog(env.DB).catch(() => []), welcomeRecords(env.DB),
     ]);
     const nameOf = (slug) => people.find((p) => p.slug === slug)?.name || '';
-    const withAnswers = await Promise.all(asks.map(async (a) => ({ ...a, mailed: log.some((l) => l.kind === 'ask' && l.id === a.id && l.sent > 0), answers: (await answersTo(env.DB, a.id)).map((r) => ({ ...r, name: nameOf(r.slug) })) })));
+    // (mailed: its emails claimed, by the write that marked it emailed, whether they've all gone yet or not: the card
+    // never offers to email an ask that went or is owed. An ask emailed before that mark was kept: its log line)
+    const withAnswers = await Promise.all(asks.map(async (a) => ({ ...a, mailed: !!a.mailed || log.some((l) => l.kind === 'ask' && l.id === a.id && l.sent > 0), answers: (await answersTo(env.DB, a.id)).map((r) => ({ ...r, name: nameOf(r.slug) })) })));
     return Response.json({
       ok: true,
       me: { kind: w.kind, name: w.name || '' },
@@ -116,11 +118,15 @@ export async function onRequestGet(context) {
       mail: log,
       welcomed: await welcomedSlugs(env.DB),
     }, { headers: { 'Cache-Control': 'no-store' } });
-  } catch (e) { return fromError(e); }
+  } catch (e) {
+    // (the page's read of People that didn't answer: the sign-in's words with Try again, never Members of nobody: round 10)
+    return fromError(e?.unread && [PEOPLE_DOWN, PEOPLE_DOWN_SENT].includes(e.message) ? Object.assign(e, { message: SIGN_IN_DOWN }) : e);
+  }
 }
 
 export async function onRequestPost(context) {
   const { env, request } = context;
+  let sending = false;
   try {
     const { w, by, refused } = await gate(context);
     if (refused) return refused;
@@ -149,6 +155,8 @@ export async function onRequestPost(context) {
     }
     let body = {};
     try { body = await request.json(); } catch { return fail('Expected JSON'); }
+    // (an email or an invite: People not answering is said as nothing sent)
+    sending = /^(send|email)-/.test(String(body.action || ''));
     const id = String(body.id || '');
     const settings = await getSettings(env.DB);
     switch (body.action) {
@@ -158,9 +166,8 @@ export async function onRequestPost(context) {
         const patch = Object.fromEntries(['goal', 'termStart', 'termEnd', 'emails', 'campaignId', 'campaignUrl'].filter((k) => k in s).map((k) => [k, s[k]]));
         if ('lead' in s && s.lead !== settings.lead) {
           if (w.kind !== 'admin') return fail('Only Peter or Holly can change who runs the group', 403);
-          const person = (await peopleRows(env.DB)).find((p) => p.slug === s.lead && p.group === 'board' && p.status === 'active');
-          if (!person) return fail('Pick an active board member');
-          patch.lead = person.slug;
+          // (an active board member at that address now, else true words for what happened: ./_advisory.js leadNamed)
+          patch.lead = await leadNamed(env.DB, s.lead);
         }
         // The group's campaign, as Zeffy has it. An address Zeffy lists decides the ID, so a new address never keeps an old
         // campaign's ID; an ID sent for an address Zeffy doesn't list is checked with Zeffy; a cleared address unlinks.
@@ -193,7 +200,9 @@ export async function onRequestPost(context) {
             else patch.campaignId = '';
           }
         }
-        const next = await saveSettings(env.DB, patch);
+        // (who runs the group named only while that board member is at that address on People, else the role's own
+        // words: ./_advisory.js saveSettings)
+        const next = await saveSettings(env.DB, patch, patch.lead ? { naming: patch.lead, as: 'lead' } : {});
         await audit(context, by, 'updated', 'Advisory settings');
         return Response.json({ ok: true, settings: next });
       }
@@ -201,31 +210,32 @@ export async function onRequestPost(context) {
       case 'send-ask': {
         // The switch as it stands now, not as this screen last saw it: nobody emails the group by surprise
         if (settings.emails && body.emailsOk !== true) return Response.json({ ok: false, emails: true, error: 'Emails are on, so this will email every Advisory Board member.' }, { status: 409 });
-        const ask = await putAskOut(env.DB, id);
-        const sent = settings.emails ? await sendAsk(env, ask) : { off: true };
-        await audit(context, by, 'updated', `Advisory ask out: ${ask.title}`);
-        return Response.json({ ok: true, ask, sent });
+        // Put out, and with the emails on its email owed to each member, in one write; then they go, each once
+        // (./_advisory-mail.js askPress): a failure after that write is said as what was done, never as a refusal
+        const r = await askPress(env, id, { emails: settings.emails });
+        await audit(context, by, 'updated', `Advisory ask out: ${r.ask.title}`);
+        return Response.json({ ok: true, ask: r.ask, sent: r.sent, said: r.said });
       }
       case 'email-ask': {
-        // One that went out while emails were off, or whose send failed
-        const ask = (await listAsks(env.DB)).find((a) => a.id === id);
-        if (!ask?.sentAt || ask.closedAt) return fail('That ask isn’t out', 409);
-        return Response.json({ ok: true, sent: await sendAsk(env, ask) });
+        // One that went out while emails were off: the same write and sends, the ask left out as it is
+        // (the switch as it stands now: off, nothing goes)
+        const r = await askPress(env, id, { emails: settings.emails, out: false });
+        return Response.json({ ok: true, sent: r.sent, said: r.said });
       }
       case 'close-ask': await closeAsk(env.DB, id); return Response.json({ ok: true });
       case 'delete-ask': await deleteAsk(env.DB, id); await audit(context, by, 'deleted', 'Advisory ask'); return Response.json({ ok: true });
       case 'save-wish': return Response.json({ ok: true, wish: await saveWish(env.DB, body.wish || {}, { by }) });
       case 'delete-wish': await deleteWish(env.DB, id); return Response.json({ ok: true });
       case 'intro-status': {
-        const { intro, changed } = await setIntroStatus(env.DB, id, body, { by });
-        const sent = changed && settings.emails ? await sendIntroUpdate(env, intro) : null;
-        return Response.json({ ok: true, intro, sent });
+        // The status and the member's update email owed with it, in one write, its reads before (./_advisory-mail.js
+        // statusPress): a failure after the write is said as what was done, and the email goes once
+        const r = await statusPress(env, 'intro', id, body, { by, settings });
+        return Response.json({ ok: true, intro: r.record, sent: r.sent, said: r.said });
       }
       case 'hosted-status': {
-        const { hosted, changed } = await setHosted(env.DB, id, body, { by });
-        const sent = changed && settings.emails ? await sendHostUpdate(env, hosted) : null;
-        await audit(context, by, 'updated', `Advisory fundraiser ${hosted.status}: ${hosted.title}`);
-        return Response.json({ ok: true, hosted, sent });
+        const r = await statusPress(env, 'hosted', id, body, { by, settings });
+        await audit(context, by, 'updated', `Advisory fundraiser ${r.record.status}: ${r.record.title}`);
+        return Response.json({ ok: true, hosted: r.record, sent: r.sent, said: r.said });
       }
       case 'hosted-link': {
         // Only its Zeffy page (Site Config → Zeffy): no status change, so no email to the member who hosts it
@@ -291,5 +301,5 @@ export async function onRequestPost(context) {
       default:
         return await meetingAction(context, { action: body.action, body, by, w });
     }
-  } catch (e) { return fromError(e); }
+  } catch (e) { return fromError(sending ? asSend(e) : e); }
 }

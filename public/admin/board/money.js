@@ -8,7 +8,8 @@
  */
 
 import { h, htm, useState, useEffect } from '../vendor.js';
-import { money, shortDate, todayEastern, unzip } from '../board-shared.js';
+import { money, todayEastern, unzip } from '../board-shared.js';
+import { nbw, shortDate } from './parts.js';
 
 const html = htm.bind(h);
 
@@ -25,13 +26,137 @@ export const compact = (n) => {
   const a = Math.abs(n);
   // (no minus on what rounds to nothing: "$0", never "−$0")
   const s = n <= -0.5 ? '−' : '';
-  return a >= 1e9 ? `${s}$${(a / 1e9).toFixed(a >= 1e10 ? 1 : 2).replace(/\.?0+$/, '')}B` : a >= 1e6 ? `${s}$${(a / 1e6).toFixed(a >= 1e7 ? 1 : 2).replace(/\.?0+$/, '')}M` : a >= 1e4 ? `${s}$${Math.round(a / 1e3)}K` : `${s}${money(a)}`;
+  if (a < 1e4) return `${s}${money(a)}`;
+  // Rounded to the step its unit is said at, which can carry it to the next unit: $999,700 is "$1M", $999,950,000
+  // "$1B", never "$1000K" or "$1000M" (Board QA round 11)
+  const units = [['K', 1e3, () => 0], ['M', 1e6, (x) => (x >= 10 ? 1 : 2)], ['B', 1e9, (x) => (x >= 10 ? 1 : 2)]];
+  let u = a >= 1e9 ? 2 : a >= 1e6 ? 1 : 0;
+  let said = '';
+  for (; u < units.length; u++) {
+    const [, size, places] = units[u];
+    const x = a / size;
+    said = x.toFixed(places(x));
+    if (Number(said) < 1000 || u === units.length - 1) break;
+  }
+  return `${s}$${said.includes('.') ? said.replace(/\.?0+$/, '') : said}${units[u][0]}`;
 };
 /**
  * An amount as a figure (the money's tiles): whole dollars with a true minus, "−$48,210"; from $10M up the short
  * form, "$1.4B", so a figure always fits its tile
  */
 export const amount = (n) => (typeof n !== 'number' || !Number.isFinite(n) ? '' : Math.abs(n) >= 1e7 ? compact(n) : `${n <= -0.5 ? '−' : ''}${money(Math.abs(n))}`);
+// (the step compact rounds an amount to: whole dollars under $10K, thousands under $1M, then $10K, $100K...)
+const stepOf = (v) => { const a = Math.abs(v); return a >= 1e10 ? 1e8 : a >= 1e9 ? 1e7 : a >= 1e7 ? 1e5 : a >= 1e6 ? 1e4 : a >= 1e4 ? 1e3 : 1; };
+/** An amount already rounded to `step`, said at that step: compact's own words when they say it exactly */
+function atStep(v, step) {
+  const own = stepOf(v);
+  if (Math.round(v / own) * own === v) return compact(v);
+  const s = v < 0 ? '−' : '';
+  const a = Math.abs(v);
+  if (step < 1e3) return `${s}${money(a)}`;
+  if (step < 1e4) return `${s}$${(a / 1e3).toLocaleString('en-US')}K`;
+  return `${s}$${(a / 1e6).toFixed(Math.max(0, 6 - Math.round(Math.log10(step))))}M`;
+}
+/**
+ * An amount as the page writes it, to the dollar: what money() shows ($45.50 is "$46", half a dollar away from zero),
+ * its sign kept. Real money has cents (Mercury's balances, QuickBooks' figures: Board QA round 12), so a figure worked
+ * out from others on the page is worked out from them as written (./lessWritten), never from their cents
+ */
+export const asWritten = (n) => (typeof n === 'number' && Number.isFinite(n) ? (n < 0 ? -1 : 1) * Math.round(Math.round(Math.abs(n) * 100) / 100) || 0 : n);
+/** One figure less another, as both are written (revenue less expenses is the net: $1,656,049 less $980,000 is $676,049) */
+export const lessWritten = (a, b) => (typeof a === 'number' && typeof b === 'number' ? asWritten(a) - asWritten(b) : null);
+/**
+ * Parts rounded to `step` (whole dollars unless said) so they add up to their total written the same way: each rounded
+ * down, then the largest remainders up (a tie to the first) until they make it. The total is `total` as it's written
+ * when the parts can make it so (it's theirs, give or take their cents), else their own sum's. Board QA round 12: with
+ * cents, Operating $312,500.49 and Reserve $62,500.49 read "$312,500" and "$62,500" beside "$375,001" → the parts'
+ * amounts, in order
+ */
+export function addingUp(values, { total = null, step = 1 } = {}) {
+  const vals = (values || []).map((v) => (Number.isFinite(Number(v)) ? Number(v) : 0));
+  if (!vals.length) return [];
+  // (in cents, so no part's float noise moves a remainder)
+  const per = Math.round(step * 100);
+  const cents = vals.map((v) => Math.round(v * 100));
+  const out = cents.map((c) => Math.floor(c / per));
+  // (what's over each one's step, in whole cents: two that are the same tie, the first first)
+  const rest = cents.map((c, i) => c - out[i] * per);
+  const floor = out.reduce((t, f) => t + f, 0);
+  const rounds = (c) => (c < 0 ? -1 : 1) * Math.round(Math.abs(c) / per);
+  const own = rounds(cents.reduce((t, c) => t + c, 0));
+  const want = typeof total === 'number' && Number.isFinite(total) ? rounds(Math.round(total * 100)) : own;
+  let left = (want - floor >= 0 && want - floor <= vals.length ? want : own) - floor;
+  const order = rest.map((r, i) => [r, i]).sort((x, y) => y[0] - x[0] || x[1] - y[1]);
+  for (const [, i] of order) { if (left <= 0) break; out[i] += 1; left -= 1; }
+  return out.map((n) => n * step);
+}
+/**
+ * Parts said rounded that add up to their total said the same way (QA round 7: "$375,000 / Operating $313K · Reserve
+ * $63K", which reads as $376K): each at the step the smallest of them is said at (./compact), rounded by the largest
+ * remainder (./addingUp), so they sum to their total (`total`, as it's written beside them) rounded to that step,
+ * never a dollar off it → each one's words, in order
+ */
+export function partsAddingUp(values, { total = null } = {}) {
+  const vals = (values || []).map((v) => (Number.isFinite(Number(v)) ? Number(v) : 0));
+  if (!vals.length) return [];
+  const step = Math.min(...vals.map(stepOf));
+  return addingUp(vals, { total, step }).map((n) => atStep(n, step));
+}
+/**
+ * What a meeting's money, Financials and search say of the year's money that never left the bank, in expenses: "in kind
+ * and depreciation" when more went out that way than came in as gifts in kind (QuickBooks' non-cash expenses, its
+ * NON_CASH accounts: in kind, donated, depreciation, amortization; in kind is taken in and used at the same value), "in
+ * kind" when it's the in kind alone. One name everywhere (Board QA round 12: the tile said $228K "in kind", $8K of it
+ * depreciation, beside "in kind and depreciation" on the same page). `k`: { given, used } (./yearFigures inKind)
+ */
+export const nonCashName = (k) => (k && k.used >= 0.5 && !(k.given >= 0.5 && Math.round(k.used) <= Math.round(k.given)) ? 'in kind and depreciation' : 'in kind');
+/** The same for a year of QuickBooks (numbers.books, or its lastYear): its expenses' non-cash, by what it gave in kind */
+export const nonCashOf = (b) => nonCashName({ given: inKindOf(b?.sources), used: typeof b?.nonCash === 'number' ? b.nonCash : 0 });
+/**
+ * The end of a period that runs to `through` (a day), as the page says it: this month's to its day, so far ("through
+ * November 23"), a month that's over by its name ("through October"). Board QA round 12: Mercury's year on the
+ * meeting's tile said "through November" on November 23, where Financials said the day
+ */
+export function throughWords(through, today = todayEastern()) {
+  const d = String(through || '');
+  if (!/^\d{4}-\d{2}/.test(d)) return '';
+  const month = new Date(`${d.slice(0, 7)}-15T12:00:00Z`).toLocaleDateString('en-US', { month: 'long', timeZone: 'UTC' });
+  return d.slice(0, 7) === String(today || '').slice(0, 7) && /^\d{4}-\d{2}-\d{2}/.test(d) ? `through ${month} ${Number(d.slice(8, 10))}` : `through ${month}`;
+}
+/**
+ * A budget sheet's year, from its heading or its name: "FY2026", "FY 2026", "FY26" and "FY'26" (the fiscal year ending
+ * in 2026, said "FY2026"), a two-year span, "2025-26", "2025/2026", "2025–2026", "FY 2025-26" and "FY25-26" (said
+ * "2025-26"), or a calendar year ("2026 Budget"). A span is read as that span before any single year in it is tried
+ * (Board QA round 13: "FY 2025-26 Budget" and "FY25-26" read as FY2025, the "FY 2025" in them). → { year: the year it
+ * ends in, label: its fiscal name ('' for a calendar year) }, both '' when none can be read (Board QA round 12: "FY2026
+ * Budget" read as no year, the tiles' year blank and the heading "against its budget")
+ */
+export function sheetYear(...texts) {
+  for (const t of texts) {
+    const s = String(t ?? '');
+    // (a span: its two years one after the other, the second written in full or by its last two digits; after "FY" the
+    // first can be two digits too, "FY25-26". "FY" as a word of its own, a file's name's underscores apart: "Budget_FY26")
+    for (const re of [/(?<![a-z0-9])FY[\s_]?['‘’]?(\d{4}|\d{2})\s*[-‐‑–—/]\s*['‘’]?(\d{4}|\d{2})(?!\d)/i, /(?<!\d)(20\d{2})\s*[-‐‑–—/]\s*(20\d{2}|\d{2})(?!\d)/]) {
+      const span = s.match(re);
+      if (!span) continue;
+      const start = span[1].length === 2 ? `20${span[1]}` : span[1];
+      const end = span[2].length === 2 ? `${start.slice(0, 2)}${span[2]}` : span[2];
+      if (Number(end) === Number(start) + 1) return { year: end, label: `${start}-${end.slice(2)}` };
+    }
+    const fy = s.match(/(?<![a-z0-9])FY[\s_]?['‘’]?(\d{4}|\d{2})(?!\d)/i);
+    if (fy) { const y = fy[1].length === 2 ? `20${fy[1]}` : fy[1]; return { year: y, label: `FY${y}` }; }
+    const one = s.match(/(?<!\d)(20\d{2})(?!\d)/);
+    if (one) return { year: one[1], label: '' };
+  }
+  return { year: '', label: '' };
+}
+/**
+ * The budget card's heading: "2026 against its budget", "FY2026 against its budget"; with no year the sheet says, a
+ * whole sentence in its own case, never a fragment or a year guessed (Board QA round 12: "against its budget")
+ */
+export const budgetHeading = (year) => (year ? `${year} against its budget` : 'The budget, against what’s come in');
+/** A year's figure as a tile names it: "2026 revenue", "FY2026 expenses", or "Revenue" with no year to say (never a guess) */
+export const yearLabel = (yr, word) => (yr ? `${yr} ${word}` : word.replace(/^./, (c) => c.toUpperCase()));
 function balanceSheet(data, upTo = '') {
   return data.meetings.filter((m) => !upTo || m.date <= upTo).flatMap((m) => m.files.filter((f) => f.kind === 'financials' && isExcel(f) && /financial position|balance sheet/i.test(f.name)).map((f) => ({ f, m })))
     .sort((a, b) => b.m.date.localeCompare(a.m.date) || String(b.f.at || '').localeCompare(String(a.f.at || '')))[0] || null;
@@ -71,9 +196,11 @@ function readCash(data, upTo = '') {
     if (totalAt < 0 || typeof rows[totalAt][1] !== 'number') return null;
     const accounts = head >= 0 ? rows.slice(head + 1, totalAt).filter((r2) => typeof r2[1] === 'number').map((r2) => ({ name: accountName(r2[0]), balance: r2[1], prior: typeof r2[2] === 'number' ? r2[2] : null })) : [];
     return { total: rows[totalAt][1], prior: typeof rows[totalAt][2] === 'number' ? rows[totalAt][2] : null, asOf: asOf[0] || '', priorAsOf: asOf.find((x, i) => i > 0 && x !== asOf[0]) || '', accounts, meeting: src.m, file: src.f };
-  })().catch(() => null));
+  })().catch(() => null).then((v) => { cashRead.set(src.f.id, v); return v; }));
   return cashOnce.get(src.f.id);
 }
+// (each balance sheet's cash once it's read, for what can't wait for it: ./cashKnown)
+const cashRead = new Map();
 function useCash(data, upTo = '') {
   const [cash, setCash] = useState(undefined);
   useEffect(() => { let on = true; readCash(data, upTo).then((c) => { if (on) setCash(c); }); return () => { on = false; }; }, [upTo]);
@@ -125,6 +252,36 @@ export function booksCash(data, b) {
     months: typeof b.monthsOfCash === 'number' ? b.monthsOfCash : null, perMonth: b.perMonth || null,
   };
 }
+/**
+ * Each bank account's figure as the page writes it, to the dollar: decided once, over every account, so they add up to
+ * the cash as it's written (./addingUp). Every place that draws an account takes its figure from here (the cash card's
+ * lines and search, ./cashLines; the meeting's money tile, its slide and Print, ./moneyTiles), so an account is one
+ * amount wherever it's drawn (Board QA round 13: each place rounded its own grouping, and Reserve's $62,500.49 was
+ * "$62,500" on Financials and "$62,501" on the meeting's tile) → [whole dollars, in the accounts' order]
+ */
+export const accountsSaid = (cash) => addingUp((cash?.accounts || []).map((a) => (typeof a.balance === 'number' && Number.isFinite(a.balance) ? a.balance : 0)), { total: cash?.total ?? null });
+/**
+ * The cash card's lines, one list for the card (./portal.js CashCard) and the search (./figures.js): with two or more
+ * accounts, each one holding at least 1% of the cash by its name (#cash-a<its place among the accounts>), and beside
+ * five or more the smaller ones together on one line (#cash-a-rest), each account as it's written everywhere
+ * (./accountsSaid) and the smaller ones together the sum of theirs, so the lines add up to the cash as it's written. An
+ * account below zero is never among the smaller ones: it's a line of its own, by its name, its minus said (`over`), as
+ * the meeting's tile says it (Board QA round 13: PayPal's −$700 was netted into "the smaller accounts together"). One
+ * account is the cash itself: no lines. Board QA round 12: one account and four small ones drew no lines at all while
+ * search sent "the smaller accounts together" to a line never drawn → [{ id, k, name, names, balance, said, rest, over }]
+ */
+export function cashLines(cash) {
+  const each = accountsSaid(cash);
+  const held = (cash?.accounts || []).map((a, i) => ({ a, i, said: each[i] })).filter(({ a }) => typeof a.balance === 'number' && Math.abs(a.balance) >= 0.005);
+  if (held.length < 2) return [];
+  const small = held.length > 4 ? held.filter(({ a }) => a.balance > 0 && a.balance < cash.total * 0.01) : [];
+  // (a single small one is a line of its own, by its name: "together" takes two)
+  const together = small.length > 1 ? small : [];
+  return [
+    ...held.filter((x) => !together.includes(x)).map(({ a, i, said }) => ({ id: `cash-a${i}`, k: `cash:${a.bank || ''}:${a.name}`, name: a.name || 'Account', names: [a.name || 'Account'], balance: a.balance, said, rest: false, over: said < 0 })),
+    ...(together.length ? [{ id: 'cash-a-rest', k: 'cash:small', name: andText(together.map(({ a }) => a.name || 'Account')), names: together.map(({ a }) => a.name || 'Account'), balance: together.reduce((t, { a }) => t + a.balance, 0), said: together.reduce((t, x) => t + x.said, 0), rest: true, over: false }] : []),
+  ];
+}
 /** 16.8 → "17", 8.46 → "8.5": months of cash, to a tenth under ten; what rounds to none (or less) "Under a month" */
 export const monthsText = (m) => { const r = m >= 10 ? Math.round(m) : Math.round(m * 10) / 10; return r > 0 ? String(r) : 'Under a month'; };
 /** The same in a sentence: "Under a month", "1 month", "8.5 months" (the board page's "… of spending") */
@@ -160,6 +317,22 @@ function cashToShow(live, sheet, books = null) {
   if (!live) return sheet;
   return !sheet || live.total >= sheet.total * 0.5 ? live : sheet;
 }
+/**
+ * The cash as the board shows it (./useCashNow), when it can be said now: the banks', QuickBooks', or the balance
+ * sheet's once it's been read (it's asked for meanwhile); null till then. For what can't wait on it (the search)
+ */
+export function cashKnown(data) {
+  const src = balanceSheet(data);
+  const sheet = !src ? null : cashRead.has(src.f.id) ? cashRead.get(src.f.id) : undefined;
+  if (sheet === undefined) readCash(data);
+  return cashToShow(liveCash(data), sheet, booksCash(data, data.numbers?.books)) || null;
+}
+/**
+ * Whether a row of month-end cash (data.cashHistory: the heartbeat's, or QuickBooks' months) is this month's, still
+ * under way: its balance is so far this month, never a month's end, wherever it's shown (Board QA round 11: Month-end
+ * balances and search called November's on November 23 "at the month's end")
+ */
+export const monthSoFar = (r, today = todayEastern()) => !!r?.month && String(r.month) === String(today || '').slice(0, 7);
 /** "Nov 2, 2026" → "Nov 2", the month and day never apart on two lines */
 export const shortAsOf = (s) => String(s || '').replace(/, \d{4}$/, '').replace(/^([A-Za-z]{3,9}\.?) (\d)/, '$1\u00a0$2');
 
@@ -188,10 +361,13 @@ function readBudget(data, upTo = '') {
       const r = grid.find((x) => re.test(label(x)));
       return r && typeof r[bCol] === 'number' && typeof r[aCol] === 'number' ? { budget: r[bCol], actual: r[aCol] } : null;
     };
+    // Its year, from the budget's heading, else the sheet's title above it, else the file's name (./sheetYear): the year
+    // it ends in, and its own name for it when that's a fiscal year ("FY2027", "2026-27")
+    const yr = sheetYear(grid[head][bCol], ...grid.slice(0, head).flat().filter((c) => typeof c === 'string'), src.f.name);
     const out = {
-      year: (String(grid[head][bCol]).match(/\b20\d{2}\b/) || [])[0] || '',
-      // The budget's own name for its year when it says one ("FY2027", "2026-27"), else its calendar year
-      label: (String(grid[head][bCol]).match(/\bFY\s?'?\d{2,4}\b|\b20\d{2}\s*[-–/]\s*(?:20)?\d{2}\b/i) || [])[0]?.replace(/\s+/g, '') || '',
+      // (as the tiles and the heading say it, its fiscal name when it has one; `calYear` the year it ends in)
+      year: yr.label || yr.year, calYear: yr.year,
+      label: yr.label,
       asOf: String(grid[head][aCol]).replace(/^actual\s*(as of\s*)?/i, '').trim(),
       revenue: line(/^(revenue total|total revenue|total income)\b/i),
       expenses: line(/^(total expenses|expense total|expenses total)\b/i),
@@ -199,8 +375,24 @@ function readBudget(data, upTo = '') {
       meeting: src.m, file: src.f,
     };
     return out.revenue || out.expenses ? out : null;
-  })().catch(() => null));
+  })().catch(() => null).then((v) => { budgetRead.set(src.f.id, v); return v; }));
   return budgetOnce.get(src.f.id);
+}
+// (each budget sheet once it's read, for what can't wait on it: ./budgetKnown)
+const budgetRead = new Map();
+/**
+ * The year against its budget as the board page shows it (./useBudget), when it can be said now: QuickBooks' own
+ * budget, or the packet's sheet once it's been read (it's asked for meanwhile: undefined till then). For what can't wait
+ * on it (the search: ./figures.js)
+ */
+export function budgetKnown(data) {
+  const books = booksFor(data);
+  const own = booksBudget(books);
+  if (own) return withBooks(own, books);
+  const src = budgetSheetOf(data);
+  if (!src) return withBooks(null, books);
+  if (!budgetRead.has(src.f.id)) { readBudget(data); return undefined; }
+  return withBooks(budgetRead.get(src.f.id), books);
 }
 
 // The year so far from QuickBooks itself (numbers.books, read hourly once it's connected), for today and meetings
@@ -218,9 +410,11 @@ function sameYear(sheet, books) {
     const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     return day >= books.from && day <= books.through;
   }
-  return (sheet.year || String(sheet.meeting?.date || '').slice(0, 4)) === books.year;
+  return (sheet.calYear || sheet.year || String(sheet.meeting?.date || '').slice(0, 4)) === books.year;
 }
-const less = (a, b) => (typeof a === 'number' && typeof b === 'number' ? Math.round((a - b) * 100) / 100 : null);
+// (one figure less another as both are written, to the dollar: what's worked out from figures on the page adds up with
+// them as they read, Board QA round 12)
+const less = lessWritten;
 /**
  * The year's expenses the way SOARD's budget counts them: QuickBooks' less what never left the bank (the in-kind gifts
  * it takes in and uses at the same value, and depreciation: numbers.books.nonCash). A read from before it kept that
@@ -233,6 +427,57 @@ export const spentOf = (books) => (typeof books?.nonCash === 'number' ? less(boo
  */
 /** The year's in-kind gifts among its revenue (QuickBooks' categories, ./mixOf) */
 const inKindOf = (sources) => (sources || []).filter((x) => x.key === 'inkind').reduce((t, x) => t + x.amount, 0);
+/**
+ * The year so far as three figures that add up, the way the figures above them count it (./withBooks): revenue
+ * without its in-kind gifts, expenses without what never left the bank (in kind, depreciation: ./spentOf), and the net
+ * between the two; last year's same days the same way. A read from before the books kept what never left the bank
+ * gives QuickBooks' own three. → { revenue, expenses, net, last: { revenue, expenses, net } | null, inKind: { given,
+ * used } | null, books: { revenue, expenses, net } (QuickBooks' own, in kind in) }
+ */
+export function yearFigures(books) {
+  const ly = books?.lastYear || null;
+  // (each net the revenue less the expenses beside it, as written: QuickBooks' own Net Income only without them)
+  const netOf = (x) => (typeof x?.revenue === 'number' && typeof x?.expenses === 'number' ? less(x.revenue, x.expenses) : typeof x?.net === 'number' ? x.net : null);
+  const own = { revenue: books?.revenue ?? null, expenses: books?.expenses ?? null, net: netOf(books) };
+  const lyNet = netOf;
+  if (typeof books?.nonCash !== 'number') {
+    return { ...own, last: ly ? { revenue: ly.revenue ?? null, expenses: ly.expenses ?? null, net: lyNet(ly) } : null, inKind: null, books: own };
+  }
+  const given = inKindOf(books.sources);
+  const revenue = less(books.revenue, given);
+  const expenses = spentOf(books);
+  // (last year's the same way only once its read kept both: its categories and what never left its bank)
+  const lyRev = ly && Array.isArray(ly.sources) ? less(ly.revenue, inKindOf(ly.sources)) : null;
+  const lyExp = typeof ly?.nonCash === 'number' ? less(ly.expenses, ly.nonCash) : null;
+  return {
+    revenue, expenses, net: less(revenue, expenses),
+    last: ly ? { revenue: lyRev, expenses: lyExp, net: less(lyRev, lyExp) } : null,
+    inKind: given > 0 || books.nonCash > 0 ? { given, used: books.nonCash } : null, books: own,
+  };
+}
+/** What the year's figures leave out, said once: "Not counting the $220K in kind on either side." ('' with none) */
+export function inKindWords(k) {
+  if (!k) return '';
+  if (k.given > 0 && Math.round(k.given) === Math.round(k.used)) return `Not counting the ${compact(k.given)} in kind on either side.`;
+  return `Not counting ${andText([k.given > 0 ? `${compact(k.given)} given in kind` : '', k.used > 0 ? `${compact(k.used)} of ${nonCashName(k)} in expenses` : ''].filter(Boolean))}.`;
+}
+/**
+ * A QuickBooks budget in words, never its file name ("Budget_FY26_P&L"): "QuickBooks’ 2026 budget"; one that isn't a
+ * calendar year by its months ("QuickBooks’ budget for August 2026 to July 2027"). `bud`: { from, to } when known
+ */
+export function budgetName(bud, year = '') {
+  const from = String(bud?.from || '');
+  const to = String(bud?.to || '');
+  const ym = (d) => new Date(`${d.slice(0, 7)}-15T12:00:00Z`).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  if (/^\d{4}-01-01$/.test(from) && (!to || to.slice(0, 4) === from.slice(0, 4))) return `QuickBooks’ ${from.slice(0, 4)} budget`;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(from) && /^\d{4}-\d{2}-\d{2}$/.test(to)) return `QuickBooks’ budget for ${ym(from)} to ${ym(to)}`;
+  return /^\d{4}$/.test(String(year)) ? `QuickBooks’ ${year} budget` : 'QuickBooks’ budget';
+}
+/**
+ * Nothing to show in a table's cell: blank to the eye, said to a screen reader (`say`). Never a dash, which a screen
+ * reader reads out as "en dash"
+ */
+export const Blank = ({ say = 'None' }) => html`<span class="bp-blank"><span class="sr-only">${say}</span></span>`;
 export function withBooks(sheet, books) {
   if (!books || typeof books.revenue !== 'number') return sheet;
   const same = sameYear(sheet, books);
@@ -242,15 +487,30 @@ export function withBooks(sheet, books) {
   // Expenses as SOARD's budget counts them, without in kind (last year's the same way, once the daily read has it)
   const lyCash = typeof books.nonCash !== 'number' ? [ly?.expenses, ly?.full?.expenses]
     : typeof ly?.nonCash === 'number' && typeof ly?.full?.nonCash === 'number' ? [less(ly.expenses, ly.nonCash), less(ly.full.expenses, ly.full.nonCash)] : [null, null];
+  // One revenue, counted one way: the year so far's (./yearFigures), its in-kind gifts left out whenever QuickBooks
+  // says what's in kind, whatever the budget is (QuickBooks', a sheet's) or with none, so the tiles, The year so far,
+  // the mix and the search have the same figure and revenue less expenses is the net (Board QA round 11: with no budget
+  // the tile's $1.88M kept the in kind the net beside it left out). Last year's same days the same way, to set it
+  // beside; how far along last year was by now (its pace, a share) is its whole revenue's, as QuickBooks has it, since
+  // its whole year's in kind isn't read
+  const yf = yearFigures(books);
+  const given = yf.inKind?.given || 0;
+  const revenue = typeof books.nonCash === 'number'
+    ? { ...line(yf.revenue, sheet?.revenue, yf.last?.revenue, null), ...(ly?.full?.revenue > 0 && typeof ly.revenue === 'number' ? { share: ly.revenue / ly.full.revenue } : {}), ...(given > 0 ? { inKind: given } : {}) }
+    : line(books.revenue, sheet?.revenue, ly?.revenue, ly?.full?.revenue);
   return {
     year: same && sheet.label ? sheet.label : books.year, asOf: shortDate(books.through), live: true, at: books.at,
-    // Against QuickBooks' own budget (in kind on both sides) revenue leaves the in kind out too, so the two figures are
-    // cash in and cash out (the sheet's budget counts in-kind gifts as revenue). Last year's pace stays its whole revenue's
-    revenue: sheet?.qbo ? { ...line(books.revenue - inKindOf(books.sources), sheet.revenue, ly?.revenue, ly?.full?.revenue), inKind: inKindOf(books.sources) } : line(books.revenue, sheet?.revenue, ly?.revenue, ly?.full?.revenue),
+    revenue,
     expenses: { ...line(spentOf(books), sheet?.expenses, ...lyCash), inKind: books.nonCash > 0 ? books.nonCash : 0 }, programs: null,
     meeting: sheet?.meeting || null, file: sheet?.file || null, qbo: sheet?.qbo || '',
   };
 }
+/**
+ * How far along last year was by this day, as a share of its whole year (0.75), for a figure against its budget: its
+ * same days over its whole year, or the share kept when its whole year isn't counted the same way (./withBooks); null
+ * with neither
+ */
+export const paceOf = (x) => (x?.last != null && x.lastFull > 0 ? x.last / x.lastFull : typeof x?.share === 'number' ? x.share : null);
 export function useBudget(data, upTo = '', n = null) {
   const books = booksFor(data, upTo, n);
   const own = booksBudget(books);
@@ -276,7 +536,7 @@ export function booksBudget(books) {
 }
 export const pctOf = (x) => (x?.budget ? Math.round((x.actual / x.budget) * 100) : null);
 /** "31% by now last year": how much of last year's whole year had come in (or gone out) by this day, beside this year's share of its budget */
-export const paceText = (x) => (x?.budget && x.last != null && x.lastFull > 0 ? `${Math.round((x.last / x.lastFull) * 100)}% by now last year` : '');
+export const paceText = (x) => (x?.budget && paceOf(x) != null ? `${Math.round(paceOf(x) * 100)}% by now last year` : '');
 /** "▲ 12% on last year by now": this year's so far against last year's same days, when there's no budget to measure by */
 export const growthText = (x, as = 'pct') => {
   if (!(x?.last > 0)) return '';
@@ -285,42 +545,94 @@ export const growthText = (x, as = 'pct') => {
 };
 
 /**
+ * A figure as it's written, kept with what it is (`k`) and its amount, so the words drawn and the search's come from
+ * one call (./figures.js: QA round 9 found figures drawn that search didn't have). → (k, v, fmt) → the words
+ */
+export const writer = (figs) => (k, v, fmt = compact) => { const said = fmt(v); figs.push({ k, v, said }); return said; };
+/** A change in dollars as written ("▲ $45K"), its figure kept by `$`; '' when it rounds to nothing (the caller says Even) */
+const moved = ($, k, a, p) => (asWritten(a) === asWritten(p) ? '' : `${a > p ? '▲' : '▼'} ${$(k, Math.abs(lessWritten(a, p)))}`);
+/**
  * A meeting's money as figures, for its Financial item and the screen: the cash, the year's revenue and expenses
  * against the budget, and (once Mercury holds SOARD's money, so its record is the books') the year's net and the
  * lowest the forecast goes. `cash` and `budget` are undefined while they're read. A bank account below zero says so,
- * "Overdrawn", in a plain tile (`quiet`: never the celebratory first one). → [{ k, label, value, sub, tone, quiet }]
+ * "Overdrawn", in a plain tile (`quiet`: never the celebratory first one). → [{ k, label, value, sub, tone, quiet,
+ * figs: [{ k, v, said }] (each figure in it as it's written: ./figures.js finds them by these) }]
  */
 /** "August 3, 2026" → ", as of Aug 3" ('' when there's no date) */
 const asOfWords = (s) => { const t = Date.parse(String(s || '')); return Number.isFinite(t) ? `, as of ${new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }).replace(' ', '\u00a0')}` : s ? `, ${s}` : ''; };
+/**
+ * Mercury's record of a stretch (finance.ytd, its last year, a month) as Financials' "Money in and out" writes it: money
+ * out is its three parts (makeovers, the store, running SOARD), each rounded so they add up to it as written
+ * (./addingUp), and the net is money in less money out as written (Board QA round 12) → { in, out, makeovers, store,
+ * operating, net }
+ */
+export function ioOf(p) {
+  if (!p) return null;
+  const parts = [p.makeovers || 0, p.store || 0, p.operating || 0];
+  const out = asWritten(parts.reduce((t, x) => t + x, 0));
+  const [makeovers, store, operating] = addingUp(parts, { total: out });
+  return { in: asWritten(p.income || 0), out, makeovers, store, operating, net: lessWritten(p.income || 0, out) };
+}
+/**
+ * Where the year's money went, by purpose (QuickBooks' classes, numbers.books.functions), as Financials draws it and
+ * search finds it: the first three by name, the rest together as Everything else (when it's half a percent or more),
+ * each rounded so they add up to the total as written (./addingUp) → { total, list: [{ name, amount, said, i, tone,
+ * rest }] } | null
+ */
+export function wentParts(f) {
+  if (!(f?.total > 0)) return null;
+  const named = (f.list || []).slice(0, 3);
+  const rest = Math.max(0, f.total - named.reduce((t, p) => t + p.amount, 0));
+  const list = [...named.map((p, i) => ({ ...p, i, tone: ['a', 'b', 'd'][i], rest: false })), ...(rest >= f.total * 0.005 ? [{ name: 'Everything else', amount: rest, tone: 'c', rest: true }] : [])];
+  const said = addingUp(list.map((p) => p.amount), { total: f.total });
+  return { total: asWritten(f.total), list: list.map((p, j) => ({ ...p, said: said[j] })) };
+}
 export function moneyTiles({ cash, budget, n, due = false, as = '' }) {
   const out = [];
+  const tile = (t, fill) => { const figs = []; out.push({ ...t, ...fill(writer(figs)), figs }); };
   if (cash !== null) {
     // (overdrawn by what rounds to nothing is $0 in the bank; a total that isn't a figure says so, never a blank tile)
     const over = !!cash && cash.total <= -0.5;
-    out.push({
-      k: 'bank', label: over ? 'Overdrawn' : 'Cash in the bank', value: !cash ? '…' : Number.isFinite(cash.total) ? amount(Math.abs(cash.total)) : '–', quiet: over,
-      sub: !cash ? 'From the balance sheet' : fromBooks(cash) || (cash.live
-        ? [(cash.accounts || []).length > 1 ? cash.accounts.map((a) => `${a.name} ${compact(a.balance)}`).join(' · ') : '', cash.asOf ? `as of ${shortAsOf(cash.asOf)}` : ''].filter(Boolean).join(', ')
-        : `${cash.asOf ? `As of ${shortAsOf(cash.asOf)}` : 'From the balance sheet'}${cash.prior != null ? ` · ${as ? changeIn(cash.total, cash.prior, as, { short: true }) : `${cash.total >= cash.prior ? '▲' : '▼'} ${compact(Math.abs(cash.total - cash.prior))}`} on a year` : ''}`),
-      tone: cash && cash.prior != null ? (cash.total >= cash.prior ? 'up' : 'down') : '',
+    tile({ k: 'bank', label: over ? 'Overdrawn' : 'Cash in the bank', quiet: over, tone: cash && cash.prior != null && Math.round(cash.total) !== Math.round(cash.prior) ? (cash.total > cash.prior ? 'up' : 'down') : '' }, ($) => {
+      // (against a year before: the pick's way, % or $; "Even" when it rounds to nothing, as every change is)
+      const year = () => (as === 'pct' && cash.prior > 0 ? changeIn(cash.total, cash.prior, 'pct', { short: true }) : moved($, 'cash:chg', cash.total, cash.prior) || 'Even');
+      return {
+        value: !cash ? '…' : Number.isFinite(cash.total) ? $('cash', cash.total, (v) => amount(Math.abs(v))) : 'Not known',
+        sub: !cash ? 'From the balance sheet' : fromBooks(cash) || (cash.live
+          // (each account as it's written everywhere, the cash card's own figure, ./accountsSaid; said in short from that
+          // figure, rounded so they add up to the cash beside them, ./partsAddingUp: Board QA round 13)
+          ? [(cash.accounts || []).length > 1 ? ((each) => partsAddingUp(each, { total: cash.total }).map((w, i) => `${cash.accounts[i].name} ${$(`cash:${cash.accounts[i].bank || ''}:${cash.accounts[i].name}`, each[i], () => w)}`).join(' · '))(accountsSaid(cash)) : '', cash.asOf ? `as of ${shortAsOf(cash.asOf)}` : ''].filter(Boolean).join(', ')
+          : `${cash.asOf ? `As of ${shortAsOf(cash.asOf)}` : 'From the balance sheet'}${cash.prior != null ? ` · ${((c) => (c === 'Even' ? 'Even with a year before' : `${c} on a year`))(year())}` : ''}`),
+      };
     });
   }
   // How long the cash would last at the last 12 months' cash spending (QuickBooks')
-  if (cash?.months != null) out.push({ k: 'months', label: 'Months of cash', value: monthsText(cash.months), sub: cash.perMonth ? `At ${compact(cash.perMonth)} a month, the last 12 months’ cash out` : 'At the last 12 months’ cash out' });
+  if (cash?.months != null) tile({ k: 'months', label: 'Months of cash', value: monthsText(cash.months) }, ($) => ({ sub: cash.perMonth ? `At ${$('cash:month', cash.perMonth)} a month, the last 12 months’ cash out` : 'At the last 12 months’ cash out' }));
   const yr = budget?.year || '';
   // While a budget sheet is read: its two figures' places, so the tiles never move when they arrive
   // (QuickBooks' figures at once when it's connected, as Home has them; the budget's share follows)
   const books = typeof n?.books?.revenue === 'number' ? n.books : null;
-  if (budget === undefined && (due || books)) for (const [k, word, v] of [['rev', 'revenue', books?.revenue], ['exp', 'expenses', books ? spentOf(books) : null]]) out.push({ k, label: `${(books?.year || todayEastern().slice(0, 4))} ${word}`, value: typeof v === 'number' ? amount(v) : '…', pct: 0, sub: '\u00a0' });
+  // (the revenue counted as it will be once the budget is in, ./yearFigures: the figure never changes when it arrives)
+  // (no year guessed while a sheet is read: QuickBooks' when it's connected, else none till the sheet says its own)
+  if (budget === undefined && (due || books)) for (const [k, word, v] of [['rev', 'revenue', books ? yearFigures(books).revenue : null], ['exp', 'expenses', books ? spentOf(books) : null]]) tile({ k, label: yearLabel(books?.year || '', word), pct: 0, sub: '\u00a0' }, ($) => ({ value: typeof v === 'number' ? $(k, v, amount) : '…' }));
   for (const [k, x, word] of [['rev', budget?.revenue, 'revenue'], ['exp', budget?.expenses, 'expenses']]) {
-    if (x) out.push({ k, label: `${yr} ${word}`.trim(), value: amount(x.actual), pct: pctOf(x), sub: [x.budget ? [`${pctOf(x)}% of the ${compact(x.budget)} budget${asOfWords(budget.asOf)}`, paceText(x)].filter(Boolean).join(' · ') : growthText(x, as || 'pct') || `The year so far${asOfWords(budget.asOf)}`, x.inKind ? `not counting ${compact(x.inKind)} in kind` : ''].filter(Boolean).join(' · ') });
+    if (!x) continue;
+    // (against last year's same days in dollars, the pick's way, when there's no budget to measure by)
+    const growth = ($) => { if (as !== 'usd') return growthText(x, as || 'pct'); if (!(x.last > 0)) return ''; const c = moved($, `${k}:chgly`, x.actual, x.last); return c ? `${c} on last year by now` : 'Even with last year by now'; };
+    tile({ k, label: yearLabel(yr, word), pct: pctOf(x) }, ($) => ({
+      value: $(k, x.actual, amount),
+      sub: [x.budget ? [`${pctOf(x)}% of the ${$(`${k}:bud`, x.budget)} budget${asOfWords(budget.asOf)}`, paceText(x)].filter(Boolean).join(' · ') : growth($) || `The year so far${asOfWords(budget.asOf)}`, x.inKind ? `not counting ${$(k === 'rev' ? 'inkind' : 'exp:nc', x.inKind)} ${k === 'rev' ? 'in kind' : nonCashOf(books || n?.books)}` : ''].filter(Boolean).join(' · '),
+    }));
   }
   const f = n?.finance;
   // Mercury's own record (the year so far, the forecast) only once its banks are the cash shown
   if (cash?.live && cash.banks?.includes('Mercury') && !n?.mercury?.empty && f?.ytd) {
-    const spent = (p) => (p.makeovers || 0) + (p.store || 0) + (p.operating || 0);
-    if (!budget?.revenue) out.push({ k: 'ytd', label: `${f.ytd.year} so far`, value: `${f.ytd.net >= 0.5 ? '+' : ''}${amount(f.ytd.net)}`, sub: `${compact(f.ytd.income)} in · ${compact(spent(f.ytd))} out, through ${new Date(`${f.ytd.through}T12:00:00Z`).toLocaleDateString('en-US', { month: 'long', timeZone: 'UTC' })}`, tone: f.ytd.net >= 0 ? 'up' : 'down' });
-    if (f.cash?.lowest) out.push({ k: 'low', label: 'Lowest ahead', value: amount(f.cash.lowest.dollars), sub: `${f.cash.lowest.week ? `Week of ${shortDate(f.cash.lowest.week).replace(/, \d{4}$/, '')}` : 'In the forecast'} · ${compact(f.cash.in13Weeks)} in 13 weeks`, tone: f.cash.belowFloor ? 'down' : '' });
+    // (each figure keyed as Financials' "Money in and out" keys it, io:net, io:in, io:out, so search has it once:
+    // Board QA round 11 found each twice, this tile's and Financials' row; each as that table writes it, ./ioOf, and
+    // this month's end said so far, ./throughWords: Board QA round 12)
+    const io = ioOf(f.ytd);
+    if (!budget?.revenue) tile({ k: 'ytd', label: `${f.ytd.year} so far`, tone: io.net >= 0 ? 'up' : 'down' }, ($) => ({ value: $('io:net', io.net, (v) => `${v >= 0.5 ? '+' : ''}${amount(v)}`), sub: `${$('io:in', io.in)} in · ${$('io:out', io.out)} out, ${throughWords(f.ytd.through)}` }));
+    if (f.cash?.lowest) tile({ k: 'low', label: 'Lowest ahead', tone: f.cash.belowFloor ? 'down' : '' }, ($) => ({ value: $('low', f.cash.lowest.dollars, amount), sub: `${f.cash.lowest.week ? `Week of ${shortDate(f.cash.lowest.week).replace(/, \d{4}$/, '')}` : 'In the forecast'} · ${$('in13', f.cash.in13Weeks)} in 13 weeks` }));
   }
   return out;
 }
@@ -346,31 +658,107 @@ export const stepText = (step) => (step === 3 ? ', each quarter’s figure sprea
 // amount. An account outside them takes a color left free; whatever is left over is Everything else, in gray
 const MIX_TONE = { donations: 1, store: 2, gala: 3, inkind: 4, grants: 5 };
 /**
+ * Whether the year's revenue is said without its in-kind gifts, as the revenue figure beside it says it (./withBooks,
+ * ./yearFigures): whenever QuickBooks says what's in kind, with a budget or without one ("Not counting $220K in kind").
+ * Board QA round 11: with no budget the mix counted in kind as 12% of a revenue the figures beside it left it out of
+ */
+export const inKindLeftOut = (books) => (yearFigures(books).inKind?.given || 0) > 0;
+/**
  * The year's revenue as parts, in their colors' order: the categories of 2% or more (five at most), then Everything
- * else; each with the same days last year when the daily read has them. Null before QuickBooks' categories are in (a
- * read kept by an older deploy, or a past meeting's locked numbers)
+ * else; each with the same days last year when the daily read has them. The same revenue as the figure above it, so
+ * its shares are of that: in kind left out when that leaves it out (./inKindLeftOut, `inKind` the amount), last
+ * year's the same way. Null before QuickBooks' categories are in (a read kept by an older deploy, or a past meeting's
+ * locked numbers)
+ *
+ * The parts are the money that came in (`came`): the categories above zero, their shares of their own total, adding up
+ * to 100%. A category below zero (refunds: functions/api/_quickbooks.js sourcesOf keeps it) is never a part: it's
+ * `less`, said under the mix by its own name (./mixLessWords), so the parts less it are the revenue beside them (QA
+ * round 9: dropped, the shares beside a $1,000,000 revenue added up to 102% and the bar ran past its end). What the
+ * categories don't account for is said the same way below zero (a read kept from before they kept those), else it's
+ * in Everything else
  */
 export function mixOf(books) {
-  const src = books?.sources || [];
-  const total = books?.revenue;
-  if (!src.length || !src.every((x) => x.key) || !(total > 0)) return null;
-  const big = src.filter((x) => x.amount >= total * 0.02);
+  const all = books?.sources || [];
+  if (!all.length || !all.every((x) => x.key)) return null;
+  const out = inKindLeftOut(books);
+  const inKind = out ? inKindOf(all) : 0;
+  const src = out ? all.filter((x) => x.key !== 'inkind') : all;
+  // (the revenue as the figures beside it write it, in kind left out as written: ./lessWritten)
+  const total = typeof books?.revenue === 'number' ? lessWritten(books.revenue, inKind) : null;
+  const sum = (list) => list.reduce((t, x) => t + x.amount, 0);
+  const pos = src.filter((x) => x.amount > 0);
+  if (!pos.length || !(total > 0)) return null;
+  const neg = src.filter((x) => x.amount < 0);
+  const gap = Math.round((total - sum(pos) - sum(neg)) * 100) / 100;
+  const came = sum(pos) + Math.max(0, gap);
+  const less = [...neg.map((x) => ({ key: x.key, name: x.name, amount: -x.amount, accounts: x.accounts || [] })), ...(gap <= -0.5 ? [{ key: 'below', name: '', amount: -gap, accounts: [] }] : [])];
+  const big = pos.filter((x) => x.amount >= came * 0.02);
   const free = [1, 2, 3, 4, 5].filter((t) => !big.some((x) => MIX_TONE[x.key] === t));
   const named = big.map((x) => ({ ...x, tone: MIX_TONE[x.key] || free.shift() })).filter((x) => x.tone).sort((a, b) => a.tone - b.tone);
   const lys = books.lastYear?.sources?.every((x) => x.key) ? books.lastYear.sources : null;
   const lyOf = (key) => (lys ? lys.find((x) => x.key === key)?.amount || 0 : null);
   const parts = named.map((x) => ({ ...x, last: lyOf(x.key) }));
-  const rest = Math.max(0, total - named.reduce((t, x) => t + x.amount, 0));
-  if (rest >= total * 0.005) {
-    const left = src.filter((x) => !named.some((n) => n.key === x.key));
-    const lastRest = lys ? Math.max(0, books.lastYear.revenue - named.reduce((t, x) => t + lyOf(x.key), 0)) : null;
+  // Everything else, whenever anything is in it: the parts are every category above zero, so they always add up to the
+  // money that came in (Board QA round 10: Interest's $4,000 of $1,000,000 was dropped, under 0.5%, so the parts added
+  // up to $996,000 and search sent its $4,000 to a row never drawn). Its share is "under 1%" when it rounds below
+  // (./sharesOf)
+  const rest = came - sum(named);
+  if (rest >= 0.5) {
+    const left = pos.filter((x) => !named.some((n) => n.key === x.key));
+    // (last year's the same way: its categories above zero that aren't named this year, and what they don't account
+    // for above zero; its in kind left out when this year's leaves it out)
+    const lyPos = lys ? lys.filter((x) => x.amount > 0 && !(out && x.key === 'inkind')) : null;
+    const lyGap = lys ? books.lastYear.revenue - (out ? inKindOf(lys) : 0) - sum(lys.filter((x) => !(out && x.key === 'inkind'))) : 0;
+    const lastRest = lys ? sum(lyPos.filter((x) => !named.some((n) => n.key === x.key))) + Math.max(0, lyGap) : null;
     parts.push({ key: 'rest', name: 'Everything else', amount: rest, tone: 0, accounts: left.map((x) => x.name), last: lastRest });
   }
   let at = 0;
-  return { total, year: books.year, lastYear: books.lastYear?.year || '', parts: parts.map((x) => { const w = (x.amount / total) * 100; const mid = at + w / 2; at += w; return { ...x, w, mid }; }) };
+  const whole = sum(parts);
+  const shares = sharesOf(parts.map((x) => x.amount), whole);
+  // Each part as it's written (`said`, whole dollars), rounded so the parts less what's below zero make the revenue
+  // beside them as it's written, never a dollar off it (./addingUp; Board QA round 12: with cents, $700,000 + $415,000
+  // + $400,000 + $90,000 + $51,047 made $1,656,047 beside a revenue of $1,656,049)
+  const lessSaid = less.map((x) => ({ ...x, said: asWritten(x.amount) }));
+  const said = addingUp(parts.map((x) => x.amount), { total: total + lessSaid.reduce((t, x) => t + x.said, 0) });
+  return { total, came: whole, less: lessSaid, inKind, year: books.year, lastYear: books.lastYear?.year || '', parts: parts.map((x, i) => { const w = (x.amount / whole) * 100; const mid = at + w / 2; at += w; return { ...x, said: said[i], w, mid, share: shares[i] }; }) };
 }
-export const shareOf = (a, total) => { const p = (a / total) * 100; return p > 0 && p < 1 ? 'under 1%' : `${Math.round(p)}%`; };
-export const changeOf = (a, p) => (p > 0 ? `${a >= p ? '▲' : '▼'} ${Math.abs(Math.round(((a - p) / p) * 100))}%` : '');
+/**
+ * The mix's parts in short, as Home's key writes them: each its own written amount (`said`) in short, as the table beside
+ * it on Financials writes it in full. (Each in its own unit: "$1M" beside "$3", never one part's unit forced on all,
+ * Board QA round 11's "$1M")
+ */
+export const mixShort = (mix) => (mix ? mix.parts.map((x) => compact(x.said)) : []);
+/**
+ * What the revenue is less than its parts, in words under the mix: "Less $20,000 in Refunds." ('' with nothing below
+ * zero). `fmt`: how its amounts are written, as the parts beside it are (Home's in short)
+ */
+export function mixLessWords(mix, fmt = money) {
+  const l = mix?.less || [];
+  if (!l.length) return '';
+  return `Less ${andText(l.map((x) => `${fmt(x.said ?? x.amount)} in ${x.name || 'income accounts below zero'}`))}.`;
+}
+/**
+ * Each part's share of their whole, in whole percents that add up to 100, as partsAddingUp does for amounts (QA round
+ * 8: Donations 42%, Store sales 25%, Gala 24%, Grants 5% and Everything else 3% read as 99% of the revenue, Grants'
+ * 5.43 rounded on its own): rounded down, then the largest remainders up until they make the whole. A part above
+ * nothing and under 1% is said so → each one's words, in order
+ */
+export function sharesOf(amounts, total) {
+  const ps = (amounts || []).map((a) => (total > 0 && Number.isFinite(Number(a)) ? (Number(a) / total) * 100 : 0));
+  const out = ps.map((p) => Math.floor(p + 1e-9));
+  let left = Math.round(ps.reduce((t, p) => t + p, 0)) - out.reduce((t, n) => t + n, 0);
+  // (the biggest remainders first; a tie to the first of them)
+  const order = ps.map((p, i) => [p - out[i], i]).sort((x, y) => y[0] - x[0] || x[1] - y[1]);
+  for (const [, i] of order) { if (left <= 0) break; out[i] += 1; left -= 1; }
+  return ps.map((p, i) => (p > 0 && p < 1 ? 'under 1%' : `${out[i]}%`));
+}
+/**
+ * A part against last year as a percent: "▲ 25%", what rounds to none "Even" (as ./changeIn says it: QA round 9, Gala's
+ * $200,000 beside $200,000 read "▲ 0%"), '' without last year above zero
+ */
+export const changeOf = (a, p) => (p > 0 ? changeIn(a, p, 'pct') : '');
+/** A share against last year's in points: "▲ 7 pts", what rounds to none "Even" (the store's profit of its sales) */
+export const ptsOf = (m, lm) => { const c = Math.round((m - lm) * 100); return c === 0 ? 'Even' : `${c > 0 ? '▲' : '▼'} ${Math.abs(c)} pts`; };
 
 // ─── A change said as a percent or in dollars: the presenter's pick on the screen, the reader's on the board page ───
 // One choice on this device ('pct' or 'usd'), so the screen, the board page's statements and Print it all say the same
@@ -399,15 +787,16 @@ export function useChangeAs() {
 export function changeIn(a, p, as = 'pct', { short = false } = {}) {
   if (!(typeof a === 'number' && typeof p === 'number')) return '';
   if (as !== 'usd' && p > 0) { const c = Math.round(((a - p) / p) * 100); return c === 0 ? 'Even' : `${c > 0 ? '▲' : '▼'} ${Math.abs(c)}%`; }
-  if (Math.round(a) === Math.round(p)) return 'Even';
-  return `${a > p ? '▲' : '▼'} ${(short ? compact : money)(Math.abs(a - p))}`;
+  // (in dollars, the one less the other as both are written: ./lessWritten)
+  if (asWritten(a) === asWritten(p)) return 'Even';
+  return `${a > p ? '▲' : '▼'} ${(short ? compact : money)(Math.abs(lessWritten(a, p)))}`;
 }
-/** Over (under) a budget: "+$217,340" or "+12%" (of the budget; dollars when it's zero), 'Even', or '–' with nothing */
+/** Over (under) a budget: "+$217,340" or "+12%" (of the budget; dollars when it's zero), 'Even', or '' with nothing */
 export function overIn(a, b, as = 'usd', { short = false } = {}) {
-  if (!(typeof a === 'number' && typeof b === 'number')) return '–';
-  if (Math.round(a) === Math.round(b)) return 'Even';
+  if (!(typeof a === 'number' && typeof b === 'number')) return '';
+  if (asWritten(a) === asWritten(b)) return 'Even';
   if (as === 'pct' && b > 0) { const c = Math.round(((a - b) / b) * 100); return c === 0 ? 'Even' : `${c > 0 ? '+' : '−'}${Math.abs(c)}%`; }
-  return `${a > b ? '+' : '−'}${(short ? compact : money)(Math.abs(a - b))}`;
+  return `${a > b ? '+' : '−'}${(short ? compact : money)(Math.abs(lessWritten(a, b)))}`;
 }
 /**
  * A change both ways, `as` showing its pick and the other kept in its place unseen (portal.css .by-both, drawn from
@@ -439,30 +828,54 @@ export function Both({ as, pct, usd }) {
 }
 
 /**
+ * What the revenue mix leaves out, in words a reader sees wherever it's shown: "not counting $220K in kind" ('' when it
+ * leaves nothing out), its amount kept with its word on a phone. Its shares are of the revenue without the in kind
+ * (./mixOf), while the year's chart beside it and QuickBooks' statement under it have the books' revenue, in kind in
+ */
+export const mixLeftOut = (mix) => (mix?.inKind ? nbw(`not counting ${compact(mix.inKind)} in kind`) : '');
+/**
+ * The mix's heading, the same everywhere it's shown (Home, a meeting's money item, the screen; Print it all has its
+ * words): "Where 2026’s revenue came from", and what it leaves out beside it, as the year's charts say what's in theirs
+ * (./books.js YearCompare). `as`, `cls`, `id`: the heading's own tag, look and id where it is
+ */
+export function MixHead({ books, as = 'p', cls = 'bp-fig__label', id = null }) {
+  const mix = mixOf(books);
+  if (!mix) return null;
+  const left = mixLeftOut(mix);
+  return html`<${as} class=${`${cls} bp-mixhead`} id=${id}>Where ${mix.year}’s revenue came from${left ? html` <small>${left}</small>` : null}<//>`;
+}
+
+/**
  * The revenue as one bar, a part per category, and a key giving each its amount and share; over a part, its exact
- * amount and the same days last year. `table` (Financials): every category beside last year, with its accounts
+ * amount and the same days last year. `table` (Financials): every category beside last year, with its accounts, each
+ * amount and its share apart by a real space (Board QA round 11: on a phone, where the share sits beside it, a screen
+ * reader heard "$700,00042%")
  */
 export function RevenueMix({ books, table = false }) {
   const mix = mixOf(books);
   const [on, setOn] = useState(-1);
   if (!mix) return null;
-  const { parts, total } = mix;
+  const { parts } = mix;
   const tip = parts[on];
-  const said = `${mix.year} revenue by category: ${parts.map((x) => `${x.name} ${money(x.amount)} (${shareOf(x.amount, total)})`).join(', ')}`;
+  const said = `${mix.year} revenue by category${mix.inKind ? `, not counting ${money(mix.inKind)} in kind` : ''}: ${parts.map((x) => `${x.name} ${money(x.said)} (${x.share})`).join(', ')}${mix.less.length ? `. ${mixLessWords(mix)}` : ''}`;
+  const short = mixShort(mix);
+  // (what's below zero said under it, by its name, as the parts beside it are written)
+  const less = mix.less.length ? html`<p class="bp-mix__less" id=${table ? 'mix-less' : null}>${nbw(mixLessWords(mix, table ? money : compact))}</p>` : null;
   return html`<div class="bp-mix" onMouseLeave=${() => setOn(-1)}>
     <div class="bp-mix__bar" role="img" aria-label=${said}>
       ${parts.map((x, i) => html`<span class=${`bp-mix__seg bp-tone--${x.tone} ${on >= 0 && i !== on ? 'is-dim' : ''}`} style=${`--p:${x.w}%`} key=${x.key} onMouseEnter=${() => setOn(i)}></span>`)}
-      ${tip ? html`<div class="bp-mix__tip" style=${`--x:${tip.mid}%`} aria-hidden="true"><strong>${tip.name}</strong>${money(tip.amount)} · ${shareOf(tip.amount, total)}${tip.last != null ? html`<span>${mix.lastYear}, same days: ${money(tip.last)}${changeOf(tip.amount, tip.last) ? ` · ${changeOf(tip.amount, tip.last)}` : ''}</span>` : null}</div>` : null}
+      ${tip ? html`<div class="bp-mix__tip" style=${`--x:${tip.mid}%`} aria-hidden="true"><strong>${tip.name}</strong>${money(tip.said)} · ${tip.share}${tip.last != null ? html`<span>${mix.lastYear}, same days: ${money(tip.last)}${changeOf(tip.amount, tip.last) ? ` · ${changeOf(tip.amount, tip.last)}` : ''}</span>` : null}</div>` : null}
     </div>
     ${table ? html`<table class="bp-table bp-mixtable bp-cmp">
       <thead><tr><th scope="col">Category</th><th scope="col" class="num">${mix.year} so far</th>${parts.some((x) => x.last != null) ? html`<th scope="col" class="num">${mix.lastYear}, same days</th><th scope="col" class="num">Change</th>` : null}</tr></thead>
       <tbody>${parts.map((x) => html`<tr key=${x.key} id=${`mix-${x.key}`}>
         <th scope="row"><span class="bp-mixtable__name"><i class=${`bp-tone--${x.tone}`} aria-hidden="true"></i>${x.name}</span>${x.accounts?.length && !(x.accounts.length === 1 && x.accounts[0] === x.name) ? html`<small>${x.accounts.join(', ')}</small>` : null}</th>
-        <td class="num">${money(x.amount)}<small>${shareOf(x.amount, total)}</small></td>
-        ${x.last != null ? html`<td class="num bp-cmp__ly" data-label=${`${mix.lastYear}, same days`}>${money(x.last)}</td><td class="num bp-cmp__chg">${changeOf(x.amount, x.last) || '–'}</td>` : null}
+        <td class="num">${`${money(x.said)} `}<small>${x.share}</small></td>
+        ${x.last != null ? html`<td class="num bp-cmp__ly" data-label=${`${mix.lastYear}, same days`}>${money(x.last)}</td><td class="num bp-cmp__chg">${changeOf(x.amount, x.last) || (x.last === 0 && x.amount > 0 ? 'New' : html`<${Blank} say="Nothing to compare" />`)}</td>` : null}
       </tr>`)}</tbody>
     </table>`
-    : html`<ul class="bp-mix__key">${parts.map((x, i) => html`<li key=${x.key} class=${i === on ? 'is-on' : ''} onMouseEnter=${() => setOn(i)}><i class=${`bp-tone--${x.tone}`} aria-hidden="true"></i>${x.name}<strong>${compact(x.amount)}</strong><span>${shareOf(x.amount, total)}</span></li>`)}</ul>`}
+    : html`<ul class="bp-mix__key">${parts.map((x, i) => html`<li key=${x.key} class=${i === on ? 'is-on' : ''} onMouseEnter=${() => setOn(i)}><i class=${`bp-tone--${x.tone}`} aria-hidden="true"></i>${x.name}<strong>${short[i]}</strong><span>${x.share}</span></li>`)}</ul>`}
+    ${less}
   </div>`;
 }
 
@@ -478,20 +891,26 @@ export function storeOf(books) {
   const s = books?.store;
   if (!s || !(s.sales || s.cost)) return null;
   const ly = typeof books.lastYear?.store?.sales === 'number' ? books.lastYear.store : null;
+  // (its profit is its sales less its cost of goods as they're written beside it: Board QA round 12)
+  const profitOf = (x) => (typeof x.sales === 'number' && typeof x.cost === 'number' ? lessWritten(x.sales, x.cost) : x.profit);
   return { year: books.year, lastYear: ly ? books.lastYear.year : '', lines: [
-    { k: 'sales', name: 'Sales', amount: s.sales, last: ly ? ly.sales : null, accounts: s.salesAccounts || [] },
-    { k: 'cost', name: 'Cost of goods', amount: s.cost, last: ly ? ly.cost : null, accounts: s.costAccounts || [] },
-    { k: 'profit', name: 'Profit before staff and rent', amount: s.profit, last: ly ? ly.profit : null, accounts: [] },
-  ], margin: s.sales > 0 ? s.profit / s.sales : null, lastMargin: ly?.sales > 0 ? ly.profit / ly.sales : null };
+    { k: 'sales', name: 'Sales', amount: asWritten(s.sales), last: ly ? asWritten(ly.sales) : null, accounts: s.salesAccounts || [] },
+    { k: 'cost', name: 'Cost of goods', amount: asWritten(s.cost), last: ly ? asWritten(ly.cost) : null, accounts: s.costAccounts || [] },
+    { k: 'profit', name: 'Profit before staff and rent', amount: profitOf(s), last: ly ? profitOf(ly) : null, accounts: [] },
+  ], margin: s.sales > 0 ? profitOf(s) / s.sales : null, lastMargin: ly?.sales > 0 ? profitOf(ly) / ly.sales : null };
 }
 /** A store line against last year's same days: a share for its sales and cost, dollars for the profit (which can cross zero) */
-export const storeChange = (x, as = '') => (x.last == null ? '' : x.amount === x.last ? 'Even' : as === 'usd' ? changeIn(x.amount, x.last, as, { short: true }) : x.k === 'profit' ? `${x.amount > x.last ? '▲' : '▼'} ${compact(Math.abs(x.amount - x.last))}` : changeOf(x.amount, x.last));
+export const storeChange = (x, as = '') => (x.last == null ? '' : x.amount === x.last ? 'Even' : as === 'usd' || x.k === 'profit' ? changeIn(x.amount, x.last, 'usd', { short: true }) : changeOf(x.amount, x.last));
 
-/** The store's three figures in a row (Home, a meeting's money item), each with how it stands against last year by now */
-export function StoreFigures({ books }) {
+/**
+ * The store's three figures in a row (Home, a meeting's money item, Financials), each with how it stands against last
+ * year by now. `idp`: each figure's id (Financials' "store": #store-sales, #store-cost, #store-profit), where search
+ * lands on it (./figures.js)
+ */
+export function StoreFigures({ books, idp = '' }) {
   const st = storeOf(books);
   if (!st) return null;
-  return html`<ul class="bp-store">${st.lines.map((x) => html`<li key=${x.k} class=${`bp-store__${x.k}`}>
+  return html`<ul class="bp-store">${st.lines.map((x) => html`<li key=${x.k} class=${`bp-store__${x.k}`} id=${idp ? `${idp}-${x.k}` : null}>
     <span class="bp-store__name">${x.name}</span><strong class="bp-store__value">${compact(x.amount)}</strong>${storeChange(x) ? html`<span class="bp-store__ly">${storeChange(x)} on ${st.lastYear} by now</span>` : null}${x.k === 'profit' && st.margin != null ? html`<span class="bp-store__ly">${marginText(st)}</span>` : null}
   </li>`)}</ul>`;
 }
@@ -501,7 +920,10 @@ export function marginText(st) {
   return `${pct(st.margin)} of sales${st.lastMargin != null ? ` (${pct(st.lastMargin)} in ${st.lastYear})` : ''}`;
 }
 
-/** Financials: the store's lines beside last year's same days, each with the QuickBooks accounts in it */
+/**
+ * Financials: the store's lines beside last year's same days, each with the QuickBooks accounts in it; each line's last
+ * year in a cell of its own (#stl-sales-ly), where search lands on it (./figures.js)
+ */
 export function StoreTable({ books }) {
   const st = storeOf(books);
   if (!st) return null;
@@ -510,11 +932,11 @@ export function StoreTable({ books }) {
     <thead><tr><th scope="col"><span class="sr-only">What</span></th><th scope="col" class="num">${st.year} so far</th>${st.lastYear ? html`<th scope="col" class="num">${st.lastYear}, same days</th><th scope="col" class="num">Change</th>` : null}</tr></thead>
     <tbody>${[...st.lines, ...(st.margin != null ? [{ k: 'margin', name: 'Profit as a share of sales', margin: true }] : [])].map((x) => x.margin ? html`<tr key="margin" class="bp-storetable__margin">
       <th scope="row">${x.name}</th><td class="num">${Math.round(st.margin * 100)}%</td>
-      ${st.lastYear ? html`<td class="num bp-cmp__ly" data-label=${`${st.lastYear}, same days`}>${st.lastMargin == null ? '–' : `${Math.round(st.lastMargin * 100)}%`}</td><td class="num bp-cmp__chg">${st.lastMargin == null ? '–' : `${st.margin >= st.lastMargin ? '▲' : '▼'} ${Math.abs(Math.round((st.margin - st.lastMargin) * 100))} pts`}</td>` : null}
-    </tr>` : html`<tr key=${x.k} class=${x.k === 'profit' ? 'bp-row--net' : ''}>
+      ${st.lastYear ? html`<td class="num bp-cmp__ly" data-label=${`${st.lastYear}, same days`}>${st.lastMargin == null ? html`<${Blank} />` : `${Math.round(st.lastMargin * 100)}%`}</td><td class="num bp-cmp__chg">${st.lastMargin == null ? html`<${Blank} say="Nothing to compare" />` : ptsOf(st.margin, st.lastMargin)}</td>` : null}
+    </tr>` : html`<tr key=${x.k} id=${`stl-${x.k}`} class=${x.k === 'profit' ? 'bp-row--net' : ''}>
       <th scope="row">${x.name}${x.accounts.length ? html`<small>${x.accounts.join(', ')}</small>` : null}</th>
       <td class="num">${signed(x.amount)}</td>
-      ${st.lastYear ? html`<td class="num bp-cmp__ly" data-label=${`${st.lastYear}, same days`}>${x.last == null ? '–' : signed(x.last)}</td><td class="num bp-cmp__chg">${storeChange(x) || '–'}</td>` : null}
+      ${st.lastYear ? html`<td class="num bp-cmp__ly" data-label=${`${st.lastYear}, same days`} id=${`stl-${x.k}-ly`}>${x.last == null ? html`<${Blank} />` : signed(x.last)}</td><td class="num bp-cmp__chg">${storeChange(x) || html`<${Blank} say="Nothing to compare" />`}</td>` : null}
     </tr>`)}</tbody>
   </table>`;
 }

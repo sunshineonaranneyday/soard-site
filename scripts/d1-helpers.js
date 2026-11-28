@@ -12,6 +12,7 @@ import { COLLECTION_MAP, isSiteDocKey, withoutScriptLinks } from '../functions/a
 import { SETTINGS_DEFAULTS } from './settings-defaults.js';
 import { stillAhead, todayEastern, carryPast } from '../functions/api/_reveals.js';
 import { pastRevealKids } from '../functions/live/_past-reveal-rule.js';
+import { revealDaysOf } from '../functions/api/_reveal-days.js';
 
 export const __dirname = fileURLToPath(new URL('.', import.meta.url));
 export const ROOT = join(__dirname, '..');
@@ -266,6 +267,32 @@ export function writeTheaterKids(rows) {
   if (existsSync(THEATER_FILE) && readFileSync(THEATER_FILE, 'utf8') === json) return;
   ensureDir(join(ROOT, 'src', 'data'));
   writeFileSync(THEATER_FILE, json);
+}
+
+// ── The day each finished room was revealed ────────────────────────
+// Meet the Kids lists every kid in reveal order, the newest first in each year (src/utils/kid-order.ts; Peter,
+// Nov 25 2026: "all kids by reveal date"). Kid pages carry only a year, so the build gathers the days by the rule
+// in functions/api/_reveal-days.js, which Admin → Photos & Videos orders its Reveals by too.
+export const REVEAL_DAYS_FILE = join(ROOT, 'src', 'data', 'kid-reveal-days.json');
+
+/**
+ * { slug: 'YYYY-MM-DD' } from the Reveal task days ({ slug: day }), the past-jobs rows ({ slug, draft_date }),
+ * site_config rows (the reveals copy) and broadcasts rows
+ */
+export function revealDays({ pastJobs = [], taskDays = {}, siteRows = [], broadcasts = [], now = Date.now() } = {}) {
+  const row = (siteRows || []).find((r) => r.key === 'reveals');
+  return revealDaysOf({ pastJobs, taskDays, copy: row ? safeParse(row.data) : null, broadcasts, now });
+}
+
+/** Writes src/data/kid-reveal-days.json (left alone when unchanged) → how many kids have a day */
+export function writeRevealDays(input) {
+  const days = revealDays(input);
+  const json = JSON.stringify({ days }, null, 2) + '\n';
+  // Unchanged: leave the file alone (no rebuild in dev)
+  if (existsSync(REVEAL_DAYS_FILE) && readFileSync(REVEAL_DAYS_FILE, 'utf8') === json) return Object.keys(days).length;
+  ensureDir(join(ROOT, 'src', 'data'));
+  writeFileSync(REVEAL_DAYS_FILE, json);
+  return Object.keys(days).length;
 }
 
 // ── Upcoming reveals for build-time pages ──────────────────────────

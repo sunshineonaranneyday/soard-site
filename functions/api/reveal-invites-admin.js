@@ -27,15 +27,17 @@
 import {
   ensureSchema, readConfig, writeConfig, reconcileJob, reconcileAll, sendTestInvite,
   listUpcoming, maybeSweep, maybeCheckGuests, boardRoster, setBoardEmail, refreshForBoardChange, DEFAULT_TEMPLATE, TEMPLATE_LIMITS,
-  allowedOrganizers, draftInviteEmailNow,
+  allowedOrganizers, draftInviteEmailNow, EMAIL_SAVE_DOWN,
 } from './_reveal-invites.js';
 import { readNudgeConfig, writeNudgeConfig, runNudges, maybeNudge, summarize, SANDBOX_JOB_ID } from './_reveal-nudges.js';
 import { logAudit } from './_audit.js';
+import { sayable } from './_board.js';
 import { readState, readConfig as readBroadcastConfig, ensureSchema as ensureBroadcastSchema } from './_broadcast.js';
 import { readScheduleRecord } from './_broadcast-schedule.js';
 import { kitConfigured } from './_kit.js';
 import { kitInviteStatus, kidPageReady } from './_reveal-invite-kit.js';
 import { readProjectRow, refreshProjectDraft } from './_project-emails.js';
+import { pressStatus, readPressSettings, senderOf } from './_reveal-press.js';
 
 const ID = /^[A-Za-z0-9]{6,32}$/;
 const fail = (error, status = 400) => Response.json({ ok: false, error }, { status });
@@ -85,8 +87,12 @@ export async function addTracking(env, upcoming) {
     const n = nudgeBy[r.jobId];
     r.checkComment = n?.posted_at ? { at: new Date(Number(n.posted_at)).toISOString(), message: n.message } : null;
   }
-  // Last, so trouble here can't cost a reveal the rest of its tracking
-  const [invites, watches] = await Promise.all([kitInviteStatus(env, ids).catch(() => ({})), kitInviteStatus(env, ids, 'watch').catch(() => ({}))]);
+  // Last, so trouble here can't cost a reveal the rest of its tracking. The press releases ask Gmail about drafts
+  // still waiting, so one Linzi has sent shows as sent straight away
+  const [invites, watches, presses] = await Promise.all([
+    kitInviteStatus(env, ids).catch(() => ({})), kitInviteStatus(env, ids, 'watch').catch(() => ({})),
+    pressStatus(env, ids, { look: true, names: Object.fromEntries(upcoming.map((r) => [r.jobId, r.name])) }).catch(() => ({})),
+  ]);
   const slugs = upcoming.map((r) => r.slug).filter(Boolean);
   const pages = slugs.length
     ? await DB.prepare(`SELECT slug, data FROM kids WHERE slug IN (${slugs.map(() => '?').join(', ')})`).bind(...slugs).all().catch(() => ({ results: [] }))
@@ -98,6 +104,7 @@ export async function addTracking(env, upcoming) {
   for (const r of upcoming) {
     r.kitInvite = invites[r.jobId] || null;
     r.kitWatch = watches[r.jobId] || null;
+    r.press = presses[r.jobId] || null;
     r.pageReady = !!ready[r.slug];
   }
 }
@@ -189,8 +196,9 @@ export async function onRequestGet(context) {
     const [config, checks, broadcast, schedule, board, advisory] = await Promise.all([
       readConfig(env.DB), readNudgeConfig(env.DB),
       readState(env.DB).catch(() => null), readScheduleRecord(env.DB),
-      boardRoster(env.DB).catch(() => []),
-      boardRoster(env.DB, 'advisory').catch(() => []),
+      // (People not answering: the page says so, never a board of nobody: round 10)
+      boardRoster(env.DB).catch((e) => { if (e?.unread) throw e; return []; }),
+      boardRoster(env.DB, 'advisory').catch((e) => { if (e?.unread) throw e; return []; }),
     ]);
     let upcoming = [];
     let organizerName = null;
@@ -200,6 +208,8 @@ export async function onRequestGet(context) {
     }
     await addTracking(env, upcoming).catch(() => {});
     const bcConfig = await readBroadcastConfig(env.DB).catch(() => null);
+    const press = await readPressSettings(env.DB).catch(() => null);
+    const pressFrom = press ? await senderOf(env, press.from).catch(() => null) : null;
     return Response.json({
       ok: true,
       config,
@@ -208,6 +218,8 @@ export async function onRequestGet(context) {
       defaults: DEFAULT_TEMPLATE,
       limits: TEMPLATE_LIMITS,
       setup: { jobtread: Boolean(env.JOBTREAD_GRANT_KEY), google: Boolean(env.GOOGLE_CALENDAR_KEY) },
+      // The press release's switch and sender, for its step on each reveal
+      press: press ? { enabled: press.enabled, from: press.from, name: pressFrom?.name || '', count: press.list.length } : null,
       upcoming,
       ...(upcomingError ? { upcomingError } : {}),
       // Who confirmed invites add from the website's board, and who still needs an email
@@ -228,7 +240,8 @@ export async function onRequestGet(context) {
       },
     });
   } catch (err) {
-    return Response.json({ ok: false, error: err.message }, { status: 500 });
+    // (a 503 is ours and in words; anything else is said in ours too, never the database's own text: Board QA round 11)
+    return Response.json({ ok: false, error: err.unread ? err.message : sayable(err) }, { status: err.unread ? 503 : 500 });
   }
 }
 
@@ -280,16 +293,26 @@ export async function onRequestPost(context) {
       return Response.json({ ok: result.project === 'redesigned', ...result, ...(result.id ? { url: `https://app.kit.com/campaigns/${result.id}` } : {}) });
     }
 
-    // A board member's or advisor's private reveal email (People → Board, Advisory): open invites follow right away
+    // A board member's or Advisory Board member's private reveal email (People → Board, Advisory): open invites follow
+    // right away. Everything the answer says is read before the save, so once it's saved no read after it can make the
+    // answer "nothing was changed" (Board QA round 11: the new email saved, the old one locked out, and that said); and
+    // what a person is told is our words (setBoardEmail's for an address that can't be used or couldn't be checked; else
+    // that nothing changed), never the database's
     if (body.boardEmail && typeof body.boardEmail === 'object') {
       const slug = String(body.boardEmail.slug || '').trim();
-      const onBoard = (await boardRoster(env.DB)).find((m) => m.slug === slug);
+      const board = await boardRoster(env.DB);
+      const onBoard = board.find((m) => m.slug === slug);
       const member = onBoard || (await boardRoster(env.DB, 'advisory')).find((m) => m.slug === slug);
       if (!member) return fail('Not on the board or the Advisory Board on the website');
-      try { await setBoardEmail(env.DB, slug, body.boardEmail.email); } catch (e) { return fail(e.message); }
+      let saved;
+      try { saved = await setBoardEmail(env.DB, slug, body.boardEmail.email); } catch (e) {
+        if (e.status) return fail(e.message, e.status);
+        console.error('[reveal-invites-admin] board email', e?.message || e);
+        return fail(EMAIL_SAVE_DOWN, 503);
+      }
       await logAudit(env.DB, { userEmail: me, action: 'updated', entityType: 'team', entitySlug: slug, entityName: `Reveal invite email for ${member.name}`, gitStatus: 'ok' }).catch(() => {});
       context.waitUntil(refreshForBoardChange(env));
-      return Response.json({ ok: true, board: await boardRoster(env.DB) });
+      return Response.json({ ok: true, board: board.map((m) => (m.slug === slug ? { ...m, email: saved.email } : m)) });
     }
 
     const patch = {};
@@ -328,6 +351,9 @@ export async function onRequestPost(context) {
     const updated = patch.template && body.updateExisting === true && config.enabled ? await reconcileAll(env, { rewrite: true }) : null;
     return Response.json({ ok: true, config, ...(updated ? { updated } : {}) });
   } catch (err) {
-    return Response.json({ ok: false, error: err.message }, { status: 500 });
+    // (a board email's change that stops here stops before anything of it is written, its own failures said inside)
+    if (body?.boardEmail && !err.unread) { console.error('[reveal-invites-admin] board email', err?.message || err); return fail(EMAIL_SAVE_DOWN, 503); }
+    // (a 503 is ours and in words; anything else is said in ours too, never the database's own text: Board QA round 11)
+    return Response.json({ ok: false, error: err.unread ? err.message : sayable(err) }, { status: err.unread ? 503 : 500 });
   }
 }

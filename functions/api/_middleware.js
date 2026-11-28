@@ -20,6 +20,7 @@ import { limit } from './_rate-limit.js';
 import { clientIp } from './_secure.js';
 import { isStaffEmail, boardMemberFor, advisorFor, routesFor, BOARD_PAGE, ADVISORY_PAGE } from './_board-roles.js';
 import { staffStanding, refusedText } from './_staff-access.js';
+import { mediaPersonFor, MEDIA_ROUTES, MEDIA_PAGE } from './_media-people.js';
 
 // Cache JWKS keys in module scope (persists across requests within same isolate)
 let _cachedKeys = null;
@@ -128,6 +129,11 @@ PUBLIC_GET_ROUTES.push('/api/live-replay');
 // nothing goes live until someone in the admin uses it
 PUBLIC_ROUTES.push('/api/profile-request');
 
+// A makeover family checking and updating their contacts (/family-update/): keyed by
+// an unguessable link token checked inside the handler (_families.js), rate limited
+// below; changes go to the family's own contacts in JobTread, removals wait for staff
+PUBLIC_ROUTES.push('/api/family-update');
+
 // A vendor sending their insurance certificate or W-9 (/trade-partners/account/):
 // the same kind of link token, checked inside (_vendors.js), rate limited below;
 // files go straight onto the vendor's account in JobTread, never kept here
@@ -159,6 +165,9 @@ PUBLIC_ROUTES.push('/api/companycam-webhook');
 // One CompanyCam video streamed to JobTread, which fetches it by a short link
 // the site signs (from COMPANYCAM_TOKEN) for six hours; anything else is 404
 PUBLIC_GET_ROUTES.push('/api/companycam-file');
+// One past makeover's photo streamed from Drive to JobTread, which fetches it by a short link the site signs (from the
+// Google service account's key) for six hours; only files in Photos & Video, anything else is 404 (see _past-photos.js)
+PUBLIC_GET_ROUTES.push('/api/drive-file');
 
 // Twilio's delivery reports for staff alert texts: signed with
 // TWILIO_AUTH_TOKEN and checked inside the handler, which refuses everything
@@ -169,6 +178,11 @@ PUBLIC_ROUTES.push('/api/twilio-status');
 // signed with TWILIO_AUTH_TOKEN and checked inside the handler, which refuses
 // everything when the token isn't set and hears only the staff alert numbers
 PUBLIC_ROUTES.push('/api/twilio-inbound');
+// Photos & Videos' intake (./_media-inbox.js): the email Worker's word that a message came in (HMAC with
+// MEDIA_INBOX_SECRET), a text to the photos number (signed by Twilio), and the short link Stream copies a
+// sent-in video by (signed, six hours). Each checks its own signature
+PUBLIC_ROUTES.push('/api/media-inbox', '/api/media-text');
+PUBLIC_GET_ROUTES.push('/api/media-file');
 // The buttons on /over/<token> (the "Or tap:" link in that text): the link's
 // signed token is checked inside (_over-page.js, _over-link.js), a post from
 // another site is refused there, and it is rate limited below
@@ -233,7 +247,7 @@ PUBLIC_GET_ROUTES.push('/api/jobtread-callback');
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT_MAX = 5;
 // Abuse-prone POST routes (newsletter signup, live-banner click beacon).
-const RATE_LIMITED_POST_ROUTES = new Set(['/api/book-stats', '/api/newsletter', '/api/live-click', '/api/reminders', '/api/broadcast-event', '/api/live-watch', '/api/profile-request', '/api/advisory-apply', '/api/advisory-action', '/api/vendor-docs', '/api/trade-partner', '/api/board-rsvp', '/api/over-answer']);
+const RATE_LIMITED_POST_ROUTES = new Set(['/api/book-stats', '/api/newsletter', '/api/live-click', '/api/reminders', '/api/broadcast-event', '/api/live-watch', '/api/profile-request', '/api/family-update', '/api/advisory-apply', '/api/advisory-action', '/api/vendor-docs', '/api/trade-partner', '/api/board-rsvp', '/api/over-answer']);
 // Public GET routes that fan out to paid upstreams / build large responses.
 const RATE_LIMITED_GET_ROUTES = new Set(['/api/download-branding-photos', '/api/books-callback', '/api/jobtread-callback']);
 // The application form autosaves every step and uploads photos one by one, so
@@ -241,7 +255,7 @@ const RATE_LIMITED_GET_ROUTES = new Set(['/api/download-branding-photos', '/api/
 // Per minute per address. A watch party or a gala table shares one Wi-Fi, so the
 // beacons and the signup forms get room for a crowd; the handlers add their own
 // per-person limits behind these.
-const ROUTE_LIMITS = { '/api/book-stats': 300, '/api/broadcast-event': 120, '/api/live-watch': 600, '/api/live-click': 120, '/api/newsletter': 20, '/api/reminders': 20, '/api/profile-request': 10, '/api/vendor-docs': 10, '/api/trade-partner': 20, '/api/board-rsvp': 10, '/api/over-answer': 20 };
+const ROUTE_LIMITS = { '/api/book-stats': 300, '/api/broadcast-event': 120, '/api/live-watch': 600, '/api/live-click': 120, '/api/newsletter': 20, '/api/reminders': 20, '/api/profile-request': 10, '/api/family-update': 20, '/api/vendor-docs': 10, '/api/trade-partner': 20, '/api/board-rsvp': 10, '/api/over-answer': 20 };
 const APPLY_ROUTE = '/api/apply';
 const APPLY_RATE_LIMIT_MAX = 60;
 const _rateLimitMap = new Map(); // "<route>:<ip>" → { count, resetAt }
@@ -323,6 +337,9 @@ async function handle(context) {
           return Response.redirect(back.toString(), 302);
         }
       }
+      // The monthly ask email's button is pressed by a person, on a page: told so in words, what they typed kept to press
+      // again (./advisory-action.js; Advisory Board QA round 22), never JSON
+      if (url.pathname === '/api/advisory-action') return (await import('./advisory-action.js')).pressLater(context.request, { wait });
       return Response.json(
         { ok: false, error: 'Too many attempts. Please wait a minute and try again.' },
         { status: 429, headers: { ...publicCors, 'Retry-After': String(wait) } }
@@ -399,10 +416,25 @@ async function handle(context) {
   // the advisors' if they run the group or sit on its committee (./_advisory.js
   // whoIs); an advisor (People → Advisory) reaches only the advisors' routes;
   // anyone else Access somehow let in reaches nothing (see _board-roles.js)
+  // Someone on Admin → Photos & Videos → Who can sign in (./_media-people.js) reaches Photos & Videos only, whatever
+  // their address: an outside one, or a soardcharity.com one staff have limited to it
+  const mediaOnly = (person) => Response.json({ success: false, error: 'This sign-in opens Photos & Videos only.', media: MEDIA_PAGE }, { status: 403, headers: cors });
   if (!isStaffEmail(context.data.userEmail)) {
-    const member = await boardMemberFor(context.env.DB, context.data.userEmail).catch(() => null);
-    const advisor = member ? null : await advisorFor(context.env.DB, context.data.userEmail).catch(() => null);
-    if (!routesFor({ member, advisor }).includes(url.pathname)) {
+    // (a read that failed is said as that, never as "not on the list": a board member told the board page isn't theirs
+    // during a moment the database didn't answer. Board QA round 8, Nov 22 2026)
+    let member = null;
+    let advisor = null;
+    let media = null;
+    try {
+      member = await boardMemberFor(context.env.DB, context.data.userEmail);
+      advisor = member ? null : await advisorFor(context.env.DB, context.data.userEmail);
+      media = await mediaPersonFor(context.env.DB, context.data.userEmail);
+    } catch (e) {
+      console.error('[middleware] who signed in', e?.message || e);
+      return Response.json({ success: false, error: 'We couldn’t check your sign-in just now. Please try again in a moment.' }, { status: 503, headers: { ...cors, 'Retry-After': '5' } });
+    }
+    if (![...routesFor({ member, advisor }), ...(media ? MEDIA_ROUTES : [])].includes(url.pathname)) {
+      if (media && !member && !advisor) return mediaOnly(media);
       return Response.json(
         member
           ? { success: false, error: 'This sign-in opens the board page only.', board: BOARD_PAGE }
@@ -414,11 +446,19 @@ async function handle(context) {
     }
     if (member) context.data.boardMember = member;
     if (advisor) context.data.advisor = advisor;
+    if (media) context.data.mediaOnly = media;
   } else {
     // A soardcharity.com sign-in opens the admin only while its Google account is active (_staff-access.js)
     const standing = await staffStanding(context.env, context.data.userEmail);
     if (!standing.staff) {
       return Response.json({ success: false, error: refusedText(standing) }, { status: 403, headers: cors });
+    }
+    // (staff are never locked out by a read that fails: the list not answering leaves them as staff, as Google not
+    // answering does in staffStanding)
+    const media = await mediaPersonFor(context.env.DB, context.data.userEmail).catch(() => null);
+    if (media) {
+      if (!MEDIA_ROUTES.includes(url.pathname)) return mediaOnly(media);
+      context.data.mediaOnly = media;
     }
   }
 
@@ -589,9 +629,10 @@ export async function isAuthenticated(request, env) {
   const jwt = request.headers.get('CF-Access-JWT-Assertion') || getCookieValue(request, 'CF_Authorization');
   if (!jwt) return false;
   try {
-    // A board member's sign-in passes Access too; only staff count here, with an active Google account
+    // A board member's sign-in passes Access too; only staff count here, with an active Google account, and never one
+    // limited to Photos & Videos (./_media-people.js)
     const payload = await verifyJwt(jwt, CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD);
-    return isStaffEmail(payload?.email) && (await staffStanding(env, payload.email)).staff;
+    return isStaffEmail(payload?.email) && (await staffStanding(env, payload.email)).staff && !(await mediaPersonFor(env?.DB, payload.email).catch(() => null));
   } catch {
     return false;
   }

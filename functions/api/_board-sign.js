@@ -109,7 +109,12 @@ export const EVENT_KINDS = ['asked', 'reminded', 'opened', 'consented', 'signed'
  * Write events (and the statements they go with) in one batch, each event's hash over the one before it.
  * `build()` → { stmts, events, result } is asked again when another writer got to the chain first (a UNIQUE
  * prev), so it decides on what's there then (a second device's signature already in, say); { result } alone
- * writes nothing. → result
+ * writes nothing. → result.
+ * `guard` ({ sql, bind }: a condition): the events go only while it holds, put in before the statements (which carry
+ * the same condition in their own WHERE), so both go or neither, and `after(results)` says which (a change written only
+ * over what was read: Board QA round 12, two founders changing one member's email at once)
+ * `last(hashes)`: statements that go after the events, in the same batch, made from each event's hash (the minutes'
+ * signature keeping its event's hash: ./_board-minutes-sign.js, Board QA round 13)
  */
 export async function appendEvents(DB, build, { tries = 5 } = {}) {
   for (let attempt = 0; ; attempt++) {
@@ -118,6 +123,8 @@ export async function appendEvents(DB, build, { tries = 5 } = {}) {
     const head = await DB.prepare('SELECT hash FROM board_sign_events ORDER BY seq DESC LIMIT 1').first();
     let prev = head?.hash || 'genesis';
     const inserts = [];
+    const hashes = [];
+    const guard = plan.guard ? ` WHERE ${plan.guard.sql}` : '';
     for (const e of plan.events || []) {
       if (!EVENT_KINDS.includes(e.kind)) throw new Error(`Unknown event: ${e.kind}`);
       const row = {
@@ -126,18 +133,37 @@ export async function appendEvents(DB, build, { tries = 5 } = {}) {
         detail: e.detail === undefined ? '' : canonical(e.detail),
       };
       const hash = await sha256Hex(prev + canonical(row));
-      inserts.push(DB.prepare('INSERT INTO board_sign_events (prev, hash, doc_id, slug, year, version, kind, at, by, ip, device, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .bind(prev, hash, row.doc_id, row.slug, row.year, row.version, row.kind, row.at, row.by, row.ip, row.device, row.detail));
+      inserts.push(DB.prepare(`INSERT INTO board_sign_events (prev, hash, doc_id, slug, year, version, kind, at, by, ip, device, detail) ${guard ? `SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${guard}` : 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'}`)
+        .bind(prev, hash, row.doc_id, row.slug, row.year, row.version, row.kind, row.at, row.by, row.ip, row.device, row.detail, ...(guard ? plan.guard.bind : [])));
       prev = hash;
+      hashes.push(hash);
     }
+    const last = typeof plan.last === 'function' ? plan.last(hashes) : [];
+    const all = [...(guard ? [...inserts, ...(plan.stmts || [])] : [...(plan.stmts || []), ...inserts]), ...last];
     try {
-      await DB.batch([...(plan.stmts || []), ...inserts]);
-      return plan.result;
+      const results = await DB.batch(all);
+      return typeof plan.after === 'function' ? plan.after(results) : plan.result;
     } catch (err) {
+      // The batch taken and its answer lost (the connection dropped after the database wrote it): its last event is in
+      // the chain, so all of it is (one batch), and it answers as written, never as nothing done. Board QA round 13
+      if (hashes.length && !/UNIQUE/i.test(String(err?.message || err)) && await inChain(DB, hashes.at(-1), err)) {
+        return typeof plan.after === 'function' ? plan.after(all.map(() => ({ meta: { changes: 1 } }))) : plan.result;
+      }
       // Another writer took the same place in the chain: nothing of this batch went in; look again
       if (!/UNIQUE/i.test(String(err?.message || err)) || !/prev|board_sign_events/i.test(String(err?.message || err)) || attempt >= tries - 1) throw err;
       await new Promise((r) => setTimeout(r, 15 + Math.random() * 60 * (attempt + 1)));
     }
+  }
+}
+
+/**
+ * Whether an event is in the chain, after a write whose answer didn't come: true, false (it wasn't written), or (the
+ * look failing too) a 503 in words that it can't be told yet (UNSURE_SAVED), never a guess either way
+ */
+async function inChain(DB, hash, cause) {
+  try { return !!(await DB.prepare('SELECT 1 AS y FROM board_sign_events WHERE hash = ?').bind(hash).first()); } catch {
+    const { UNSURE_SAVED } = await import('./_board.js');
+    throw Object.assign(new Error(UNSURE_SAVED), { status: 503, unread: true, extra: { unsure: true }, cause });
   }
 }
 
@@ -622,16 +648,68 @@ export async function maybeRunSigning(env, opts = {}) {
     // Every board member has signed a paper: the admins told, once
     await maybeTellAllSigned(env).catch((err) => console.error('[board-sign] all signed', err?.message || err));
     // An email changed on People: the old address told, once
-    const changed = ((await DB.prepare("SELECT seq, slug, detail FROM board_sign_events WHERE kind = 'email-changed' ORDER BY seq DESC LIMIT 20").all()).results || []);
+    const changed = ((await DB.prepare("SELECT seq, slug, at, detail FROM board_sign_events WHERE kind = 'email-changed' ORDER BY seq DESC LIMIT 20").all()).results || []);
     const told = new Set(((await DB.prepare("SELECT detail FROM board_sign_events WHERE kind = 'notice-sent'").all()).results || []).map((r) => { try { return JSON.parse(r.detail).for; } catch { return null; } }));
-    for (const c of changed) {
-      if (told.has(c.seq)) continue;
+    const notices = changed.filter((c) => !told.has(c.seq));
+    // …and the emails a press owes (a signature taken off, a correction suggested or decided: ./_board-notices.js)
+    const owed = await dueNotices(DB);
+    if (!notices.length && !owed.length) return;
+    // Who's on the board and who runs Board, read for certain: a read of People that fails sends nothing and puts
+    // nothing in the chain (never "not on the board" for good about a sitting member: Board QA round 10), so every
+    // notice stays due for the next look, and this look's status says so (Site → Automations, after half an hour)
+    const unread = async () => writeState(DB, LOOK, unreadStatus(await readState(DB, LOOK)));
+    let reads;
+    try { reads = await noticeReads(DB); } catch (err) {
+      if (!err?.unread) throw err;
+      await unread();
+      return;
+    }
+    if ((await readState(DB, LOOK)).unread) await writeState(DB, LOOK, { ok: true, at: new Date().toISOString() });
+    if (owed.length) {
+      try { await sendDueNotices(env, reads); } catch (err) {
+        if (!err?.unread) throw err;
+        await unread();
+        return;
+      }
+    }
+    const board = new Set(reads.board.map((p) => p.slug));
+    // Every address that signs anyone in now, from the list the sign-in itself goes by: everyone the site keeps on
+    // Access's list (the board and the Advisory Board: ./_board-access.js everyoneSignIns) and staff's own sign-in. Read
+    // for certain, as the board above: one that fails sends nothing. Board QA round 13, Nov 24 2026: an old board address
+    // given to an Advisory Board member was told it "no longer signs in", while it signed Ada in
+    let everyone;
+    try { everyone = new Set((await everyoneSignIns(DB)).emails.map(normEmail)); } catch (err) {
+      if (!err?.unread) throw err;
+      await unread();
+      return;
+    }
+    const signsIn = { has: (e) => everyone.has(normEmail(e)) || isStaffEmail(e) };
+    // Whose each change is now: its member followed through every rename the chain records after it (by their place in
+    // the chain), then through any of People's own moves since that the chain doesn't have yet (a rename still
+    // finishing: ./_board-notices.js slugNow). So a member renamed before their old address is told is told as who they
+    // are now, "not on the board" is written only for someone who has truly left it, and the record names who they are
+    // now (Board QA round 11: renamed the moment their email changed, a sitting member was recorded "not on the board"
+    // and the old address never told). A read that fails sends nothing and writes nothing; the look says so
+    const whose = await currentSlugs(DB);
+    for (const c of notices) {
       let d = {};
       try { d = JSON.parse(c.detail); } catch { continue; }
       if (!d.from) continue;
-      if (!(await activeBoard(DB)).some((p) => p.slug === c.slug)) { await appendEvents(DB, async () => ({ events: [{ kind: 'notice-sent', slug: c.slug, by: 'SOARD board page', detail: { for: c.seq, skipped: 'not on the board' } }] })); continue; }
+      let now;
+      try { now = await slugNow(DB, whose(c.slug, c.seq), c.at || ''); } catch (err) {
+        if (!err?.unread) throw err;
+        await unread();
+        return;
+      }
+      // (a rename of theirs that couldn't finish: a person settles it first, and this waits for that)
+      if (now.wait) continue;
+      if (!board.has(now.slug)) { await appendEvents(DB, async () => ({ events: [{ kind: 'notice-sent', slug: now.slug, by: 'SOARD board page', detail: { for: c.seq, skipped: 'not on the board' } }] })); continue; }
+      // Checked against the facts as it goes: an old address that signs a board member in now (changed by mistake and
+      // put straight back, or someone else's since) is never told it no longer does (Board QA round 12, Nov 23 2026:
+      // "no longer signs in with this email" went to the address Maria signs in with)
+      if (signsIn.has(normEmail(d.from))) { await appendEvents(DB, async () => ({ events: [{ kind: 'notice-sent', slug: now.slug, by: 'SOARD board page', detail: { for: c.seq, skipped: 'signs in with it now' } }] })); continue; }
       const r = await sendEmailOne(env, { to: d.from, from: fromBoard(), replyTo: admins, tags: [{ name: 'kind', value: 'board-email-changed' }], idempotencyKey: `email-changed:${c.seq}`, ...emailChangedEmail(d) });
-      if (r.sent || r.already) await appendEvents(DB, async () => ({ events: [{ kind: 'notice-sent', slug: c.slug, by: 'SOARD board page', detail: { for: c.seq, to: d.from } }] }));
+      if (r.sent || r.already) await appendEvents(DB, async () => ({ events: [{ kind: 'notice-sent', slug: now.slug, by: 'SOARD board page', detail: { for: c.seq, to: d.from } }] }));
       return;
     }
   } catch (err) { console.error('[board-sign] heartbeat', err?.message || err); }
@@ -665,7 +743,11 @@ export function voidEmail({ doc, year, reason = '', replacedByCopy = false }) {
 // ─── Due dates, declining, asking again by itself, the whole board signed ──────────
 
 import { isEmail, emailConfigured } from './_broadcast-notify.js';
-import { activeBoard, readState } from './_board-roles.js';
+import { activeBoard, readState, writeState, unreadStatus, readDown, normEmail, isStaffEmail, stateReady } from './_board-roles.js';
+import { dueNotices, noticeReads, sendDueNotices, slugNow, dueStmt, sendNotice } from './_board-notices.js';
+import { everyoneSignIns } from './_board-access.js';
+/** The signing look's own status: a read of People that didn't answer (./unreadStatus), cleared by the next that does */
+const LOOK = 'signing-look';
 import { todayEastern, welcomeHad } from '../../public/admin/board-shared.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -767,9 +849,19 @@ export function declineEmail({ doc, name = '', reason = '', year }) {
 
 /**
  * A member says they can't sign a paper as written, and why: kept in the chain, the admins emailed (again when what
- * they said changed; the same words twice within ten minutes aren't). They can still sign it later. → { at, reason, tell }
+ * they said changed; the same words twice within ten minutes aren't). They can still sign it later. → { at, reason,
+ * tell, sent }: `sent`, the admins' email went with the press; else it's owed and goes on the next look
+ * The decline and the email it owes who runs Board are one write (its notice due, ./_board-notices.js), every read
+ * before it: the database failing in it sent and kept nothing, said so. The email then goes with the press, so the
+ * member is told whether it went (Board QA round 13, Nov 24 2026: it went after the answer, a read or Resend failing lost
+ * it for good, and the member had been told "Sent to SOARD")
  */
-export async function declineDoc(DB, docId, member, { reason = '', evidence = {}, year: pageYear = null } = {}) {
+export async function declineDoc(env, docId, member, opts = {}) {
+  const { nothingDone, NOTHING_SENT } = await import('./_board.js');
+  return declining(env, docId, member, opts).catch(nothingDone(NOTHING_SENT));
+}
+async function declining(env, docId, member, { reason = '', evidence = {}, year: pageYear = null, now = Date.now() } = {}) {
+  const { DB } = env;
   const board = await import('./_board.js');
   await board.ensureSchema(DB);
   const year = Number(todayEastern().slice(0, 4));
@@ -779,21 +871,23 @@ export async function declineDoc(DB, docId, member, { reason = '', evidence = {}
   if (doc.signed[member.slug]) throw Object.assign(new Error('You’ve signed it for this year already'), { status: 409 });
   const why = String(reason || '').replace(/\r\n?/g, '\n').trim().slice(0, 1000);
   if (why.length < 3) throw Object.assign(new Error('Say what you can’t agree to, so SOARD can answer'), { status: 400 });
-  const at = new Date().toISOString();
+  const at = new Date(now).toISOString();
   const was = doc.declined?.[member.slug];
-  await appendEvents(DB, async () => ({ events: [{ kind: 'declined', docId, slug: member.slug, year, version: doc.version, at, by: evidence.signerEmail || member.email || '', ip: evidence.ip, device: evidence.device, detail: { reason: why } }] }));
   // (told again when what they said changed; a second press of Send with the same words isn't news)
-  return { at, reason: why, tell: !was || was.reason !== why || Date.now() - Date.parse(was.at) > 10 * 60 * 1000, doc, year };
-}
-
-/** The admins emailed a member's decline (after the answer has gone) */
-export async function tellDeclined(env, { doc, member, reason, year }) {
-  const { getSettings } = await import('./_board.js');
-  const admins = (await getSettings(env.DB)).admins || [];
-  const email = declineEmail({ doc, name: member.name, reason, year });
-  for (const to of admins) {
-    await sendEmailOne(env, { to, from: fromBoard(), replyTo: isEmail(member.email) ? [member.email] : [], tags: [{ name: 'kind', value: 'board-declined' }], ...email });
+  const tell = !was || was.reason !== why || now - Date.parse(was.at) > 10 * 60 * 1000;
+  const owes = tell && emailConfigured(env);
+  const id = `declined:${docId}:${member.slug}:${year}:${at}`;
+  if (owes) await stateReady(DB);
+  await appendEvents(DB, async () => ({
+    stmts: owes ? [dueStmt(DB, id, { kind: 'declined', docId, slug: member.slug, name: member.name, email: member.email || '', reason: why, year, at }, now)] : [],
+    events: [{ kind: 'declined', docId, slug: member.slug, year, version: doc.version, at, by: evidence.signerEmail || member.email || '', ip: evidence.ip, device: evidence.device, detail: { reason: why } }],
+  }));
+  // Kept, its email owed: sent now if it can be (else the signing look sends it, once)
+  let sent = false;
+  if (owes) {
+    try { sent = !!(await sendNotice(env, id, { wait: true, who: 'SOARD', now })).sent; } catch (err) { console.error('[board-sign] the decline’s email', err?.message || err); }
   }
+  return { at, reason: why, tell, sent, doc, year };
 }
 
 /**
@@ -964,36 +1058,66 @@ export const csvCell = (v) => {
 };
 const fileSafe = (s) => String(s || '').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) || 'file';
 
+/** Said when a read the auditor's export needs didn't answer: nothing is downloaded, never a record missing anything */
+export const RECORD_DOWN = 'We couldn’t read the whole signing record just now, so nothing was downloaded. Please try again in a moment.';
+/** That, as the error a route says (503, in words) */
+export const recordDown = (cause = null) => readDown(RECORD_DOWN, cause);
+
 /**
  * Everything a paper's signing rests on for a year, for an auditor: each signature (this year's, and earlier ones
  * replaced or taken off), each member's signed copy and record, each copy signed on paper (and an iPhone photo's
  * original), the exact wordings signed, every event in the chain about it with the chain's check, a spreadsheet, a
  * summary, how signing works and what members agreed to. Members who've left the board are in it.
+ * Every read it makes is made before anything is sent, and one that fails is said in words (a 503: People's own words
+ * for a read of People, else RECORD_DOWN), never a ZIP missing anything (Board QA round 11: the earlier signatures'
+ * read failing left them out of a normal-looking ZIP). Each file's bytes are read as it goes in (one in memory at a
+ * time); each was looked up first, and one that can't be read then breaks the download off, never a ZIP that finishes
+ * without it
  */
 export async function exportYear(env, docId, year, { waitUntil = null } = {}) {
   const board = await import('./_board.js');
   const { DB } = env;
-  await board.ensureSchema(DB);
-  const docRow = await DB.prepare('SELECT data FROM board_docs WHERE id = ?').bind(docId).first();
+  const sure = async (read) => {
+    try { return await read(); } catch (err) {
+      if (err?.unread) throw err;
+      console.error('[board-sign] export', err?.message || err);
+      throw recordDown(err);
+    }
+  };
+  await sure(() => board.ensureSchema(DB));
+  const docRow = await sure(() => DB.prepare('SELECT data FROM board_docs WHERE id = ?').bind(docId).first());
   if (!docRow) return Response.json({ ok: false, error: 'That paper is gone' }, { status: 404 });
   const doc = { id: docId, ...JSON.parse(docRow.data) };
   const y = Number(year) || Number(todayEastern().slice(0, 4));
-  const [now, earlier, members, docs, events, versions, asks] = await Promise.all([
+  const [now, earlier, members, docs, events, versions, asks] = await sure(() => Promise.all([
     DB.prepare('SELECT * FROM board_signatures WHERE doc_id = ? AND year = ? ORDER BY name').bind(docId, y).all().then((r) => r.results || []),
-    DB.prepare('SELECT * FROM board_signatures_earlier WHERE doc_id = ? AND year = ? ORDER BY name, at').bind(docId, y).all().then((r) => r.results || []).catch(() => []),
+    DB.prepare('SELECT * FROM board_signatures_earlier WHERE doc_id = ? AND year = ? ORDER BY name, at').bind(docId, y).all().then((r) => r.results || []),
     activeBoard(DB), board.listDocs(DB, y),
     DB.prepare('SELECT * FROM board_sign_events WHERE year = ? AND (doc_id = ? OR doc_id IS NULL) ORDER BY seq').bind(y, docId).all().then((r) => r.results || []),
     DB.prepare('SELECT version, body, at, by, note, hash, file_id FROM board_doc_versions WHERE doc_id = ? ORDER BY version').bind(docId).all().then((r) => r.results || []),
     board.signAsks(DB, y),
-  ]);
+  ]));
   const listed = docs.find((d) => d.id === docId) || { declined: {} };
-  const chain = await checkChain(DB);
+  const chain = await sure(() => checkChain(DB));
   // Signatures that live on only in the chain: taken off, or replaced on the same wording (each event holds the row whole)
   const gone = events.filter((e) => ['taken-off', 'superseded'].includes(e.kind) && e.doc_id === docId).map((e) => {
     let d = {};
     try { d = JSON.parse(e.detail || '{}'); } catch { /* not kept */ }
     return d.row ? { ...d.row, status: e.kind === 'taken-off' ? `Taken off ${whenEt(e.at)}${d.reason ? `: ${d.reason}` : ''}` : `Replaced ${whenEt(e.at)}` } : null;
   }).filter((r) => r && !earlier.some((x) => x.slug === r.slug && x.at === r.at));
+  // Each signer's agreement to sign electronically as the chain has it (given on whichever paper they signed first, under
+  // any address they've had): in events.json beside their signature, and its hash in signatures.csv only when it's there,
+  // so the download never says an agreement the record doesn't show (Board QA round 13, Nov 24 2026)
+  const agreed = new Set();
+  const consents = [];
+  for (const slug of new Set([...now, ...earlier, ...gone].filter((s) => s.consent_hash).map((s) => s.slug))) {
+    const slugs = await sure(() => slugsOf(DB, slug));
+    const where = slugs.map((x) => (x.before ? '(slug = ? AND seq < ?)' : 'slug = ?')).join(' OR ');
+    const had = await sure(() => DB.prepare(`SELECT * FROM board_sign_events WHERE kind = 'consented' AND (${where}) ORDER BY seq`).bind(...slugs.flatMap((x) => (x.before ? [x.slug, x.before] : [x.slug]))).all().then((r) => r.results || []));
+    if (had.length) agreed.add(slug);
+    consents.push(...had);
+  }
+  const recorded = [...new Map([...events, ...consents].map((e) => [e.seq, e])).values()].sort((a, b) => a.seq - b.seq);
   const counts = (s) => (Number(s.version) || 0) >= (Number(doc.signFrom) || 0);
   const rows = [
     ...now.map((s) => ({ ...s, ...(!counts(s) && listed.declined?.[s.slug] ? { reason: listed.declined[s.slug].reason } : {}), status: counts(s) ? 'Signed' : `${listed.declined?.[s.slug] ? 'Declined' : 'Not signed'} (signed wording ${Number(s.version) || 0}, before the board was asked to sign again)` })),
@@ -1005,7 +1129,7 @@ export async function exportYear(env, docId, year, { waitUntil = null } = {}) {
   const head = ['Name', 'Status', 'How', 'Signed (Eastern)', 'Signed (UTC)', 'Wording', 'Words or file SHA-256', 'Signed in as', 'IP', 'Device', 'Sign-in began', 'Agreed to sign electronically (SHA-256 of the words)', 'Initials and answers', 'Signed copy SHA-256', 'Added by', 'Asked', 'Declined because'];
   const csv = [head, ...rows.map((s) => [
     s.name || s.slug, s.status, s.how ? (HOWS[s.how] || s.how) : '', s.at ? whenEt(s.at) : '', s.at || '', s.version ?? '', s.hash || '', s.signer_email || '', s.ip || '', s.device || '',
-    s.signin_at || '', s.consent_hash || '', fieldsOf(s).map((f) => `${f.kind === 'initials' ? 'Initialed' : 'Answered'} ${f.n}: ${f.value}`).join('; '), s.record_hash || '', ['staff', 'drive'].includes(s.how) ? s.added_by || '' : '',
+    s.signin_at || '', agreed.has(s.slug) ? s.consent_hash || '' : '', fieldsOf(s).map((f) => `${f.kind === 'initials' ? 'Initialed' : 'Answered'} ${f.n}: ${f.value}`).join('; '), s.record_hash || '', ['staff', 'drive'].includes(s.how) ? s.added_by || '' : '',
     asks[s.slug] ? `${asks[s.slug].n} (last ${whenEt(asks[s.slug].at)})` : '', s.reason || '',
   ])].map((r) => r.map(csvCell).join(',')).join('\r\n');
   const title = String(doc.title || 'Paper');
@@ -1023,7 +1147,7 @@ body{margin:0;font-family:'Outfit',Helvetica,Arial,sans-serif;font-size:10pt;col
     'signed-copies/      each member’s signed copy: the paper as signed, then its signing record page (the words and the evidence are attached inside each PDF)',
     'copies-on-paper/    copies signed on paper, as they came in (an iPhone photo’s original beside its JPEG), when there are any',
     'wordings/           the exact words of each wording signed, with their SHA-256 in signatures.csv',
-    'events.json         every event about this paper this year, each hashed over the one before (the whole chain checked)',
+    'events.json         every event about this paper this year, and each signer’s agreement to sign electronically, each hashed over the one before (the whole chain checked)',
     '',
     `The chain: ${chain.count} events, ${chain.ok ? 'every hash checks out' : `broken at event ${chain.broken}`}.`,
     '',
@@ -1031,41 +1155,53 @@ body{margin:0;font-family:'Outfit',Helvetica,Arial,sans-serif;font-size:10pt;col
     '',
     `What each member agreed to before signing electronically: “${CONSENT_TEXT}”`,
   ].join('\r\n');
+  // Every file it holds, in the order it's written: each looked up (its row, and that the bucket has it) before anything
+  // is sent. A file whose row or bytes truly aren't there is left out, as before; one that couldn't be read is a 503
+  const signedVersions = new Set([...now, ...earlier, ...gone].map((s) => Number(s.version) || 0));
+  const want = [];
+  // A paper read as its file: each file a signature rests on
+  for (const v of versions.filter((x) => signedVersions.has(Number(x.version)) && !x.body && x.file_id)) want.push(['wordings', v.file_id, `wording ${v.version}`]);
+  for (const s of [...now.map((x) => ({ ...x, current: true })), ...earlier, ...gone]) {
+    const who = `${s.name || s.slug}${s.current ? '' : ' (earlier)'}`;
+    want.push(['signed-copies', s.record_id, who], ['copies-on-paper', s.file_id, who]);
+  }
+  const [orphans, kept] = await sure(() => Promise.all([
+    DB.prepare("SELECT id, slug FROM board_files WHERE owner_type = 'record' AND owner_id = ? AND superseded_at IS NOT NULL AND name LIKE ?").bind(docId, `% ${y}.pdf`).all().then((r) => r.results || []),
+    // (every copy kept for them on this paper: replaced, and photos' originals)
+    DB.prepare("SELECT id, slug FROM board_files WHERE owner_type = 'signed' AND owner_id = ? AND substr(at, 1, 4) = ? AND (superseded_at IS NOT NULL OR id IN (SELECT original_id FROM board_files WHERE original_id IS NOT NULL))").bind(docId, String(y)).all().then((r) => r.results || []),
+  ]));
+  const names = Object.fromEntries([...gone, ...earlier, ...now].map((s) => [s.slug, s.name]));
+  for (const o of orphans) want.push(['signed-copies', o.id, `${names[o.slug] || o.slug} (earlier)`]);
+  for (const k of kept.filter((x) => names[x.slug])) want.push(['copies-on-paper', k.id, `${names[k.slug]} (kept)`]);
+  const files = board.boardFiles(env);
+  const planned = [];
+  const putIds = new Set();
+  for (const [folder, id, label] of want) {
+    // (each file once: a replaced copy is an earlier signature's and a kept one, the same bytes)
+    if (!id || putIds.has(id)) continue;
+    putIds.add(id);
+    const f = await sure(() => DB.prepare('SELECT r2_key, name, at FROM board_files WHERE id = ?').bind(id).first());
+    // (head: the bucket's look at a file without its bytes)
+    const there = f && files ? await sure(() => (typeof files.head === 'function' ? files.head(f.r2_key) : files.get(f.r2_key))) : null;
+    if (there) planned.push({ folder, label, f });
+  }
   const zip = zipWriter();
   const write = (async () => {
     try {
       await zip.add('README.txt', readme);
       await zip.add('signatures.csv', `﻿${csv}`);
       let printed = null;
+      // (the summary printed, or as the page it's printed from when the browser isn't there: the same words either way)
       if (env.BROWSER) { try { printed = await printPdf(env, summary); } catch { printed = null; } }
       await zip.add(printed ? 'summary.pdf' : 'summary.html', printed || summary);
-      const signedVersions = new Set([...now, ...earlier, ...gone].map((s) => Number(s.version) || 0));
       for (const v of versions.filter((x) => signedVersions.has(Number(x.version)) && x.body)) await zip.add(`wordings/wording ${v.version}.md`, v.body);
-      const files = board.boardFiles(env);
-      const putIds = new Set();
-      const put = async (folder, id, label) => {
-        // (each file once: a replaced copy is an earlier signature's and a kept one, the same bytes)
-        if (!id || putIds.has(id)) return;
-        putIds.add(id);
-        const f = await DB.prepare('SELECT r2_key, name, at FROM board_files WHERE id = ?').bind(id).first();
-        const obj = f && files ? await files.get(f.r2_key) : null;
-        if (obj) await zip.add(`${folder}/${fileSafe(label)} - ${fileSafe(f.name)}`, new Uint8Array(await new Response(obj.body).arrayBuffer()), new Date(f.at || Date.now()));
-      };
-      // A paper read as its file: each file a signature rests on
-      for (const v of versions.filter((x) => signedVersions.has(Number(x.version)) && !x.body && x.file_id)) await put('wordings', v.file_id, `wording ${v.version}`);
-      for (const s of [...now.map((x) => ({ ...x, current: true })), ...earlier, ...gone]) {
-        const who = `${s.name || s.slug}${s.current ? '' : ' (earlier)'}`;
-        await put('signed-copies', s.record_id, who);
-        await put('copies-on-paper', s.file_id, who);
+      for (const { folder, label, f } of planned) {
+        const obj = await files.get(f.r2_key);
+        // (gone since it was looked up a moment ago: the download stops here, never a ZIP finished without it)
+        if (!obj) throw new Error(`${f.name}: not in the bucket any more`);
+        await zip.add(`${folder}/${fileSafe(label)} - ${fileSafe(f.name)}`, new Uint8Array(await new Response(obj.body).arrayBuffer()), new Date(f.at || Date.now()));
       }
-      const orphans = (await DB.prepare("SELECT id, slug FROM board_files WHERE owner_type = 'record' AND owner_id = ? AND superseded_at IS NOT NULL AND name LIKE ?").bind(docId, `% ${y}.pdf`).all()).results || [];
-      const nameOf = Object.fromEntries([...gone, ...earlier, ...now].map((s) => [s.slug, s.name]));
-      for (const o of orphans) await put('signed-copies', o.id, `${nameOf[o.slug] || o.slug} (earlier)`);
-      // (every copy kept for them on this paper: replaced, and photos' originals)
-      const kept = (await DB.prepare("SELECT id, slug FROM board_files WHERE owner_type = 'signed' AND owner_id = ? AND substr(at, 1, 4) = ? AND (superseded_at IS NOT NULL OR id IN (SELECT original_id FROM board_files WHERE original_id IS NOT NULL))").bind(docId, String(y)).all()).results || [];
-      const names = Object.fromEntries([...gone, ...earlier, ...now].map((s) => [s.slug, s.name]));
-      for (const k of kept.filter((x) => names[x.slug])) await put('copies-on-paper', k.id, `${names[k.slug]} (kept)`);
-      await zip.add('events.json', JSON.stringify({ paper: { id: docId, title }, year: y, chain, events: events.map((e) => ({ ...e, detail: (() => { try { return e.detail ? JSON.parse(e.detail) : null; } catch { return e.detail; } })() })) }, null, 2));
+      await zip.add('events.json', JSON.stringify({ paper: { id: docId, title }, year: y, chain, events: recorded.map((e) => ({ ...e, detail: (() => { try { return e.detail ? JSON.parse(e.detail) : null; } catch { return e.detail; } })() })) }, null, 2));
       await zip.close();
     } catch (err) { console.error('[board-sign] export', err?.message || err); zip.abort(err); }
   })();
@@ -1100,7 +1236,10 @@ export async function signingFacts(env) {
     board.getSettings(DB),
     one('SELECT COUNT(*) AS n, MAX(at) AS last FROM board_action_reminders'),
   ]);
+  const look = await readState(DB, LOOK);
   return {
+    // (People not answering the signing look since then: the notices it sends wait for it: ./_board-notices.js)
+    peopleSince: look.unread ? look.failingSince || null : null,
     browser: !!env.BROWSER, remind: settings.remind, actionRemind: settings.actionRemind, actionReminders: Number(actions.n) || 0, actionRemindersLast: actions.last || null,
     copies: Number(copies.n) || 0, copiesLast: copies.last || null, waiting: Number(waiting.n) || 0, failed: Number(failed.n) || 0,
     receipts: Number(receipts.n) || 0, receiptsLast: receipts.last || null, reminders: Number(reminders.n) || 0, remindersLast: reminders.last || null, declines: Number(declines.n) || 0,

@@ -449,6 +449,12 @@ const MAP = { t: 'SOARD', children: [
           touches: ['JobTread', 'Kit', 'Resend', 'D1'], where: 'functions/api/_reveal-invite-kit.js · _reveal-invite-email.js · _reveal-invites.js',
           info: 'Emails to Linzi and Peter only, never Slack. With no “Reveal Emails” group in Kit there is no draft, because the email has the family’s address.',
           live: (f) => (!env(f) ? null : !f.env.kit ? ATTN('KIT_API_KEY is missing, so invite emails can’t be drafted.') : ON()) },
+        { t: 'Press release drafted in Linzi’s Gmail', s: 'live', k: 'event',
+          when: 'At the same look as the invite email: Reveal Date Confirmed is Yes with a time, and the kid’s page is published.',
+          does: 'Drafts the press release in Linzi’s own Gmail, the press list from Reveals → Invites → Press release in Bcc, laid out like the one she sent for Max, and emails her that it’s there. Nothing goes out until she sends it from Gmail. JobTread changes rewrite a draft nobody has touched; once she’s changed it, she’s emailed the new details instead. Staff can draft it sooner: Draft press release on each kid’s reveal in Reveals → Now.',
+          touches: ['JobTread', 'Gmail', 'Workers AI', 'Resend', 'D1'], where: 'functions/api/_reveal-press.js · _reveal-invites.js',
+          info: 'Never for TEST jobs, the office sandbox or community projects. A draft sent or deleted in Gmail is never made again unless someone presses Draft it again.',
+          live: (f) => (!env(f) ? null : !f.env.calendar ? ATTN('GOOGLE_CALENDAR_KEY is missing in Cloudflare, so nothing can be drafted in Gmail.') : ON()) },
         { t: 'Project emails drafted in Kit', s: 'live', k: 'event',
           when: 'Project Kickoff: Set Start Date checked off with a Demo date still ahead. Project Reveal: a kid turns Completed and the page has at least 3 photos and the reveal video (checked hourly). Either can be drafted sooner: Draft in Kit on the kid in Kids.',
           does: 'Drafts the email in Kit to the newsletter list, filled in from the kid’s page, and emails Linzi and Peter to review it. Once per kid, and nothing goes out until staff send it from Kit. Past kids are never swept up.',
@@ -816,6 +822,46 @@ const MAP = { t: 'SOARD', children: [
             if (a.waiting.length) return ATTN(a.waiting.map((x) => `${x.name} ${WHY[x.problem] || 'is waiting'}.`).join(' '), a.lastRunAt);
             return ON(a.last ? `Last set up ${a.last.name}${a.last.project ? ' (a community project)' : ''} (${stamp(a.last.at)}).` : 'No family has been approved since it started.', a.lastRunAt);
           } },
+        { t: 'Past makeovers → closed JobTread jobs', s: 'live', k: 'schedule',
+          when: 'Once a founder presses Make the rest in Admin → Kids → Past makeovers in JobTread (after the first job, made alone). A few each application sweep, every 2 minutes, until the list is done.',
+          does: 'Gives every finished kid page and community project with no JobTread job a closed one, so JobTread holds every project SOARD has done: the family’s or organization’s customer when exactly one fits, else a new one (no Status, Makeover Year or contact, so never an applicant and nobody emailed) with a location that has no address; the job named “Name (Year)” so the kid status sync links it, closed on the reveal date (else Dec 31 of its year), Status Closed Done.',
+          touches: ['JobTread', 'D1'], where: 'functions/api/_past-jobs.js (from _applications.js maybeSweepApplications; past-jobs-admin.js for the admin)',
+          info: 'A row with more than one possible customer waits for a person. Each row saves what it made as it goes, so a stopped run never makes a second customer or job. A job made already closed is a past record: close-outs, the CompanyCam copier, the Zillow check and the applicants’ “current job” leave it out, and the board names past makeovers with no bills by count.',
+          live: (f) => {
+            const p = f.pastJobs;
+            if (!p) return OFF('The list of past projects hasn’t been loaded.');
+            const by = p.by || {};
+            if (p.failed?.length) return ATTN(`${p.failed.length} couldn’t be made: ${p.failed.map((x) => `${x.name} (${x.year}): ${x.error || 'JobTread refused'}`).join('; ')}.`, p.lastRunAt);
+            if (by.queued) return ON(`${by.queued} being made, ${by.made || 0} made of ${p.total}.`, p.lastRunAt);
+            if (!p.firstAt) return OFF(`Waiting for a founder to make the first job (${by.ready || 0} ready, ${by.ask || 0} waiting on a person).`);
+            return ON(`${by.made || 0} made of ${p.total}${by.ask ? `, ${by.ask} waiting on a person` : ''}${by.ready ? `, ${by.ready} ready` : ''}.`, p.lastRunAt || p.firstAt);
+          } },
+        { t: 'Past makeovers’ photos → their JobTread jobs', s: 'live', k: 'schedule',
+          when: 'Once a founder turns it on in Admin → Kids → Past makeovers in JobTread (the first job’s photos alone first, then every job’s). Every minute on the live hub’s heartbeat: one Drive folder read, or photos copied for up to 18 seconds.',
+          does: 'Copies each past makeover’s photos from its folder in Drive (Photos & Video → _Makeover Photos (to JobTread)) onto the closed JobTread job the site made for it, tagged Before, During or After when its folder or the day it was taken says so; the rest untagged, staff only. JobTread fetches each from a short link the site signs for six hours (/api/drive-file), streamed from Drive.',
+          touches: ['Google Drive', 'JobTread', 'D1'], where: 'functions/api/_past-photos.js and drive-file.js (from broadcast-hooks.js)',
+          info: 'A job the site made gets every photo. A page whose job JobTread already had is compared first, with what JobTread holds on the job and its customer: the same file, the same second on the same camera (a CompanyCam copy) or the same name counts as already there, and only the new ones go, once a founder starts them (the first job’s alone first). Photos only (videos wait for the website library, papers for the documents step); up to 100 MB a photo. Every photo is a row in D1 (past_photos), so a stopped run picks up where it left off and never copies one twice. Drive keeps every original.',
+          live: (f) => {
+            const p = f.pastPhotos;
+            if (!p || !p.on?.scope) return OFF(p?.by?.copied ? `Stopped: ${p.by.copied.toLocaleString()} photos copied.` : 'Not turned on.');
+            const by = p.by || {};
+            if (p.lastError && (!p.lastRun || p.lastError.at > p.lastRun.at)) return ATTN(`The last run failed (${stamp(p.lastError.at)}): ${p.lastError.error}`, p.lastRun?.at);
+            if (by.failed) return ATTN(`${by.failed} photos couldn’t be copied (${(p.failed || []).map((x) => x.error).filter(Boolean)[0] || 'JobTread refused'}).`, p.lastRun?.at);
+            if (p.lastRun?.at && stale(p.lastRun.at, 10 * MIN)) return ATTN(`Hasn’t run since ${stamp(p.lastRun.at)}. It rides on the live hub’s heartbeat.`, p.lastRun.at);
+            // The pages whose job JobTread already had (compareNext)
+            const h = p.had;
+            const hb = h?.by || {};
+            const fresh = (hb.held || 0) + (hb.listed || 0) + (hb.copied || 0) + (hb.failed || 0);
+            const had = h?.jobs ? ` Jobs JobTread already had: ${h.compared} of ${h.jobs} compared, ${(hb['in-jobtread'] || 0).toLocaleString()} photos already there, ${fresh.toLocaleString()} new${hb.copied ? ` (${hb.copied.toLocaleString()} copied)` : ''}${hb.held && !h.scope ? ', waiting for a founder to start them' : ''}.` : '';
+            // All in: JobTread's own count, read back once by the heartbeat (checkInJobTread)
+            const c = p.check;
+            if (by.copied && !by.listed && !p.jobsToList) {
+              const tagsOff = c?.tags?.files ? c.tags.files - c.tags.same : 0;
+              if (c && (c.shortJobs || tagsOff)) return ATTN(`All copied, but JobTread ${c.shortJobs ? `holds fewer on ${c.shortJobs} jobs (${(c.short || []).map((x) => x.key).join(', ')})` : `shows another tag on ${tagsOff} photos`} (checked ${stamp(c.at)}).`, p.lastRun?.at);
+              return ON(`All copied: ${by.copied.toLocaleString()} photos${by.skipped ? `, ${by.skipped} over 100 MB left in Drive` : ''}.${c ? ` JobTread holds every one on all ${c.jobs} jobs (checked ${stamp(c.at)}).` : ''}${had}`, p.lastRun?.at);
+            }
+            return ON(`${(by.copied || 0).toLocaleString()} copied, ${(by.listed || 0).toLocaleString()} waiting${p.jobsToList ? `, ${p.jobsToList} folders to read` : ''}.${had}`, p.lastRun?.at);
+          } },
         { t: 'A family replied → staff alert', s: 'live', k: 'event',
           when: 'A family answers a JobTread message, by replying to its email or in JobTread. The Applicants sync reads JobTread about every minute, and each reply alerts once.',
           does: 'Posts a card in the Slack alerts channel and emails the staff list in Applications → Settings: who replied (by email, or in JobTread’s family portal), what they wrote and the family’s status. Reply opens the family’s page answering in that same JobTread conversation; more replies in one conversation thread under one Slack post. In the admin, Applications counts families waiting on an answer, a notice pops up on any page, the Dashboard lists them, and their card and page say so until someone answers or chooses No reply needed. JobTread itself notifies no one about these replies.',
@@ -931,6 +977,7 @@ const MAP = { t: 'SOARD', children: [
             const docName = (t) => (p[t]?.name ? `“${p[t].name}”` : { makeover: 'The makeover process Doc', community: 'The community project process Doc', policy: 'The board’s Financial Policy Manual' }[t]);
             const bad = docs.filter((t) => p[t]?.error);
             if (bad.length) return ATTN(`${docName(bad[0])}: ${p[bad[0]].error}${p[bad[0]].readAt ? ' Process shows the copy it last read.' : ''}`, p[bad[0]].readAt || null);
+            if (p.peopleSince && Date.now() - Date.parse(p.peopleSince) >= 30 * 60 * 1000) return ATTN(`The site hasn’t been able to check People since ${stamp(p.peopleSince)}, so it couldn’t tell whose Google Drive to read the Docs as. Process shows the copies it last read.`, p.peopleSince);
             const read = docs.filter((t) => p[t]?.readAt);
             if (!read.length) return ON('Reads the Docs the first time Process opens.');
             // Each Doc is looked over once a year: changed, or marked “Reviewed, no changes” in Process
@@ -1229,6 +1276,18 @@ const MAP = { t: 'SOARD', children: [
           touches: ['Cloudflare R2'], where: 'soard-board-files (binding BOARD_FILES) · boardFiles() in functions/api/_board.js', links: [{ label: 'Open R2', href: CF('/r2/overview') }],
           live: (f) => (!f.bindings || !('boardFiles' in f.bindings) ? null : f.bindings.boardFiles ? ON() : ATTN('The BOARD_FILES binding is missing, so board papers go to the public files bucket.')) },
       ]},
+      { t: 'Photos & Videos', children: [
+        { t: 'Every photo and video, in one index', s: 'live', k: 'link',
+          does: 'Admin → Photos & Videos: the website’s images, every Stream video, the Drive archive (Sunshine - Photos & Video), JobTread’s job photos and the YouTube channel, one searchable list. Read again on the heartbeat: the website, Stream and YouTube every couple of hours, the Drive and JobTread every day. Every photo is described for search by Workers AI, and the archive’s and JobTread’s Before photos get the website’s address check before the Photos & Videos sign-in sees them.',
+          touches: ['D1', 'Cloudflare Images', 'Cloudflare Stream', 'Google Drive', 'JobTread', 'YouTube', 'Workers AI'], where: 'media_items · functions/api/_media-index.js, _media-describe.js, _media-search.js',
+          live: (f) => {
+            const m = f.media;
+            if (!m) return null;
+            const bad = Object.entries(m.sources || {}).filter(([, s]) => s.error);
+            if (bad.length) return ATTN(`${bad.map(([k]) => k).join(', ')} couldn’t be read: ${bad[0][1].error}`);
+            return ON();
+          } },
+      ]},
       { t: 'Code', children: [
         { t: 'GitHub repository', s: 'live', k: 'link',
           does: 'The website’s code: the pages, the admin, the API and the live hub. Cloudflare watches its main branch, and every push there builds and publishes the site.',
@@ -1309,15 +1368,15 @@ const MAP = { t: 'SOARD', children: [
       { t: 'The Advisory Board', children: [
         { t: 'Advisory sign-in and advisory@', s: 'live', k: 'schedule',
           when: 'Every 5 minutes on the board’s heartbeat when People → Advisory changed, and every 6 hours anyway.',
-          does: 'Adds active, published advisors to the same Cloudflare sign-in list as the board, so each can sign in at /admin/advisory/ with an emailed code, and, once emails to advisors are on, keeps advisory@soardcharity.com to them, whoever runs the group, and the Board area’s admins. An advisor reaches only the advisors’ routes.',
+          does: 'Adds everyone active on People → Advisory, shown on the site or not, to the same Cloudflare sign-in list as the board, so each Advisory Board member can sign in at /admin/advisory/ with an emailed code, and, once Advisory Board emails are on, keeps advisory@soardcharity.com to them, whoever runs the group, and the Board area’s admins. An Advisory Board member reaches only the Advisory Board’s routes.',
           touches: ['Cloudflare Access', 'Google Groups', 'D1'], where: 'functions/api/_board-access.js, _board-group.js, _board-roles.js, _middleware.js' },
         { t: 'What the group has raised', s: 'live', k: 'schedule',
           when: 'Every 15 minutes on the heartbeat, once a Zeffy campaign is set on Board → Advisory → Members.',
-          does: 'Reads the group’s Zeffy campaign and each advisor’s page from the term’s first day, takes off refunds and lost disputes, and keeps the total. Zeffy stays the record. When a kid is picked, their pledge follows it. Reaching the goal tells whoever runs the group and the admins what to do next.',
+          does: 'Reads the group’s Zeffy campaign and each Advisory Board member’s page from the term’s first day, takes off refunds and lost disputes, and keeps the total. Zeffy stays the record. When a kid is picked, their pledge follows it. Reaching the goal tells whoever runs the group and the admins what to do next.',
           touches: ['Zeffy', 'D1'], where: 'functions/api/_advisory-money.js, _advisory-sponsor.js, _advisory-heartbeat.js' },
         { t: 'The group’s kid', s: 'live', k: 'manual',
           when: 'Someone running the group presses Pick the kid.',
-          does: 'Puts the SOARD Advisory Board partner on a waiting kid with a public page. advisory@ gets the sponsor’s access on that one job, so no advisor needs a JobTread login. The Demo Day invite reaches the group through it; reveals don’t, because advisors already get every reveal invite by name.',
+          does: 'Puts the SOARD Advisory Board partner on a waiting kid with a public page. advisory@ gets the sponsor’s access on that one job, so no Advisory Board member needs a JobTread login. The Demo Day invite reaches the group through it; reveals don’t, because Advisory Board members already get every reveal invite by name.',
           touches: ['JobTread', 'D1'], where: 'functions/api/_advisory-sponsor.js, _room-credits.js, _reveal-invites.js (NO_REVEAL_INVITE)' },
       ]},
       { t: 'Signing in', children: [
@@ -1366,6 +1425,7 @@ const MAP = { t: 'SOARD', children: [
             if (!g) return null;
             if (!g.browser) return ATTN('The BROWSER binding is missing, so signed copies can’t be printed and receipts wait.');
             if (g.failed) return ATTN(`${plural(g.failed, 'signed copy', 'signed copies')} couldn’t be made after 3 tries (the admins were emailed). The signatures are kept.`, g.copiesLast);
+            if (g.peopleSince && Date.now() - Date.parse(g.peopleSince) >= 30 * 60 * 1000) return ATTN(`The site hasn’t been able to check People since ${stamp(g.peopleSince)}, so the emails it owes (an old address told its board page email changed, a member told a signature was taken off, a correction suggested or decided) are waiting. They go once People answers.`, g.peopleSince);
             return ON(`${plural(g.copies, 'signed copy', 'signed copies')} made${g.waiting ? `, ${g.waiting} on the way` : ''}; ${plural(g.receipts, 'receipt')} sent this year.${g.declines ? ` ${plural(g.declines, 'member')} said they can’t sign a paper as written.` : ''}`, g.receiptsLast || g.copiesLast);
           } },
         { t: 'Remind by email', s: 'off', k: 'schedule',
@@ -1401,6 +1461,7 @@ const MAP = { t: 'SOARD', children: [
             const c = f.board?.calendar;
             if (!c) return null;
             if (!c.configured) return ATTN('GOOGLE_CALENDAR_KEY is missing, so Board can’t send invites or read their answers.');
+            if (c.unread && Date.now() - Date.parse(c.unread) >= 30 * 60 * 1000) return ATTN(`The site hasn’t been able to check People since ${stamp(c.unread)}, so the invites’ answers aren’t being read. Every answer already in stays.`, c.unread);
             if (c.failing) return ATTN(`Couldn’t read ${plural(c.failing, 'invite')} on the last look. Board → Meetings says why.`, c.checkedAt);
             if (!c.checkedAt) return ATTN('Hasn’t looked yet. It rides on the live hub’s heartbeat, so check the Heartbeat entry.');
             if (stale(c.checkedAt, 3 * HOUR)) return ATTN(`Hasn’t looked since ${stamp(c.checkedAt)}. Check the Heartbeat entry.`, c.checkedAt);

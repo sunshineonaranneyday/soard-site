@@ -66,8 +66,9 @@ import { personStatus, personName } from './_team.js';
 import { limit } from './_rate-limit.js';
 import { syncKidStatuses } from './_kid-status.js';
 import { syncKitInvite, holdKitInvite, inviteFacts } from './_reveal-invite-kit.js';
+import { syncPressRelease, childOf } from './_reveal-press.js';
 import { LEVEL_ROLES, TRADE_ROLE } from './_partner-roles.js';
-import { NOT_STAFF } from './_board-roles.js';
+import { NOT_STAFF, readDown, PEOPLE_DOWN } from './_board-roles.js';
 
 export const REVEAL_TASK_TYPE = '22NZSbkR5rZw';
 export const FIELD_STATUS = '22P52qfFub9b';
@@ -304,7 +305,8 @@ export async function fetchJob(grantKey, jobId, fetchImpl = fetch) {
       $: { id: jobId },
       id: {}, name: {}, closedOn: {},
       organization: { id: {} },
-      location: { address: {}, account: { contacts: { $: { size: 50 }, nodes: { name: {}, customFieldValues: cf } } } },
+      // (the account's own fields: the child's Birthday and Gender, for the press release's age and "his family")
+      location: { address: {}, account: { customFieldValues: { $: { size: 50 }, ...cf }, contacts: { $: { size: 50 }, nodes: { name: {}, customFieldValues: cf } } } },
       customFieldValues: { $: { size: 50 }, ...cf },
       tasks: {
         $: { size: 100, where: [['taskType', 'id'], '=', REVEAL_TASK_TYPE] },
@@ -341,13 +343,15 @@ export const isEmail = (e) => /^(?!\.)(?!.*\.\.)(?!.*\.@)[^\s@<>()[\],;:"]+@[^\s
  * [{ slug, name, title, email, memorial, active }]. Only active members are
  * invited: alumni and memorial entries are listed but never invited.
  * group 'advisory': the Advisory Board (People → Advisory), kept and invited
- * the same way.
+ * the same way. A read that fails throws readDown(PEOPLE_DOWN) (Board QA round
+ * 10): never a board of nobody, which every reveal's invite would follow, the
+ * board taken off it and emailed by Google. A table not made yet is nobody.
  */
 export async function boardRoster(DB, group = 'board') {
   await ensureSchema(DB);
-  let rows = [];
-  try { rows = (await DB.prepare('SELECT slug, data FROM team').all()).results || []; } catch { return []; }
-  const emails = Object.fromEntries(((await DB.prepare('SELECT slug, email FROM reveal_board_emails').all()).results || []).map((r) => [r.slug, r.email]));
+  const sure = (e) => { if (/no such table/i.test(e?.message || '')) return null; console.error('[reveal-invites] board', e?.message || e); throw readDown(PEOPLE_DOWN, e); };
+  const rows = (await DB.prepare('SELECT slug, data FROM team').all().catch(sure))?.results || [];
+  const emails = Object.fromEntries(((await DB.prepare('SELECT slug, email FROM reveal_board_emails').all().catch(sure))?.results || []).map((r) => [r.slug, r.email]));
   const out = [];
   for (const row of rows) {
     let d = {};
@@ -359,51 +363,101 @@ export async function boardRoster(DB, group = 'board') {
   return out.sort((a, b) => a.order - b.order || String(a.name).localeCompare(String(b.name)));
 }
 
-/** Save (or clear, with an empty email) a board member's private reveal email */
+/** Said when an email change couldn't be written: nothing of it was (all of it is one write), so nothing changed */
+export const EMAIL_SAVE_DOWN = 'We couldn’t save that just now, so nothing was changed. Please try again in a moment.';
+/** Said when the check of whose an address is couldn't be made: nothing was saved */
+export const EMAIL_CHECK_DOWN = 'The site couldn’t check that email just now. Please try again in a moment.';
+/**
+ * Save (or clear, with an empty email) a board member's private reveal email. Every read it needs is made first; then
+ * the address (with the same address left by someone no longer on People, when there is one) and, for a board member
+ * whose address changed, the signing chain's 'email-changed' event (it has the old address told: ./_board-sign.js
+ * maybeRunSigning) are one write, all of it or none (Board QA round 11: the address saved and its event lost left the
+ * old address never told). What it throws: a refusal on the address's own merits (`refused`, status 400, in words: not
+ * an email, or someone else's), a read that failed as a read failure (readDown: 503, `unread`, in words: the address
+ * couldn't be checked, or who it is couldn't be read), and the database's own error when the write didn't go (nothing
+ * changed: its caller says so in its own words, never the database's). → { email }
+ *   A read that fails is never a refusal (Advisory Board QA round 24: the "is this email someone else's?" check not
+ * answering was a 503 with no `unread`, which Add took for a refusal and said as "their email didn't save", 409, beside
+ * a People record it had already made)
+ */
 export async function setBoardEmail(DB, slug, email) {
+  const refuse = (message) => Object.assign(new Error(message), { status: 400, refused: true });
   await ensureSchema(DB);
   const e = normEmail(email);
-  if (e && !isEmail(e)) throw new Error('That email doesn’t look right.');
+  if (e && !isEmail(e)) throw refuse('That email doesn’t look right.');
   // (each board member signs in with their own: an address already someone else's would sign one in as the other).
   // Someone else's means someone on People: a row left by a person no longer there (deleted before their email was
   // cleared with them) is nobody's, and goes
-  // A check that couldn't run stops the save (never a pass: two people would sign in as one)
+  // A check that couldn't run stops the save (never a pass: two people would sign in as one), as a read that failed
+  const checkDown = (err) => { console.error('[reveal-invites] board email', err?.message || err); return readDown(EMAIL_CHECK_DOWN, err); };
+  let orphan = false;
   if (e) {
     let other = null;
+    let noTeam = false;
     try {
       other = await DB.prepare('SELECT r.slug, t.data FROM reveal_board_emails r JOIN team t ON t.slug = r.slug WHERE lower(r.email) = ? AND r.slug != ? LIMIT 1').bind(e, slug).first();
     } catch (err) {
-      if (!/no such table: team/i.test(err?.message || '')) throw new Error('The site couldn’t check that email just now. Please try again in a moment.');
+      if (!/no such table: team/i.test(err?.message || '')) throw checkDown(err);
+      noTeam = true;
     }
     if (other) {
       const name = (() => { try { return JSON.parse(other.data || '{}').name || ''; } catch { return ''; } })();
-      throw new Error(`That email is already ${name || other.slug}’s. Each person signs in to the board page with their own.`);
+      throw refuse(`That email is already ${name || other.slug}’s. Each person signs in to the board page with their own.`);
     }
-    await DB.prepare('DELETE FROM reveal_board_emails WHERE lower(email) = ? AND slug != ? AND slug NOT IN (SELECT slug FROM team)').bind(e, slug).run()
-      .catch((err) => { if (!/no such table: team/i.test(err?.message || '')) throw err; });
+    // (looked for first, so the save is one write: with it when there's one. Part of the same check, failing the same way)
+    if (!noTeam) {
+      orphan = !!(await DB.prepare('SELECT slug FROM reveal_board_emails WHERE lower(email) = ? AND slug != ? AND slug NOT IN (SELECT slug FROM team) LIMIT 1').bind(e, slug).first()
+        .catch((err) => { throw checkDown(err); }));
+    }
   }
-  const was = await DB.prepare('SELECT email FROM reveal_board_emails WHERE slug = ?').bind(slug).first().catch(() => null);
-  const r = e
-    ? await DB.prepare('INSERT OR REPLACE INTO reveal_board_emails (slug, email, updated_at) VALUES (?, ?, ?)').bind(slug, e, new Date().toISOString()).run()
-    : await DB.prepare('DELETE FROM reveal_board_emails WHERE slug = ?').bind(slug).run();
-  // A changed or cleared address (the one a board member signs in, and signs, with): in the signing record, and the
-  // old address is told by the heartbeat, without the new one (./_board-sign.js maybeRunSigning)
-  const person = (was?.email && normEmail(was.email) !== e) ? await DB.prepare('SELECT data FROM team WHERE slug = ?').bind(slug).first().catch(() => null) : null;
-  const onBoard = (() => { try { return JSON.parse(person?.data || '{}').group === 'board'; } catch { return false; } })();
-  if (was?.email && normEmail(was.email) !== e && onBoard) {
-    try {
+  // The address it had and whose it is, read for certain before anything is written: either not answering saves nothing
+  // (never a changed address with its old one never told, for want of a read: Board QA round 10)
+  const sure = (err) => { if (/no such table/i.test(err?.message || '')) return null; console.error('[reveal-invites] board email', err?.message || err); throw readDown(PEOPLE_DOWN, err); };
+  // (read again when another change landed between this read and its write: three times at most)
+  for (let i = 0; i < 3; i++) {
+    const was = await DB.prepare('SELECT email FROM reveal_board_emails WHERE slug = ?').bind(slug).first().catch(sure);
+    const changed = !!was?.email && normEmail(was.email) !== e;
+    const person = changed ? await DB.prepare('SELECT data FROM team WHERE slug = ?').bind(slug).first().catch(sure) : null;
+    const d = (() => { try { return JSON.parse(person?.data || '{}') || {}; } catch { return {}; } })();
+    // A changed or cleared address of a board member (the one they sign in, and sign, with): written with its event in
+    // the signing record, or not at all, and only over the address read (the event says what it replaced). Another
+    // change landing in between (the other founder's, at the same moment) writes neither, and this one is read again
+    // and made over that one, so its event names what it really replaced (Board QA round 12, Nov 23 2026: two changes at
+    // once both recorded "from" the original address, and it was told twice)
+    if (changed && d.group === 'board') {
+      await (await import('./_board.js')).ensureSchema(DB);
       const { appendEvents } = await import('./_board-sign.js');
-      const name = (await DB.prepare('SELECT name FROM team WHERE slug = ?').bind(slug).first().catch(() => null))?.name || '';
-      await appendEvents(DB, async () => ({ events: [{ kind: 'email-changed', slug, detail: { from: normEmail(was.email), to: e, name } }] }));
-    } catch { /* the address is saved either way */ }
+      const over = [slug, was.email];
+      const wrote = await appendEvents(DB, async () => ({
+        stmts: [
+          ...(orphan ? [DB.prepare('DELETE FROM reveal_board_emails WHERE lower(email) = ? AND slug != ? AND slug NOT IN (SELECT slug FROM team) AND EXISTS (SELECT 1 FROM reveal_board_emails WHERE slug = ? AND email = ?)').bind(e, slug, ...over)] : []),
+          e ? DB.prepare('UPDATE reveal_board_emails SET email = ?, updated_at = ? WHERE slug = ? AND email = ?').bind(e, new Date().toISOString(), ...over)
+            : DB.prepare('DELETE FROM reveal_board_emails WHERE slug = ? AND email = ?').bind(...over),
+        ],
+        events: [{ kind: 'email-changed', slug, detail: { from: normEmail(was.email), to: e, name: personName(d) || '' } }],
+        guard: { sql: 'EXISTS (SELECT 1 FROM reveal_board_emails WHERE slug = ? AND email = ?)', bind: over },
+        after: (res) => (res.at(-1)?.meta?.changes ?? res.at(-1)?.changes ?? 0) > 0,
+      }));
+      if (wrote) return { email: e || null };
+      continue;
+    }
+    const w = [
+      ...(orphan ? [DB.prepare('DELETE FROM reveal_board_emails WHERE lower(email) = ? AND slug != ? AND slug NOT IN (SELECT slug FROM team)').bind(e, slug)] : []),
+      e ? DB.prepare('INSERT OR REPLACE INTO reveal_board_emails (slug, email, updated_at) VALUES (?, ?, ?)').bind(slug, e, new Date().toISOString())
+        : DB.prepare('DELETE FROM reveal_board_emails WHERE slug = ?').bind(slug),
+    ];
+    await (w.length > 1 ? DB.batch(w) : w[0].run());
+    return { email: e || null };
   }
-  return r;
+  // (changed every time it was read: nothing of this one was written)
+  throw new Error('The email kept changing while it was saved');
 }
 
 /**
  * The board, for every invite: the website's active board and Advisory Board
  * members with a private reveal email, plus anyone with the Board Member role
- * in JobTread. Alumni and memorial entries never. Never throws.
+ * in JobTread. Alumni and memorial entries never. A read of People that fails
+ * throws (an invite is left as it is until the next look), nothing else does.
  */
 export async function fetchBoard(env, fetchImpl = fetch) {
   const out = [];
@@ -412,7 +466,7 @@ export async function fetchBoard(env, fetchImpl = fetch) {
       for (const m of await boardRoster(env.DB, group)) {
         if (m.active && isEmail(m.email)) out.push({ name: m.name, email: m.email, from: 'website', ...(group === 'advisory' ? { advisory: true } : {}) });
       }
-    } catch { /* no website board */ }
+    } catch (err) { if (err?.unread) throw err; /* no website board */ }
   }
   if (env.JOBTREAD_GRANT_KEY) {
     try {
@@ -799,11 +853,18 @@ async function reconcileLocked(env, jobId, { fetchImpl = fetch, now = Date.now()
       const room = fieldValues(job.customFieldValues?.nodes)[FIELD_MAKEOVER_TYPE] || '';
       const after = await readRow(DB, jobId);
       const calledOff = after?.state === 'cancelled' && after.last_action === BY_HAND;
-      const both = (run) => Promise.all(['invite', 'watch'].map((kind) => run(kind).catch((err) => ({ kit: 'error', error: err.message })))).then(([invite, watch]) => ({ ...invite, watch }));
-      if (plan.action === 'hold' || calledOff) return both((kind) => holdKitInvite(env, { jobId, reason: calledOff ? 'its calendar invite was deleted' : plan.reason, name: who.name, config, sandbox, alertTo: alertList(env, config), kind }));
+      // The press release in Linzi's Gmail goes beside them, its trouble its own (./_reveal-press.js)
+      const both = (run, press) => Promise.all([...['invite', 'watch'].map((kind) => run(kind).catch((err) => ({ kit: 'error', error: err.message }))), press().catch((err) => ({ press: 'error', error: err.message }))])
+        .then(([invite, watch, pressed]) => ({ ...invite, watch, press: pressed }));
+      if (plan.action === 'hold' || calledOff) {
+        const reason = calledOff ? 'its calendar invite was deleted' : plan.reason;
+        return both((kind) => holdKitInvite(env, { jobId, reason, name: who.name, config, sandbox, alertTo: alertList(env, config), kind }),
+          () => syncPressRelease(env, { jobId, hold: reason, who, room, sandbox, alertTo: alertList(env, config) }));
+      }
       // A draft made early follows the date even before construction starts (nothing is drafted here on its own)
       const kitPlan = plan.action === 'upsert' ? plan : planInvite(job, staff, { kids, board, organizer: config.organizer, now, template: config.template, sent: true });
-      return both((kind) => syncKitInvite(env, { jobId, plan: kitPlan, who, room, config, sandbox, alertTo: alertList(env, config), kind }));
+      return both((kind) => syncKitInvite(env, { jobId, plan: kitPlan, who, room, config, sandbox, alertTo: alertList(env, config), kind }),
+        () => syncPressRelease(env, { jobId, plan: kitPlan, who, room, child: childOf(job), sandbox, alertTo: alertList(env, config) }));
     };
   }
   const live = !dryRun && (config.enabled || force || sandbox);
@@ -955,7 +1016,7 @@ async function reconcileLocked(env, jobId, { fetchImpl = fetch, now = Date.now()
  * address and guests' notes), which kid page it's for, and the room. Asked for by hand, so it needn't
  * wait for construction to start (`sent` lifts that).
  */
-async function inviteFromJob(env, jobId, config, { fetchImpl = fetch, now = Date.now() } = {}) {
+export async function inviteFromJob(env, jobId, config, { fetchImpl = fetch, now = Date.now() } = {}) {
   const [job, staff, kids, board] = await Promise.all([
     fetchJob(env.JOBTREAD_GRANT_KEY, jobId, fetchImpl),
     fetchStaff(env.JOBTREAD_GRANT_KEY, fetchImpl),
@@ -992,6 +1053,27 @@ export async function draftInviteEmailNow(env, jobId, { fetchImpl = fetch, now =
     if (row?.state === 'cancelled' && row.last_action === BY_HAND) return { jobId, kit: 'skip', reason: 'its calendar invite was deleted, so the reveal looks called off' };
     const { job, plan, who, room } = await inviteFromJob(env, jobId, config, { fetchImpl, now });
     const result = await syncKitInvite(env, { jobId, plan, who, room, config, sandbox: jobId === SANDBOX_JOB_ID || isTestJob(job), alertTo: alertList(env, config), early, rewrite, kind: kind === 'watch' ? 'watch' : 'invite' });
+    return { jobId, name: who?.name || null, date: plan.date || null, ...result };
+  } finally {
+    await unlockJob(DB, jobId);
+  }
+}
+
+/**
+ * The press release in the sender's Gmail now (Reveals → Now: Draft now), ahead of JobTread's confirmation if need
+ * be, or again after it was deleted in Gmail. Under the job's lock, so it can't race JobTread's wake-up into a second draft.
+ */
+export async function draftPressNow(env, jobId, { fetchImpl = fetch, now = Date.now() } = {}) {
+  const { DB } = env;
+  await ensureSchema(DB);
+  if (!(await lockJob(DB, jobId, true))) return { jobId, press: 'skip', reason: 'another update to this reveal is running; try again in a minute' };
+  try {
+    const config = await readConfig(DB);
+    const row = await readRow(DB, jobId);
+    if (row?.state === 'cancelled' && row.last_action === BY_HAND) return { jobId, press: 'skip', reason: 'its calendar invite was deleted, so the reveal looks called off' };
+    const { job, plan, who, room } = await inviteFromJob(env, jobId, config, { fetchImpl, now });
+    if (!job) return { jobId, press: 'skip', reason: 'JobTread has no such job' };
+    const result = await syncPressRelease(env, { jobId, plan, who, room, child: childOf(job), sandbox: jobId === SANDBOX_JOB_ID || isTestJob(job), early: true, alertTo: alertList(env, config), fetchImpl });
     return { jobId, name: who?.name || null, date: plan.date || null, ...result };
   } finally {
     await unlockJob(DB, jobId);
@@ -1051,7 +1133,8 @@ export async function runOwedWakes(env, { fetchImpl = fetch, now = Date.now() } 
       if (!(mine?.meta?.changes > 0)) continue;
       await syncKidStatuses(env, { jobId: job_id, fetchImpl, now });
       const r = await reconcileJob(env, job_id, { fetchImpl, now, wait: false })
-        .catch((err) => ({ jobId: job_id, action: 'error', error: err.message }));
+        .catch((err) => ({ jobId: job_id, action: err?.unread ? 'busy' : 'error', error: err.message }));
+      // (busy, or People not answering: it's owed again, so the next heartbeat looks at it)
       if (r.action === 'busy') await oweWake(DB, job_id, now);
       out.push(r);
     }

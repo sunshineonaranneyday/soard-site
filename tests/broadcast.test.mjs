@@ -6,8 +6,13 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createD1 } from './lib/d1-shim.mjs';
 import { fakeKitTags } from './lib/fake-kit-tags.mjs';
+import { holdClockAt } from './lib/clock.mjs';
 
 // ─── Time travel ────────────────────────────────────────────────────
+// (held at midday Eastern: the reveal is set two days ahead and the clock travels a day, so the day-before email says
+// "Tomorrow". Run on the real clock between 11:30 PM and midnight Eastern the reveal really was later that day and the
+// email rightly said "Today", failing the test; found Nov 22 2026 by a run at 11:35 PM)
+const restoreClock = holdClockAt('2026-11-10T17:00:00Z');
 const realNow = Date.now;
 let offset = 0;
 Date.now = () => realNow() + offset;
@@ -98,7 +103,7 @@ before(async () => {
   };
 });
 
-after(() => { Date.now = realNow; globalThis.fetch = realFetch; });
+after(() => { Date.now = realNow; restoreClock(); globalThis.fetch = realFetch; });
 
 test('schema + defaults', async () => {
   await b.ensureSchema(env.DB);
@@ -327,7 +332,7 @@ test('hub heartbeat: nonce verified over the binding', async () => {
   const waits = ctx.pending.length;
   const ok = await endpoints.hooks.onRequestPost(ctx(post('https://x/api/broadcast-hooks', { type: 'tick', source: 'alarm' }, { 'x-hub-nonce': GOOD_NONCE })));
   assert.equal(ok.status, 200);
-  assert.equal(ctx.pending.length - waits, 47, 'the heartbeat also wakes the reveal stats (hearts, Facebook and YouTube totals), the checks going into Zeffy, the AI spending watch, the reveal checks, the invite sweep, the invite guest check, the reveal sign-ups into Kit, who emails written in Kit go to, the reveal design import, the demo day invite check, the JobTread schedule check, the application sweep, the kid status sync, the vendor and sponsor logos (then monetary sponsors), vendors on their JobTread jobs, the Zeffy gift check, the donor list\'s reads of Zeffy, Zeffy donors onto the newsletter, the applications waitlist, the press monitor, the event recaps, the Event Recap and Monthly Impact drafts in Kit, CompanyCam for families in review, the CompanyCam job check, JobTread’s file tags, the photo sorter, the old tags’ move, the backup’s upkeep, the one-time Slack preview, the application limit\'s one-time self-test, the email delivery check, job costs, finance, vendors, the quiet Kit subscribers check, the insurance audit, the board, the board’s signed copies and receipts, the board’s report asks, staff sign-in from Google, the staff inboxes sweep, the store order emails and selections as parts (kid items), the old certificates and W-9s, the process Docs’ hourly check, SOARD’s facts against the IRS, a tick slower than the answer publishes itself, and "Is the reveal over?" goes 10 s after the phone stops (overAskDueIn)');
+  assert.equal(ctx.pending.length - waits, 50, 'the heartbeat also wakes the reveal stats (hearts, Facebook and YouTube totals), the checks going into Zeffy, the AI spending watch, the reveal checks, the invite sweep, the invite guest check, the reveal sign-ups into Kit, who emails written in Kit go to, the reveal design import, the demo day invite check, the JobTread schedule check, the application sweep, the kid status sync, the vendor and sponsor logos (then monetary sponsors), vendors on their JobTread jobs, the Zeffy gift check, the donor list\'s reads of Zeffy, Zeffy donors onto the newsletter, the applications waitlist, the press monitor, the event recaps, the Event Recap and Monthly Impact drafts in Kit, CompanyCam for families in review, the CompanyCam job check, JobTread’s file tags, the photo sorter, the past makeovers’ photos, Photos & Videos’ index of every photo and video, the photos emailed in that the site didn’t hear about, the old tags’ move, the backup’s upkeep, the one-time Slack preview, the application limit\'s one-time self-test, the email delivery check, job costs, finance, vendors, the quiet Kit subscribers check, the insurance audit, the board, the board’s signed copies and receipts, the board’s report asks, staff sign-in from Google, the staff inboxes sweep, the store order emails and selections as parts (kid items), the old certificates and W-9s, the process Docs’ hourly check, SOARD’s facts against the IRS, a tick slower than the answer publishes itself, and "Is the reveal over?" goes 10 s after the phone stops (overAskDueIn)');
   await flush();
   const body = await ok.json();
   assert.equal(body.ok, true);

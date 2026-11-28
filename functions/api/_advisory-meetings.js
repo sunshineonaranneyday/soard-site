@@ -25,20 +25,21 @@
  */
 
 import {
-  cleanMeeting, newMeeting, isFilled, isDate, todayEastern, FILE_KINDS,
+  cleanMeeting, newMeeting, isFilled, isDate, todayEastern, FILE_KINDS, addressesIn, followAddresses,
 } from '../../public/admin/board-shared.js';
 import { accessToken, eventIdFor } from './_google-calendar.js';
-import { ensureSchema, filesOf, putFile, updateFile, deleteFile } from './_board.js';
+import { ensureSchema, filesOf, putFileWith, updateFile, deleteFile, addressesNow } from './_board.js';
+import { personOf } from './_member-write.js';
 import {
   organizerFor, gcal, times, whenOf, placeOf, meetReady, driftOf, changeGuests, followOf, whoOf, cancelInvite,
 } from './_board-invite.js';
 import { activeAdvisors, boardAdmins, normEmail, peopleRows, privateEmails, readState, writeState } from './_board-roles.js';
 import { isEmail } from './_broadcast-notify.js';
 import { photoUrl } from '../../public/admin/team-shared.js';
-import { getSettings, ensureAdvisory } from './_advisory.js';
+import { getSettings, ensureAdvisory, MEETINGS_TABLE } from './_advisory.js';
 
 const SITE = 'https://sunshineonaranneyday.com';
-const SCHEMA = 'CREATE TABLE IF NOT EXISTS advisory_meetings (id TEXT PRIMARY KEY, date TEXT, data TEXT NOT NULL, updated_at TEXT, updated_by TEXT)';
+const SCHEMA = MEETINGS_TABLE;
 const STATE_KEY = 'advisory-meetings';
 const LOOK_MS = 5 * 60 * 1000;
 const READ_MS = 60 * 60 * 1000;
@@ -64,7 +65,8 @@ const err = (message, status = 400) => Object.assign(new Error(message), { statu
 /** Something that talks to Google: anything it says goes out in plain words, with what did and didn't happen */
 async function fromGoogle(fn, what) {
   try { return await fn(); } catch (e) {
-    if (e.ours) throw e;
+    // (People not answering is said as that, never as Google: round 10)
+    if (e.ours || e.unread) throw e;
     console.error('[advisory-meetings] Google', e.message);
     throw err(`Google isn’t answering right now, so ${what}. Try again in a few minutes.`, 503);
   }
@@ -155,9 +157,29 @@ export async function getAdvisoryMeeting(DB, id) {
   const row = await DB.prepare('SELECT data FROM advisory_meetings WHERE id = ?').bind(id).first();
   return row ? hydrate(row, await filesOf(DB, 'advisory-meeting', [id])) : null;
 }
+/**
+ * A meeting as the write itself saved it (RETURNING data), with its files as read before the write (a meeting's own
+ * write never changes them): never read again after the write. A read there that didn't answer said "That didn't go
+ * through" of a meeting saved, and the editor's next save was refused as someone else's, its own (Advisory Board QA round
+ * 24, as Add's Joined and the Advisory Board's other writes: _advisory.js). null: nothing written
+ */
+const asSaved = (row, files = []) => (row ? hydrate(row, { [parse(row.data).id]: files }) : null);
+/**
+ * A new meeting (it has no files yet), as written. Its write landing with its answer lost (Advisory Board QA round 25:
+ * "That didn't go through" of a meeting made) is looked for at its id: there as this write made it, it's answered as
+ * made; not, nothing was made, said so; couldn't be looked for, said so
+ */
 async function write(DB, m) {
-  await DB.prepare('INSERT OR REPLACE INTO advisory_meetings (id, date, data, updated_at, updated_by) VALUES (?, ?, ?, ?, ?)')
-    .bind(m.id, m.date || '', stored(m), m.updatedAt, m.updatedBy || '').run();
+  try {
+    return asSaved(await DB.prepare('INSERT OR REPLACE INTO advisory_meetings (id, date, data, updated_at, updated_by) VALUES (?, ?, ?, ?, ?) RETURNING data')
+      .bind(m.id, m.date || '', stored(m), m.updatedAt, m.updatedBy || '').first());
+  } catch (e) {
+    console.error('[advisory-meetings] a new meeting', e?.message || e);
+    const row = await DB.prepare('SELECT data, updated_at FROM advisory_meetings WHERE id = ?').bind(m.id).first().catch(() => undefined);
+    if (row === undefined) throw err('The site’s database didn’t answer just now, so we can’t tell yet whether the meeting was made. This page shows the meetings as they are now.', 503);
+    if (row && row.updated_at === m.updatedAt) return asSaved(row);
+    throw err('The site’s database didn’t answer just now, so the meeting wasn’t made. Please try again in a moment.', 503);
+  }
 }
 /** A change that's the server's own (the invite, sharing), onto the meeting as it is now: a save made meanwhile stays */
 async function patch(DB, id, fn, { by = '' } = {}) {
@@ -165,9 +187,71 @@ async function patch(DB, id, fn, { by = '' } = {}) {
     const cur = await getAdvisoryMeeting(DB, id);
     if (!cur) return null;
     const next = { ...fn(cur), id, updatedAt: nowIso(), updatedBy: by || cur.updatedBy || '' };
-    const r = await DB.prepare('UPDATE advisory_meetings SET date = ?, data = ?, updated_at = ?, updated_by = ? WHERE id = ? AND updated_at = ?')
-      .bind(next.date || '', stored(next), next.updatedAt, next.updatedBy, id, cur.updatedAt).run();
-    if ((r?.meta?.changes ?? r?.changes ?? 0) > 0) return getAdvisoryMeeting(DB, id);
+    const r = await DB.prepare('UPDATE advisory_meetings SET date = ?, data = ?, updated_at = ?, updated_by = ? WHERE id = ? AND updated_at = ? RETURNING data')
+      .bind(next.date || '', stored(next), next.updatedAt, next.updatedBy, id, cur.updatedAt).first();
+    if (r) return asSaved(r, cur.files);
+  }
+  throw new Error('The meeting kept changing; try again');
+}
+
+/**
+ * A file's row going in or off with the meeting's own change, in one step (Board QA round 12, the shared file code:
+ * ./_board.js putFileWith, deleteFile): the meeting written only over the copy read, and `also` only while it's as that
+ * write left it. All of it or none. `files(cur)`: its files once it lands. → the meeting as written, or null when it's gone
+ */
+async function patchWithFile(DB, id, fn, { by = '', also = [], files = (cur) => cur.files } = {}) {
+  for (let i = 0; i < 5; i++) {
+    const cur = await getAdvisoryMeeting(DB, id);
+    if (!cur) return null;
+    const next = { ...fn(cur), id, updatedAt: nowIso(), updatedBy: by || cur.updatedBy || '' };
+    const guard = ' AND (SELECT COUNT(*) FROM advisory_meetings WHERE id = ? AND updated_at = ?) = 1';
+    const r = await DB.batch([
+      DB.prepare('UPDATE advisory_meetings SET date = ?, data = ?, updated_at = ?, updated_by = ? WHERE id = ? AND updated_at = ?').bind(next.date || '', stored(next), next.updatedAt, next.updatedBy, id, cur.updatedAt),
+      ...also.map((x) => DB.prepare(`${x.sql}${guard}`).bind(...x.bind, id, next.updatedAt)),
+    ]);
+    if ((r[0]?.meta?.changes ?? r[0]?.changes ?? 0) > 0) return shape({ ...next, files: files(cur) });
+  }
+  throw new Error('The meeting kept changing; try again');
+}
+/** A file step that didn't land: nothing of it was done (round 11's words) */
+const FILE_NOT_SAVED = 'We couldn’t save that just now, so nothing was changed. Please try again in a moment.';
+const fileUnsaid = (e) => (e?.ours || e?.status ? e : err(FILE_NOT_SAVED, 503));
+
+/**
+ * Who an invite names, with the email each signs in with, read in one statement (a People rename moves a record and
+ * its email together, so two reads could fall either side of one): the active Advisory Board members with an email
+ * and whoever runs the group (as guestsOf), and `pairs`, every address and its email as read, for the write's own check
+ */
+async function peopleNow(DB) {
+  const s = await getSettings(DB);
+  const rows = (await DB.prepare('SELECT t.slug AS slug, t.data AS data, lower(trim(e.email)) AS email FROM team t LEFT JOIN reveal_board_emails e ON e.slug = t.slug').all()).results || [];
+  const all = rows.map((r) => ({ ...personOf(r.data, r.slug), email: r.email || '' }));
+  const members = all.filter((p) => p.group === 'advisory' && p.status === 'active' && isEmail(p.email));
+  const lead = all.find((p) => p.slug === s.lead && isEmail(p.email) && !members.some((a) => a.slug === p.slug));
+  return {
+    people: [...members, ...(lead ? [lead] : [])].map((p) => ({ slug: p.slug, email: normEmail(p.email) })),
+    pairs: rows.filter((r) => r.email).map((r) => `${r.slug}\t${r.email}`),
+  };
+}
+// (People's addresses and emails exactly as read: a rename since moves one of them, a person added or an email changed
+// is a pair more or different)
+const SAME_PEOPLE = '(SELECT COUNT(*) FROM reveal_board_emails e JOIN team t ON t.slug = e.slug) = ? AND (SELECT COUNT(*) FROM reveal_board_emails e JOIN team t ON t.slug = e.slug WHERE e.slug || char(9) || lower(trim(e.email)) IN (SELECT value FROM json_each(?))) = ?';
+/**
+ * A change of the server's own that names people by their address (the invite's answers, who it's to), onto the
+ * meeting as it is now, with the people as they are now: `fn(cur, people)` is given them read after the meeting, and
+ * the write lands only while the meeting and every address and email are still as read (Advisory Board QA round 21: the
+ * heartbeat's answers, worked out from People read before a rename, were written after it under the address the member
+ * had left, never moved, and the rename's own move of the meeting was written over). Changed since: read again
+ */
+async function patchNaming(DB, id, fn, { by = '' } = {}) {
+  for (let i = 0; i < 5; i++) {
+    const cur = await getAdvisoryMeeting(DB, id);
+    if (!cur) return null;
+    const { people, pairs } = await peopleNow(DB);
+    const next = { ...fn(cur, people), id, updatedAt: nowIso(), updatedBy: by || cur.updatedBy || '' };
+    const r = await DB.prepare(`UPDATE advisory_meetings SET date = ?, data = ?, updated_at = ?, updated_by = ? WHERE id = ? AND updated_at = ? AND ${SAME_PEOPLE} RETURNING data`)
+      .bind(next.date || '', stored(next), next.updatedAt, next.updatedBy, id, cur.updatedAt, pairs.length, JSON.stringify(pairs), pairs.length).first();
+    if (r) return asSaved(r, cur.files);
   }
   throw new Error('The meeting kept changing; try again');
 }
@@ -189,33 +273,65 @@ export async function createAdvisoryMeeting(env, { date, by = '' }, { now = Date
     ...newMeeting({ date, template: TEMPLATE, defaults: { ...DEFAULT_TIME, ...(timed ? { start: timed.start, end: timed.end } : {}), ...(placed ? { location: placed.location, address: placed.address || '' } : {}) } }),
     createdAt: nowIso(now), updatedAt: nowIso(now), updatedBy: by,
   });
-  await write(env.DB, m);
-  return { meeting: await getAdvisoryMeeting(env.DB, m.id), existing: false };
+  return { meeting: await write(env.DB, m), existing: false };
 }
 
-/** A save from the editor. What's the server's stays the server's: sharing, the invite. `base`: the updatedAt it started from */
-export async function saveAdvisoryMeeting(DB, raw, { by = '', base = null, now = Date.now() } = {}) {
+const UNCHECKED = 'We couldn’t check People just now, so nothing was changed. Please try again in a moment.';
+/**
+ * A save from the editor. What's the server's stays the server's: sharing, the invite. `base`: the updatedAt it started
+ * from. Who presents each item is saved at the address their person has now, as a Board meeting's save is (./_board.js
+ * saveMeeting: addressesNow, followAddresses), and said (`addressesNow`) so the page that sent it takes the same: an
+ * editor open since before a rename never saves the address its person left (Board QA round 9). A check that can't be
+ * made refuses the save in words, never saves an address unchecked (503: the editor keeps what was typed)
+ */
+export async function saveAdvisoryMeeting(DB, raw0, { by = '', base = null, now = Date.now() } = {}) {
   await ensure(DB);
-  const cur = await getAdvisoryMeeting(DB, String(raw?.id || ''));
-  if (!cur) throw err('That meeting is gone', 404);
-  if (base !== null && cur.updatedAt && cur.updatedAt !== base) {
-    throw Object.assign(err(`${cur.updatedBy || 'Someone'} saved this meeting since you opened it`, 409), { current: cur });
+  // (written only over the meeting as read, and only while no rename is moving records off an address it names: a
+  // rename between the check and the write is read again, its addresses followed, never written over: round 21)
+  for (let attempt = 0; attempt < 5; attempt++) {
+    let moved;
+    // (who of those it names is on People as it's checked: each still there as it's written, so one renamed between the
+    // check and the write is checked again and followed)
+    let onPeople;
+    try {
+      const named0 = addressesIn(raw0 || {});
+      onPeople = new Set(((await DB.prepare('SELECT slug FROM team WHERE slug IN (SELECT value FROM json_each(?))').bind(JSON.stringify(named0)).all()).results || []).map((r) => r.slug));
+      moved = await addressesNow(DB, named0);
+    } catch (e) {
+      console.error('[advisory-meetings] addresses', e?.message || e);
+      throw err(UNCHECKED, 503);
+    }
+    const raw = Object.keys(moved).length ? followAddresses(raw0, moved) : raw0;
+    const cur = await getAdvisoryMeeting(DB, String(raw?.id || ''));
+    if (!cur) throw err('That meeting is gone', 404);
+    if (base !== null && cur.updatedAt && cur.updatedAt !== base) {
+      throw Object.assign(err(`${cur.updatedBy || 'Someone'} saved this meeting since you opened it`, 409), { current: cur });
+    }
+    // Which files are on which item is the file actions' (attach-file, upload): an upload finishing while someone types
+    // is never undone by the save that follows. A new item starts with none
+    const onItems = new Map(cur.sections.flatMap((s) => s.items).map((it) => [it.id, it.docs]));
+    const sections = (Array.isArray(raw.sections) ? raw.sections : []).map((s) => ({ ...s, items: (s?.items || []).map((it) => ({ ...it, docs: onItems.get(it?.id) || [] })) }));
+    const m = shape({
+      ...cur,
+      date: raw.date, start: raw.start, end: raw.end, title: raw.title, location: raw.location, address: raw.address, inviteNote: raw.inviteNote, sections, recap: raw.recap,
+      updatedAt: nowIso(now), updatedBy: by,
+    });
+    if (!m.date || !sensibleDay(m.date)) throw err('Check the meeting’s date');
+    if (m.start && m.end && m.end <= m.start) throw err('A meeting has to end after it starts. Check the times.');
+    const clash = (await listAll(DB)).find((x) => x.id !== m.id && x.date === m.date);
+    if (clash) throw err(`${advisoryName(clash)} is already on that day`, 409);
+    const named = addressesIn(m);
+    const kept = named.filter((x) => onPeople.has(x));
+    const r = await DB.prepare(`UPDATE advisory_meetings SET date = ?, data = ?, updated_at = ?, updated_by = ? WHERE id = ? AND updated_at IS ?
+        AND NOT EXISTS (SELECT 1 FROM board_state WHERE key IN (SELECT 'rename-finish:' || value FROM json_each(?)))
+        AND (SELECT COUNT(*) FROM team WHERE slug IN (SELECT value FROM json_each(?))) = ? RETURNING data`)
+      .bind(m.date || '', stored(m), m.updatedAt, m.updatedBy || '', m.id, cur.updatedAt ?? null, JSON.stringify(named), JSON.stringify(kept), kept.length).first();
+    if (!r) continue;
+    // (as that write saved it, with its files as read before it: asSaved)
+    const out = asSaved(r, cur.files);
+    return Object.keys(moved).length ? { ...out, addressesNow: moved } : out;
   }
-  // Which files are on which item is the file actions' (attach-file, upload): an upload finishing while someone types
-  // is never undone by the save that follows. A new item starts with none
-  const onItems = new Map(cur.sections.flatMap((s) => s.items).map((it) => [it.id, it.docs]));
-  const sections = (Array.isArray(raw.sections) ? raw.sections : []).map((s) => ({ ...s, items: (s?.items || []).map((it) => ({ ...it, docs: onItems.get(it?.id) || [] })) }));
-  const m = shape({
-    ...cur,
-    date: raw.date, start: raw.start, end: raw.end, title: raw.title, location: raw.location, address: raw.address, inviteNote: raw.inviteNote, sections, recap: raw.recap,
-    updatedAt: nowIso(now), updatedBy: by,
-  });
-  if (!m.date || !sensibleDay(m.date)) throw err('Check the meeting’s date');
-  if (m.start && m.end && m.end <= m.start) throw err('A meeting has to end after it starts. Check the times.');
-  const clash = (await listAll(DB)).find((x) => x.id !== m.id && x.date === m.date);
-  if (clash) throw err(`${advisoryName(clash)} is already on that day`, 409);
-  await write(DB, m);
-  return getAdvisoryMeeting(DB, m.id);
+  throw err('This wasn’t saved: someone it names is having their web address changed on People right now. Try again in a few minutes.', 503);
 }
 
 /** Deleted: its invite comes off the calendar first (a refusal stops the delete), then its files */
@@ -348,9 +464,10 @@ export async function sendAdvisoryInvite(env, id, { fetchImpl = fetch, now = Dat
   const on = (ev.attendees || attendees).map((a) => normEmail(a.email));
   const invite = {
     eventId: ev.id || eventId, organizer, sentAt: m.invite?.sentAt || at, updatedAt: at, meet: ev.hangoutLink || '', guests: on.length, emails: on,
-    place, location: ev.location || '', when: whenOf(m), notes: notesKey(m), replies: repliesFrom(ev.attendees || attendees, people), who: whoOf(m.invite, people, on),
+    place, location: ev.location || '', when: whenOf(m), notes: notesKey(m),
   };
-  return patch(env.DB, id, (cur) => ({ ...cur, invite, inviteGone: '' }));
+  // (who answered and who it's to, by the address each has as it's written: patchNaming)
+  return patchNaming(env.DB, id, (cur, now2) => ({ ...cur, invite: { ...invite, replies: repliesFrom(ev.attendees || attendees, now2), who: whoOf(cur.invite || m.invite, now2, on) }, inviteGone: '' }));
 }
 
 const loudChange = (m) => (placeOf(m) && placeOf(m) !== m.invite.place) || whenOf(m) !== m.invite.when;
@@ -387,12 +504,12 @@ export async function maybeSyncAdvisoryMeetings(env, { fetchImpl = fetch, now = 
         else if (sending && (plan.add.length || plan.drop.length)) {
           const emails = await changeGuests(env, m, plan, { fetchImpl, now });
           if (emails) {
-            const keep = new Set(people.map((p) => p.slug));
-            await patch(env.DB, m.id, (cur) => (cur.invite?.eventId !== m.invite.eventId ? cur : {
+            // (by the address each person has as it's written: patchNaming)
+            await patchNaming(env.DB, m.id, (cur, now2) => (cur.invite?.eventId !== m.invite.eventId ? cur : {
               ...cur,
               invite: {
-                ...cur.invite, emails, guests: emails.length, updatedAt: at, who: whoOf(cur.invite, people, emails),
-                replies: { ...Object.fromEntries(people.filter((p) => emails.includes(p.email)).map((p) => [p.slug, 'invited'])), ...Object.fromEntries(Object.entries(cur.invite.replies || {}).filter(([s]) => keep.has(s))) },
+                ...cur.invite, emails, guests: emails.length, updatedAt: at, who: whoOf(cur.invite, now2, emails),
+                replies: { ...Object.fromEntries(now2.filter((p) => emails.includes(p.email)).map((p) => [p.slug, 'invited'])), ...Object.fromEntries(Object.entries(cur.invite.replies || {}).filter(([s]) => now2.some((p) => p.slug === s))) },
               },
             }));
             did.added += plan.add.length;
@@ -435,7 +552,9 @@ async function readInvite(env, id, people, did, { fetchImpl, now, sending = true
   }
   const replies = { ...(inv.replies || {}), ...repliesFrom(ev.attendees, people) };
   if (JSON.stringify(replies) !== JSON.stringify(inv.replies || {}) || (drift || '') !== (inv.differs || '')) {
-    await patch(env.DB, id, (cur) => (cur.invite?.eventId === inv.eventId ? { ...cur, invite: { ...cur.invite, replies, differs: drift } } : cur));
+    // (onto the answers as they are now, by the address each person has as it's written: patchNaming. Never the answers
+    // as read before, written back over a rename's move of them)
+    await patchNaming(env.DB, id, (cur, now2) => (cur.invite?.eventId === inv.eventId ? { ...cur, invite: { ...cur.invite, replies: { ...(cur.invite.replies || {}), ...repliesFrom(ev.attendees, now2) }, differs: drift } } : cur));
     did.replies += 1;
   }
 }
@@ -511,22 +630,44 @@ export async function meetingAction(context, { action, body = {}, form = null, b
       case 'update-meeting-file': {
         const f = await fileOfMeeting(env.DB, body.fileId);
         if (!f) return fail('That file is gone', 404);
+        // (the meeting read before the change, the file as that change saved it: never read again after it, which not
+        // answering said "That didn't go through" of a file renamed: Advisory Board QA round 24)
+        const before = await getAdvisoryMeeting(env.DB, f.owner_id);
         const file = await updateFile(env.DB, f.id, { name: body.name, staffOnly: body.staffOnly, kind: KINDS.has(body.kind) ? body.kind : undefined });
-        return Response.json({ ok: true, file, meeting: await getAdvisoryMeeting(env.DB, f.owner_id) });
+        const meeting = before && shape({ ...before, files: (before.files || []).map((x) => (x.id === file.id ? { ...x, ...file } : x)) });
+        return Response.json({ ok: true, file, meeting });
       }
       case 'delete-meeting-file': {
-        const f = await fileOfMeeting(env.DB, body.fileId);
+        const f = await fileOfMeeting(env.DB, body.fileId).catch((e) => { throw fileUnsaid(e); });
         if (!f) return fail('That file is gone', 404);
-        await deleteFile(env, f.id);
-        return Response.json({ ok: true, meeting: await patch(env.DB, f.owner_id, (cur) => withDoc(cur, f.id, ''), { by }) });
+        // (its row off its meeting's items in one write, its bytes after: ./_board.js deleteFile. Board QA round 12)
+        const meeting = await deleteFile(env, f.id, {
+          withMeeting: async (also) => (await patchWithFile(env.DB, f.owner_id, (cur) => withDoc(cur, f.id, ''), { by, also, files: (cur) => cur.files.filter((x) => x.id !== f.id) }))
+            || (await env.DB.batch(also.map((x) => env.DB.prepare(x.sql).bind(...x.bind))), null),
+        }).catch((e) => { throw fileUnsaid(e); });
+        if (meeting === false) return fail('That file is gone', 404);
+        return Response.json({ ok: true, meeting: meeting || null });
       }
       case 'upload': {
         const meetingId = String(form?.get('meetingId') || '');
-        if (!(await getAdvisoryMeeting(env.DB, meetingId))) return fail('Save the meeting first', 404);
+        const before = await getAdvisoryMeeting(env.DB, meetingId).catch((e) => { throw fileUnsaid(e); });
+        if (!before) return fail('Save the meeting first', 404);
         const kind = String(form.get('kind') || 'other');
-        const file = await putFile(env, { ownerType: 'advisory-meeting', ownerId: meetingId, file: form.get('file'), kind: KINDS.has(kind) ? kind : 'other', staffOnly: form.get('staffOnly') === 'true', by });
         const itemId = String(form.get('itemId') || '');
-        const meeting = itemId ? await patch(env.DB, meetingId, (cur) => withDoc(cur, file.id, itemId), { by }) : await getAdvisoryMeeting(env.DB, meetingId);
+        // The file's row and its place on the item in one write: if it doesn't land, the bytes go back and nothing was
+        // kept, so pressing again never keeps a second copy (./_board.js putFileWith. Board QA round 12)
+        const opts = { ownerType: 'advisory-meeting', ownerId: meetingId, file: form.get('file'), kind: KINDS.has(kind) ? kind : 'other', staffOnly: form.get('staffOnly') === 'true', by };
+        const listed = (f) => ({ id: f.id, name: f.name, type: f.type, size: f.size, kind: f.kind, staffOnly: f.staffOnly, at: f.at });
+        const { file, meeting } = await putFileWith(env, opts, async (also, f) => {
+          // (on no item: its row alone, and the meeting as read with it, never a read after that could fail over a kept file)
+          if (!itemId) {
+            await env.DB.batch(also.map((x) => env.DB.prepare(x.sql).bind(...x.bind)));
+            return { meeting: { ...before, files: [...before.files, listed(f)] } };
+          }
+          const m = await patchWithFile(env.DB, meetingId, (cur) => withDoc(cur, f.id, itemId), { by, also, files: (cur) => [...cur.files, listed(f)] });
+          if (!m) throw err('That meeting is gone', 404);
+          return { meeting: m };
+        }).catch((e) => { throw fileUnsaid(e); });
         return Response.json({ ok: true, file, meeting });
       }
       default:

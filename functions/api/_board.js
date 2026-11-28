@@ -23,7 +23,8 @@
  *                       (its copy too) once they sign the next one
  *   board_doc_versions  each wording of a paper written in Board, kept: what
  *                       each signature was on
- *   board_seen         a member's last visit to the board page
+ *   board_seen         a member's visits to the board page: when this one (the latest) began, their last look in it,
+ *                       and when the one before began
  *   board_sign_asks    a member asked by email to sign this year's papers: when last, by whom, how many times
  *   board_cash          the bank balance, one row per month (the heartbeat)
  *   board_state         settings and caches (./_board-roles.js)
@@ -39,14 +40,20 @@ import {
   cleanMeeting, forBoard, meetingName, openActions, nextMeeting, todayEastern, isDate, uid, parseAgendaText, fileTitle, plural, minutesFileOf, minutesToRead,
   longDate, timeRange, shortDate, DOC_KINDS, FILE_KINDS, RSVP, DEFAULT_TEMPLATE, newMeeting, LIMITS, repliesOf, inviteOut,
   agendaIsDraft, draftAgenda, templateAgenda, previousMeeting, draftName, callName, readAgain, AGENDA_READER, isLive, cleanLive, majority, guessItem, orgName, signsAs,
-  isFilled, LIVE_TITLES, agendaItems, presentersOf, reportsOn, namesText, sectionPlan, clock, docTitle, videoOf, packetDocs, partName,
+  isFilled, LIVE_TITLES, agendaItems, presentersOf, reportsOn, namesText, sectionPlan, clock, docTitle, videoOf, packetDocs, partName, minutesIn,
+  addressesIn, followAddresses, approvedFileAfter, approvedFileOf, FILE_STAYS, minutesKept,
 } from '../../public/admin/board-shared.js';
-import { welcomeHad, REPORT_LOOKS, SLIDE_PIECE } from '../../public/admin/board-shared.js';
+// (what approved minutes state is what their Word file prints, so the rule lives with the template: keepStated)
+import { minutesStay } from '../../public/admin/board-minutes-template.js';
+import { welcomeHad, REPORT_LOOKS, SLIDE_PIECE, VISIT_GAP_MS, waitsForApproval, shareWaits, cleanTemplate, meetingHeld, heldNoSend } from '../../public/admin/board-shared.js';
 import { comparePeople, photoUrl } from '../../public/admin/team-shared.js';
 import { reachedCount } from '../../public/admin/community-shared.js';
-import { peopleRows, privateEmails, activeBoard, boardAdmins, readState, writeState, readSettings, normEmail } from './_board-roles.js';
-import { cachedReveals, fetchJobs, loadKids, loadProjects, matchProject, isProject, isRehearsalJob, FIELD_JOB_STATUS, BUILDING_STATUSES } from './_reveals.js';
-import { sendEmails, sendEmailItems, emailConfigured, EMAIL_FROM } from './_broadcast-notify.js';
+import { peopleRows, privateEmails, activeBoard, boardAdmins, readState, writeState, readSettings, normEmail, readDown, asSend, PEOPLE_DOWN, stateReady } from './_board-roles.js';
+import { dueStmt } from './_board-notices.js';
+import { namesIn, sameMember } from './_member-places.js';
+import { ownRow } from './_member-write.js';
+import { cachedReveals, fetchJobs, loadKids, loadProjects, matchProject, isProject, isRehearsalJob, parseJobName, FIELD_JOB_STATUS, BUILDING_STATUSES } from './_reveals.js';
+import { sendEmailItems, emailConfigured, EMAIL_FROM } from './_broadcast-notify.js';
 import { isEmail } from './_broadcast-notify.js';
 import { emailShell, button, esc, facts, link, panel, INK, MUTED, SANS, SERIF } from './_email-shell.js';
 import { sniffType } from './upload-file.js';
@@ -60,7 +67,7 @@ import { giftsNow } from './_board-gifts.js';
 import { makeoverCostsNow, PAGE_MAX_AGE_MS } from './_makeover-costs.js';
 import { OPERATING_BALANCE } from '../../public/admin/makeover-costs-shared.js';
 import { limit } from './_rate-limit.js';
-import { SIG_EVIDENCE, putSignature, addColumns, appendEvents, sha256Hex, cleanMark, CONSENT_TEXT, PROCESS_V, declinedOf, dueOn, dueWords } from './_board-sign.js';
+import { SIG_EVIDENCE, putSignature, addColumns, appendEvents, sha256Hex, cleanMark, CONSENT_TEXT, PROCESS_V, declinedOf, dueOn, dueWords, slugsOf } from './_board-sign.js';
 import { paperFields, sameWords } from '../../public/admin/board-md.js';
 
 export const SITE = 'https://sunshineonaranneyday.com';
@@ -101,17 +108,69 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS board_minutes_notes (meeting_id TEXT PRIMARY KEY, data TEXT NOT NULL, sent TEXT, updated_at TEXT, updated_by TEXT, sending TEXT, took TEXT)',
   // Corrections the board suggests to minutes it hasn't approved (./_board-corrections.js)
   `CREATE TABLE IF NOT EXISTS board_minutes_corrections (id TEXT PRIMARY KEY, meeting_id TEXT NOT NULL, target TEXT NOT NULL, kind TEXT NOT NULL, was TEXT, words TEXT,
-    by_slug TEXT, by_name TEXT, by_email TEXT, at TEXT, state TEXT NOT NULL, decided_by TEXT, decided_at TEXT, reason TEXT)`,
+    by_slug TEXT, by_name TEXT, by_email TEXT, at TEXT, state TEXT NOT NULL, decided_by TEXT, decided_at TEXT, reason TEXT, told_at TEXT)`,
   'CREATE INDEX IF NOT EXISTS board_minutes_corrections_meeting ON board_minutes_corrections (meeting_id, state)',
   // The secretary's signature on approved minutes, and the signed copy made from it (./_board-minutes-sign.js)
   `CREATE TABLE IF NOT EXISTS board_minutes_signed (meeting_id TEXT PRIMARY KEY, slug TEXT, name TEXT, title TEXT, at TEXT, how TEXT, mark TEXT, hash TEXT, signer_email TEXT, ip TEXT,
     device TEXT, signin_at TEXT, consent_hash TEXT, event_hash TEXT, file_id TEXT, record_tries INTEGER, record_claim_at TEXT)`,
   // Which reminders each action item has had (./_board-actions.js)
   'CREATE TABLE IF NOT EXISTS board_action_reminders (action_id TEXT NOT NULL, stage TEXT NOT NULL, at TEXT, PRIMARY KEY (action_id, stage))',
+  // Each write of a meeting or a practice meeting, its last few (keepSave): what a person edits as it was left, and who
+  'CREATE TABLE IF NOT EXISTS board_saves (record TEXT NOT NULL, at TEXT NOT NULL, was TEXT, by TEXT, data TEXT, PRIMARY KEY (record, at))',
 ];
 const _ready = new WeakSet();
+/**
+ * Said when Board's own tables couldn't be set up (a fresh server's first request, the database not answering): a 503 in
+ * words for every route that answers with Board's errors, never the platform's error page (Board QA round 12)
+ */
+export const SETUP_DOWN = 'The site couldn’t open the board’s records just now. Please try again in a moment.';
+/** Round 12's words for a press that didn't land: nothing of it was done */
+export const NOTHING_SAVED = 'We couldn’t save that just now, so nothing was changed. Please try again in a moment.';
+/** A signature (a paper's, the minutes') that didn't land */
+export const NOTHING_SIGNED = 'We couldn’t save your signature just now, so nothing was signed. Please try again in a moment.';
+/** A press whose work is an email (Send to SOARD, a question to a presenter) that didn't land or go */
+export const NOTHING_SENT = 'We couldn’t send that just now, so nothing was sent. Please try again in a moment.';
+/**
+ * A write the database may have taken whose answer didn't come, and the look to see failing too: it can't be told yet,
+ * so neither "saved" nor "nothing was changed" (a 503 in words, `unsure`). Board QA round 13
+ */
+export const UNSURE_SAVED = 'The site didn’t answer, so we can’t tell yet whether that was saved. Reload the page in a moment to see.';
+/** The database's own failure (D1 not answering, SQLite refusing a statement), never a program's error */
+export const dbFailed = (e) => !(e instanceof TypeError || e instanceof ReferenceError || e instanceof RangeError || e instanceof SyntaxError)
+  && /\bD1_|SQLITE|constraint failed|Network connection lost|database is locked/i.test(String(e?.message || e));
+/**
+ * For a press made whole in one write with every read before it (or a send it can tell went): the database failing in
+ * it is said in the press's own words (readDown: a 503, `unread`). What it says on purpose, Board's tables not set up
+ * (SETUP_DOWN) and a program's own error pass as they are (thrown again). `.catch(nothingDone(words))`
+ */
+export const nothingDone = (words = NOTHING_SAVED) => (e) => { throw (e?.status || e?.setup || !dbFailed(e) ? e : readDown(words, e)); };
+/**
+ * A press's one write (`write()`), with its answer lost looked at (`look()` → whether the write is there): the database
+ * took it and the connection dropped before it said so is answered as written (→ { lost: true }), never "nothing was
+ * changed" over a change the site has; not there, the database's own error as it was (nothingDone says it); the look
+ * failing too, UNSURE_SAVED. Board QA round 13
+ */
+export async function landedOr(write, look) {
+  try { return await write(); } catch (err) {
+    if (!dbFailed(err)) throw err;
+    let there;
+    try { there = await look(); } catch { throw Object.assign(new Error(UNSURE_SAVED), { status: 503, unread: true, extra: { unsure: true }, cause: err }); }
+    if (there) return { lost: true };
+    throw err;
+  }
+}
 export async function ensureSchema(DB) {
   if (_ready.has(DB)) return;
+  try {
+    await makeSchema(DB);
+  } catch (err) {
+    console.error('[board] setting up its tables', err?.message || err);
+    // (`setup`: each route says it as a 503 in its own words, ./board-admin.js fromError; a caller with words of its own
+    // for "nothing was saved" keeps them)
+    throw Object.assign(new Error(SETUP_DOWN), { setup: true, cause: err });
+  }
+}
+async function makeSchema(DB) {
   for (const s of SCHEMA) await DB.prepare(s).run();
   // How a signature came (SIGNED_BY), its copy, who added it, which wording (cleanDoc version), and its evidence
   // (./_board-sign.js SIG_EVIDENCE), the same in both signature tables
@@ -126,6 +185,17 @@ export async function ensureSchema(DB) {
   await addColumns(DB, 'board_files', { words: 'TEXT', words_v: 'INTEGER', words_next: 'INTEGER', words_try: 'INTEGER', words_at: 'TEXT', words_fail: 'INTEGER', words_part: 'TEXT', slug: 'TEXT', sha256: 'TEXT', superseded_at: 'TEXT', original_id: 'TEXT' });
   // How many of a member's asks this year Remind by email sent itself (at most MAX_REMINDERS)
   await addColumns(DB, 'board_sign_asks', { reminders: 'INTEGER' });
+  // When a correction's email to the secretary and the founders was written down as owed, in the correction's own write
+  // (./_board-corrections.js suggestCorrection). One from before this column: its first press owed it (as a step after
+  // it, which only a failing write ever lost), so it's taken as owed, never a second email on a rewording. Board QA round 13
+  const corr = new Set((((await DB.prepare('PRAGMA table_info(board_minutes_corrections)').all()).results) || []).map((c) => c.name));
+  if (!corr.has('told_at')) {
+    await addColumns(DB, 'board_minutes_corrections', { told_at: 'TEXT' });
+    await DB.prepare('UPDATE board_minutes_corrections SET told_at = at WHERE told_at IS NULL').run();
+  }
+  // The start of a member's visit before this one (portalData's lastSeen), kept beside this visit's start (`at`), and
+  // their last look in this one (`last`: a visit lasts until VISIT_GAP_MS goes by without one, ./keepVisit)
+  await addColumns(DB, 'board_seen', { prev: 'TEXT', last: 'TEXT' });
   // (copies from before `slug`: whose each is, from the signature it was added for)
   await DB.prepare("UPDATE board_files SET slug = COALESCE((SELECT slug FROM board_signatures WHERE file_id = board_files.id), (SELECT slug FROM board_signatures_earlier WHERE file_id = board_files.id)) WHERE owner_type = 'signed' AND slug IS NULL").run().catch(() => {});
   _ready.add(DB);
@@ -139,13 +209,25 @@ export const ID = /^[a-z0-9_]{3,40}$/i;
 
 export const DEFAULT_SETTINGS = Object.freeze({ quorum: 0, defaults: { start: '08:00', end: '10:00', location: '', address: '', video: '' }, template: DEFAULT_TEMPLATE });
 
+/**
+ * The agenda template with an id on every part and item, the same in every tab that opens it, so two tabs' changes to it
+ * merge item by item (public/admin/board-meeting.js AgendaTemplate). One saved before the template kept them, and the
+ * default, are numbered by place. A meeting made from it gets ids of its own (board-shared.js templateAgenda)
+ */
+const templateIds = (t) => t.map((s, si) => ({ ...s, id: ID.test(String(s?.id || '')) ? String(s.id) : `s_tpl${si}`,
+  items: (s?.items || []).map((it, ii) => ({ ...it, id: ID.test(String(it?.id || '')) ? String(it.id) : `i_tpl${si}_${ii}` })) }));
+const templateOf = (s) => templateIds(Array.isArray(s.template) && s.template.length ? s.template : DEFAULT_TEMPLATE);
+
 /** Settings with every default filled in, and who can open the Board area */
 export async function getSettings(DB) {
   const s = await readSettings(DB);
   return {
     quorum: Number(s.quorum) > 0 ? Math.round(s.quorum) : 0,
     defaults: { ...DEFAULT_SETTINGS.defaults, ...(s.defaults || {}) },
-    template: Array.isArray(s.template) && s.template.length ? s.template : DEFAULT_TEMPLATE,
+    template: templateOf(s),
+    // When the template was last saved, and by whom: an editor's save of it goes over only the one it opened (saveSettings)
+    templateAt: String(s.templateAt || ''),
+    templateBy: String(s.templateBy || ''),
     admins: await boardAdmins(DB, s),
     adminsSaved: Array.isArray(s.admins) && s.admins.length > 0,
     invitesFrom: await (await import('./_board-invite.js')).organizerFor(DB),
@@ -161,9 +243,208 @@ export async function getSettings(DB) {
   };
 }
 
-/** Save Settings (admins, quorum, meeting defaults, the agenda template). Keeps at least the person saving as an admin. */
-export async function saveSettings(DB, patch, by) {
-  const s = await readSettings(DB);
+const SETTINGS_KEPT_CHANGING = 'The settings kept changing while they were saved. Nothing was lost: try again.';
+/**
+ * Save Settings (admins, quorum, meeting defaults, the agenda template). Keeps at least the person saving as an admin.
+ * Written only over the settings it was made from, as a meeting is (writeOver): two saves at once (a quorum here, the
+ * template in another tab) never drop either one, each is made again from what's there now. The template keeps when it
+ * was saved and by whom: a save of it from an editor (`base`, the templateAt it opened) that someone saved since is
+ * refused, 409 with theirs (`current`: { template, at, by }) to merge, as a meeting's is
+ */
+export async function saveSettings(DB, patch, by, { base = null } = {}) {
+  // (who presents, at the address their person has now: addressesNow, renames since the template the page opened too)
+  const template = Array.isArray(patch.template);
+  const stored = template && base ? { sections: templateOf(await readSettings(DB)) } : null;
+  const moved = template ? await addressesNow(DB, addressesIn({ sections: patch.template }), { since: base || '', moved: (slug) => !!stored && namesIn(stored, slug) }) : {};
+  const mine = Object.keys(moved).length ? { ...patch, template: followAddresses({ sections: patch.template }, moved, { people: await namesNow(DB) }).sections } : patch;
+  // (saved meanwhile: the page merges with theirs, and follows the same renames in what it has first; the template's
+  // save kept once it's written, keptTemplate)
+  const keep = {};
+  await withMoves(templateClash(DB, writeSettings(DB, (s) => { keep.save = null; return settingsAfter(s, mine, by, base, keep); }), base || ''), moved, DB, base || '', (cur) => ({ sections: cur.template }));
+  await keptTemplate(DB, keep);
+  const out = await getSettings(DB);
+  return Object.keys(moved).length ? { ...out, addressesNow: moved } : out;
+}
+/** Who presents as People has them now, for a presenter line written again with who presents (followAddresses). A read that fails throws: the save is refused in words, never a presenter line written from nobody (round 10) */
+const namesNow = (DB) => roster(DB).then((r) => [...r.board, ...r.staff]);
+/**
+ * A save's 409 (saved meanwhile) carrying the renames the page has to follow (`addressesNow`): those this save followed,
+ * and those that moved the record since the copy it opened (`base`), so the page's merge follows them in that copy too
+ */
+const withMoves = (going, moved, DB, base, of = (cur) => cur) => going.catch(async (e) => {
+  if (e?.status === 409 && e.current) {
+    const all = { ...(await renamedInto(DB, of(e.current), base).catch(() => ({}))), ...moved };
+    if (Object.keys(all).length) e.extra = { ...(e.extra || {}), addressesNow: all };
+  }
+  throw e;
+});
+
+/**
+ * Where each address a save names is now, when nobody on People has it but its person was renamed to one somebody has
+ * ({ old: new }): a save never brings back an address its person has left, whatever page sent it (one whose list of
+ * people was read before the rename, a merge that kept a page's own change). Every rename made on People is in the audit
+ * log (rename-content.js writes one for each, and nothing is ever taken out of it); the signing chain's 'renamed' events
+ * (only for people with signing records) are read too, and so is a rename still finishing (its note, rename-finish:<from>,
+ * written in the rename's own batch: Board QA round 9, a save landing between the rename and its audit entry kept the
+ * old address). The latest rename from an address wins, followed while its new address is gone as well. One nobody has
+ * and nobody was renamed from stays as it is. Coordinator, Board QA round 8
+ * `since`: the save's base (when what it edits was last saved, as the page read it). An address in a save means the
+ * person who had it when the page read what it's editing, so a rename made since then is followed even when someone new
+ * has the old address now (Board QA round 9: a newcomer given a renamed member's old address became the template's
+ * presenter), as long as the rename moved that very record (`moved(to)`: it names the new address now): a record the
+ * rename never touched had no address of theirs to bring back, so a newcomer picked there is the newcomer.
+ * Every read here decides what an address becomes: one that fails throws readDown(PEOPLE_DOWN), a 503 (round 9)
+ */
+export async function addressesNow(DB, slugs, { since = '', moved = null } = {}) {
+  const want = [...new Set((slugs || []).filter((x) => typeof x === 'string' && /^[a-z0-9-]{1,80}$/.test(x)))];
+  if (!want.length) return {};
+  // (a table not made yet keeps nothing; any other failure is said, never taken for "no rename")
+  const sure = (e) => { if (/no such table/i.test(e?.message || '')) return null; console.error('[board] addresses now', e?.message || e); throw readDown(PEOPLE_DOWN, e); };
+  const rows = async (st) => (await st.all().catch(sure))?.results || [];
+  const people = new Set((await rows(DB.prepare('SELECT slug FROM team'))).map((r) => r.slug));
+  const gone = want.filter((x) => !people.has(x));
+  const base = typeof since === 'string' && /^\d{4}-\d\d-\d\dT/.test(since) ? since : '';
+  if (!gone.length && !base) return {};
+  const moves = await renameMoves(DB);
+  // (in the order they happened: the audit log's by its own order, a second being all its clock tells)
+  const after = (a, b) => (a.id && b.id ? a.id > b.id : a.at > b.at);
+  const latest = new Map();
+  for (const x of moves.sort((a, b) => (after(a, b) ? 1 : after(b, a) ? -1 : 0))) latest.set(x.from, x);
+  // (an address someone else had after its person left it, renamed into it or added at it and gone since, is never
+  // followed to the one who left it: it may be the other person's)
+  const since2 = async (slug, x) => moves.some((y) => y.to === slug && after(y, x))
+    || !!(await (x.id
+      ? DB.prepare("SELECT 1 AS y FROM audit_log WHERE entity_type = 'team' AND entity_slug = ? AND id > ? LIMIT 1").bind(slug, x.id)
+      : DB.prepare("SELECT 1 AS y FROM audit_log WHERE entity_type = 'team' AND entity_slug = ? AND replace(created_at, ' ', 'T') > ? LIMIT 1").bind(slug, x.at)).first().catch(sure));
+  const out = {};
+  for (const old of want) {
+    let at = old;
+    let ok = true;
+    let last = null;
+    for (let i = 0; i < 10 && ok && latest.has(at); i++) {
+      const x = latest.get(at);
+      // (each step after the one before: a rename and its undo never go round in a circle)
+      if (last && !after(x, last)) break;
+      // Renamed since the page read it, from a record the rename moved: theirs, whoever has the old address now
+      const fresh = !!base && x.at > base && (!moved || moved(x.to) || moved(finalOf(latest, x)));
+      if (people.has(at) && !fresh) break;
+      if (!fresh && await since2(at, x)) ok = false;
+      else { at = x.to; last = x; }
+    }
+    if (ok && at !== old && people.has(at)) out[old] = at;
+  }
+  return out;
+}
+/**
+ * Every rename People has made, as the audit log, the signing chain and a rename still finishing (its note) say:
+ * [{ from, to, at, id? }]. A read that fails throws readDown(PEOPLE_DOWN); a table not made yet has none
+ */
+async function renameMoves(DB) {
+  const sure = (e) => { if (/no such table/i.test(e?.message || '')) return null; console.error('[board] renames', e?.message || e); throw readDown(PEOPLE_DOWN, e); };
+  const rows = async (st) => (await st.all().catch(sure))?.results || [];
+  const moves = [];
+  for (const r of await rows(DB.prepare("SELECT id, changes, created_at FROM audit_log WHERE entity_type = 'team' AND instr(changes, ?) > 0 ORDER BY id").bind('"field":"slug"'))) {
+    let list = [];
+    try { list = JSON.parse(r.changes || '[]'); } catch { /* not ours */ }
+    // (its moment: the rename's own, kept with it since round 9; else the audit log's, to the second, read as its start)
+    for (const c of Array.isArray(list) ? list : []) if (c?.field === 'slug' && c.from && c.to) moves.push({ from: String(c.from), to: String(c.to), at: typeof c.at === 'string' && c.at ? c.at : `${String(r.created_at || '').replace(' ', 'T')}.000Z`, id: Number(r.id) });
+  }
+  for (const r of await rows(DB.prepare("SELECT slug, detail FROM board_sign_events WHERE kind = 'renamed' ORDER BY seq"))) {
+    try { const d = JSON.parse(r.detail || '{}'); if (d?.from) moves.push({ from: String(d.from), to: String(r.slug), at: String(d.at || '') }); } catch { /* not ours */ }
+  }
+  for (const r of await rows(DB.prepare("SELECT data FROM board_state WHERE key >= 'rename-finish:' AND key < 'rename-finish;'"))) {
+    try { const d = JSON.parse(r.data || '{}'); if (d?.from && d?.to && !d.stuck) moves.push({ from: String(d.from), to: String(d.to), at: String(d.at || '') }); } catch { /* not ours */ }
+  }
+  return moves;
+}
+/**
+ * The renames made since `since` that moved this record (it names their new address now): { old: new }. A save that met
+ * a 409 is told them, so the page follows them in the copy it opened as well as in what it has now, and its merge never
+ * asks about a rename or brings back an address (Board QA round 9: a page that had followed Sam by his name was asked
+ * "You both changed Financial" because the copy it opened still had his old address)
+ */
+async function renamedInto(DB, record, since) {
+  if (!record || typeof since !== 'string' || !/^\d{4}-\d\d-\d\dT/.test(since)) return {};
+  const out = {};
+  for (const x of (await renameMoves(DB)).filter((y) => y.at > since)) if (namesIn(record, x.to) && !namesIn(record, x.from)) out[x.from] = x.to;
+  return out;
+}
+/** Where a rename's chain ends (its last step's new address), for whether the record names it */
+function finalOf(latest, x) {
+  let at = x.to;
+  let last = x;
+  for (let i = 0; i < 10 && latest.has(at); i++) { const y = latest.get(at); if (!(y.id && last.id ? y.id > last.id : y.at > last.at)) break; at = y.to; last = y; }
+  return at;
+}
+/**
+ * The settings row written only over the copy it was made from: `make(s)` → the settings to write, made again from
+ * what's there now each time someone saved meanwhile, or null when there's nothing to write. → whether it wrote
+ */
+async function writeSettings(DB, make) {
+  // (the table, made the first time)
+  await readSettings(DB);
+  for (let i = 0; i < 5; i++) {
+    const row = await DB.prepare("SELECT data FROM board_state WHERE key = 'settings'").first();
+    const next = make(parse(row?.data, {}));
+    if (next === null) return false;
+    const json = JSON.stringify(next);
+    const r = row
+      ? await DB.prepare("UPDATE board_state SET data = ?, updated_at = ? WHERE key = 'settings' AND data = ?").bind(json, nowIso(), row.data).run()
+      : await DB.prepare("INSERT OR IGNORE INTO board_state (key, data, updated_at) VALUES ('settings', ?, ?)").bind(json, nowIso()).run();
+    if ((r?.meta?.changes ?? r?.changes ?? 0) > 0) return true;
+    // Saved meanwhile: made again from what's there now
+  }
+  throw Object.assign(new Error(SETTINGS_KEPT_CHANGING), { status: 409 });
+}
+/**
+ * A change to the agenda template that no editor made (a rename on People moving who presents, ./_board-rename.js) is
+ * a save of it like any other: written over the settings as they are (a founder's save meanwhile stays, Who runs Board
+ * included), its time moved on and `by` saying who made it. So an editor open on the template from before meets the 409
+ * and merges item by item (public/admin/board-meeting.js AgendaTemplate), keeping this change wherever the page didn't
+ * change that item, never writing the template it opened back over it (Board QA round 8, Nov 21 2026: the founder's open
+ * template page put a renamed member's old address back, and the meetings on the template followed it).
+ * `change(template)` → the template changed (null: nothing to change). → whether it wrote
+ */
+export async function changeTemplate(DB, change, by) {
+  const keep = {};
+  const wrote = await writeSettings(DB, (s) => {
+    keep.save = null;
+    if (!Array.isArray(s.template)) return null;
+    const template = change(s.template);
+    if (!template || JSON.stringify(template) === JSON.stringify(s.template)) return null;
+    return templateSaved({ ...s, template }, s, by, keep);
+  });
+  if (wrote) await keptTemplate(DB, keep);
+  return wrote;
+}
+/**
+ * The template's save: when and by whom (templateAt, templateBy), and the save itself (`keep`, for keptTemplate to keep
+ * once it's written: each as it was left, by whom, over which), for a 409's question to name everyone whose save changed
+ * what clashes, never only the last to save (keepSave says why). Kept as a meeting's saves are, by turns, not in the
+ * settings (round 10 kept the last 30 there, templateSaves: moved over as the next save is kept). Board QA rounds 10, 11
+ */
+function templateSaved(next, s, by, keep) {
+  const at = stampAfter(s.templateAt);
+  keep.save = { at, was: String(s.templateAt || ''), by: by || '', data: JSON.stringify(templateIds(next.template)), earlier: Array.isArray(s.templateSaves) ? s.templateSaves : [] };
+  return { ...next, templateAt: at, templateBy: by || '', templateSaves: undefined };
+}
+/** The template's save, written: kept (keepSave), with the saves round 10 kept in the settings before it, once */
+async function keptTemplate(DB, keep) {
+  const x = keep.save;
+  if (!x) return;
+  for (const e of x.earlier) {
+    await DB.prepare('INSERT OR IGNORE INTO board_saves (record, at, was, by, data) VALUES (?, ?, ?, ?, ?)')
+      .bind(TEMPLATE_SAVES, String(e?.at || ''), String(e?.was || ''), String(e?.by || ''), e?.data == null ? null : JSON.stringify(e.data)).run().catch(() => {});
+  }
+  await keepSave(DB, TEMPLATE_SAVES, { at: x.at, was: x.was, by: x.by, data: x.data });
+}
+/** A template save's 409, with every save since the copy the page opened (savesSince), as a meeting's has */
+const templateClash = (DB, going, base) => going.catch(async (e) => {
+  if (e?.status === 409 && e.current && e.templateSaves !== undefined) e.extra = { ...(e.extra || {}), ...(await savesSince(DB, TEMPLATE_SAVES, base, e.current.at, { more: e.templateSaves })) };
+  throw e;
+});
+/** The settings `s` with a save's changes on them (saveSettings) */
+function settingsAfter(s, patch, by, base, keep = {}) {
   const next = { ...s };
   if (Array.isArray(patch.admins)) {
     const list = [...new Set(patch.admins.map(normEmail).filter((e) => /^[^\s@]+@soardcharity\.com$/.test(e)))];
@@ -185,19 +466,26 @@ export async function saveSettings(DB, patch, by) {
     next.defaults = { start: clean.start, end: clean.end, location: clean.location, address: clean.address, video: clean.video };
   }
   if (Array.isArray(patch.template)) {
-    next.template = cleanMeeting({ sections: patch.template }).sections
-      .map((sec) => ({ title: sec.title, items: sec.items.filter((it) => it.title).map((it) => ({ title: it.title, ...(it.presenter ? { presenter: it.presenter } : {}), ...(it.who?.length ? { who: it.who } : {}), ...(it.live ? { live: it.live } : {}) })) }))
-      .filter((sec) => sec.title);
+    if (base !== null && String(s.templateAt || '') !== base) {
+      // (with every save since, for the question to name whoever changed what clashes: templateClash, savesChain)
+      throw Object.assign(new Error(`${s.templateBy || 'Someone'} saved the agenda template since you opened it`), { status: 409, current: { template: templateOf(s), at: String(s.templateAt || ''), by: String(s.templateBy || '') }, templateSaves: Array.isArray(s.templateSaves) ? s.templateSaves : [] });
+    }
+    // Everything its editor sets, as typed, a part or item not named yet too (work in progress: a meeting made from it
+    // leaves those out, board-shared.js namedTemplate). Each part and item keeps its id, so the next tab's change to it
+    // is known as a change to it
+    return templateSaved({ ...next, template: cleanTemplate(patch.template) }, s, by, keep);
   }
-  await writeState(DB, 'settings', next);
-  return getSettings(DB);
+  return next;
 }
 
 // ─── People, as the board page shows them ───────────────────────────
 
-/** The board, staff and Advisory Board for the board page and the admin's pickers */
-export async function roster(DB, { withEmails = false } = {}) {
-  const [people, emails] = await Promise.all([peopleRows(DB), withEmails ? privateEmails(DB) : {}]);
+/**
+ * The board, staff and Advisory Board for the board page and the admin's pickers. A read that fails throws (./_board-roles.js:
+ * never an empty board, nor members with no email); `sure: false` reads it as nobody
+ */
+export async function roster(DB, { withEmails = false, sure = true } = {}) {
+  const [people, emails] = await Promise.all([peopleRows(DB, { sure }), withEmails ? privateEmails(DB, { sure }) : {}]);
   const card = (p) => ({
     slug: p.slug, name: p.name, title: p.title || '', seat: p.seat || '', organization: p.organization || '',
     committees: Array.isArray(p.committees) ? p.committees : [], photo: p.photo ? photoUrl(p, 160) : '', since: p.since || null,
@@ -224,21 +512,89 @@ export async function filesOf(DB, type, ids = null) {
 }
 
 /**
+ * A meeting still ahead: not held (./board-shared.js meetingHeld, the one rule: its day gone by, the chair ended it, or
+ * on its day its minutes in or its end time passed), not under way, a board meeting and not a practice. Its list of
+ * who's on the board follows People → Board (withState, maybeKeepRolls), as its invite does (./_board-invite.js
+ * maybeFollowBoard). One held this morning keeps the board it was held with, whatever People says by the afternoon
+ * (Board QA round 5, Nov 21 2026)
+ */
+const stillAhead = (m, now = Date.now()) => isDate(m.date) && !meetingHeld(m, now) && !m.notBoard && !m.practice && !m.live?.startedAt;
+
+/**
  * Meetings with what lives beside them: their files and each action's done state. Who's coming is the calendar
- * invite's (repliesOf): answers once given on the board page or by email (board_rsvps) never show again
+ * invite's (repliesOf): answers once given on the board page or by email (board_rsvps) never show again.
+ * A meeting still ahead lists the board as People → Board has it now (./_board-invite.js followRoll): someone who joined
+ * is on it and someone who left is off it, for Who's coming, the quorum, the roll call and the minutes template alike, as
+ * the invite and the emails already go by, not as it was when the meeting was made. A meeting held keeps its record as
+ * it was. (People reading empty is taken for a bad read, as the invites take it: the list is left as it is)
  */
 async function withState(DB, meetings) {
   if (!meetings.length) return [];
-  const [files, done] = await Promise.all([
+  const now = Date.now();
+  const [files, done, board, reminded] = await Promise.all([
     filesOf(DB, 'meeting'),
     DB.prepare('SELECT * FROM board_action_state').all().then((r) => Object.fromEntries((r.results || []).map((x) => [x.action_id, x]))),
+    // not sure: a meeting's roll follows People only when People is read; one that fails leaves every roll as it was
+    // stored (read-only here, and nothing is taken off: rollOf keeps m.attendance), or every meeting read would fail with it
+    meetings.some((m) => stillAhead(m, now)) ? activeBoard(DB, { sure: false }) : [],
+    remindedOf(DB, meetings.map((m) => m.id)),
   ]);
-  return meetings.map((m) => cleanMeeting({
-    ...m,
-    files: files[m.id] || [],
-    actions: m.actions.map((a) => (done[a.id] ? { ...a, done: !!done[a.id].done, doneOn: done[a.id].done_on || '' } : { ...a, done: false, doneOn: '' })),
-    attendance: m.attendance.map((p) => ({ ...p, rsvp: '' })),
-  }));
+  const { followRoll } = board.length ? await import('./_board-invite.js') : {};
+  const rollOf = (m) => (board.length && stillAhead(m, now) ? followRoll(m.attendance, board) || m.attendance : m.attendance);
+  return meetings.map((m) => {
+    const c = cleanMeeting({
+      ...m,
+      files: files[m.id] || [],
+      actions: m.actions.map((a) => (done[a.id] ? { ...a, done: !!done[a.id].done, doneOn: done[a.id].done_on || '' } : { ...a, done: false, doneOn: '' })),
+      attendance: rollOf(m).map((p) => ({ ...p, rsvp: '' })),
+    });
+    return reminded[m.id] ? { ...c, reminded: reminded[m.id] } : c;
+  });
+}
+
+/**
+ * Board meetings (withState's) with approved minutes whose approval kept no file (approved before approvedFile was kept,
+ * or with none of theirs in Board yet): the file the meeting has for them (board-shared.js approvedFileOf), fixed as
+ * theirs the first time it's found, so nothing done to the files after (filed under Other, put on an item, renamed)
+ * makes another one theirs. Never a change anyone made: the meeting's time stays as it was. Board QA round 11, Nov 23 2026
+ */
+async function approvedFixed(DB, meetings) {
+  const out = [];
+  for (const m of meetings) {
+    const found = !m.practice && m.minutes === 'approved' && !m.approvedFile ? approvedFileOf(m) : '';
+    if (found) {
+      await DB.prepare("UPDATE board_meetings SET data = json_set(data, '$.approvedFile', ?) WHERE id = ? AND json_extract(data, '$.minutes') = 'approved' AND COALESCE(json_extract(data, '$.approvedFile'), '') = ''")
+        .bind(found, m.id).run().catch((e) => console.error('[board] approved file', e?.message || e));
+    }
+    out.push(found ? { ...m, approvedFile: found } : m);
+  }
+  return out;
+}
+
+/**
+ * Who each meeting's reminder to answer the invite went to, and when (Who's coming → Ask the ones who haven't answered),
+ * as the send itself keeps it (sendOnce's record, board-send:remind:<id>). That record is the one record of it, read by
+ * every tab at the press and after a reload, as Email the board's and the minutes email's are; never kept on the meeting
+ * (stored leaves it off) nor shown on the board page (forBoard). Board QA round 8, Nov 21 2026: "Asked … just now" lived
+ * only in the tab that sent it, so a second tab asked the first-time question 11 minutes on and the whole board was
+ * asked twice.
+ * By email, as it went: { meetingId: { email: when } }. Board's page matches each to the board member at that address
+ * now, from its own list of the board, read for certain (public/admin/board-meeting.js askedOf). It's a label on the
+ * admin's card, and every meeting read comes through here, so People is never read for it (Board QA round 11, Nov 23
+ * 2026: one failed read of People failed every meeting read, the re-reads after a send's write too, and a reminder that
+ * had gone to the board was answered "nothing was sent"). Sending it again is guarded by the send's own record (sendOnce)
+ */
+async function remindedOf(DB, ids) {
+  const want = new Set(ids);
+  const prefix = 'board-send:remind:';
+  const rows = ((await DB.prepare("SELECT key, data FROM board_state WHERE key LIKE 'board-send:remind:%'").all().catch(() => null))?.results || [])
+    .map((r) => [r.key.slice(prefix.length), parse(r.data)]).filter(([id, d]) => want.has(id) && d?.had && Object.keys(d.had).length);
+  const out = {};
+  for (const [id, d] of rows) {
+    const had = Object.fromEntries(Object.entries(d.had).map(([e, at]) => [normEmail(e), String(at || '')]).filter(([e, at]) => isEmail(e) && Number.isFinite(Date.parse(at))));
+    if (Object.keys(had).length) out[id] = had;
+  }
+  return out;
 }
 
 /** Every meeting, newest first, with its files, done states and answers. Practice meetings only when asked ({ practice: true }) */
@@ -246,28 +602,205 @@ export async function listMeetings(DB, { practice = false } = {}) {
   await ensureSchema(DB);
   const rows = (await DB.prepare('SELECT data FROM board_meetings ORDER BY date DESC').all()).results || [];
   const more = practice ? (await DB.prepare('SELECT data FROM board_practice ORDER BY date DESC').all()).results || [] : [];
-  return withState(DB, [...rows, ...more].map((r) => cleanMeeting(parse(r.data))));
+  return approvedFixed(DB, await withState(DB, [...rows, ...more].map((r) => cleanMeeting(parse(r.data)))));
 }
 
 export async function getMeeting(DB, id) {
   await ensureSchema(DB);
   const row = await DB.prepare('SELECT data FROM board_meetings WHERE id = ?').bind(id).first();
-  return row ? (await withState(DB, [cleanMeeting(parse(row.data))]))[0] : null;
+  return row ? (await approvedFixed(DB, await withState(DB, [cleanMeeting(parse(row.data))])))[0] : null;
 }
 
 /** The agenda as a person writes it (sections, items, who presents, notes, board-only marks, its documents), to tell when someone changed it */
 const agendaSkeleton = (m) => JSON.stringify((m.sections || []).map((s) => [s.title, s.minutes || 0, s.items.map((it) => [it.title, it.presenter, it.who, it.notes, it.staffNote, it.confidential, it.docs])]));
 
 const stored = (m) => {
-  // Files, done states and answers live in their own tables
-  const { files, ...rest } = m;
+  // Files, done states and answers live in their own tables, and who was reminded in the reminder's own record (remindedOf)
+  // (addressesNow: a save's answer only)
+  const { files, reminded, addressesNow: _, ...rest } = m;
   return JSON.stringify({ ...rest, actions: rest.actions.map(({ done, doneOn, ...a }) => a), attendance: rest.attendance.map(({ rsvp, ...p }) => p) });
 };
-async function writeMeeting(DB, m) {
+/**
+ * A meeting as a read just after its write would find it (getMeeting), from what was written (`next`) and what lives
+ * beside it as it was read just before (`cur`: its files, done states, who was reminded). The answer of a write whose
+ * read back didn't answer: the write stands, so its answer is the meeting it wrote, never an error that reads as nothing
+ * done (Board QA round 11, Nov 23 2026: the reminder went and the invite went out, and the founder was told nothing was
+ * sent, because the read after the write failed).
+ * Only for a write guarded on exactly the copy `next` was made from (patchMeeting, saveMeeting, patchTogether: written
+ * only while the row's updatedAt is still `cur`'s), so `next` is the row as written. A write that isn't (setOnMeeting's
+ * json_set lands on whatever the row has by then) answers from the write itself (fromRow), never from here: Board QA
+ * round 12, Nov 23 2026, the invite's answer was the meeting as read before Google, under the site's real updatedAt, and
+ * a change saved meanwhile in another tab was lost on that tab's next save
+ */
+const asWritten = (cur, next) => {
+  const c = cleanMeeting({ ...next, files: cur?.files || next.files || [], attendance: (next.attendance || []).map((p) => ({ ...p, rsvp: '' })) });
+  return cur?.reminded ? { ...c, reminded: cur.reminded } : c;
+};
+/**
+ * A meeting as an unguarded write left it (`row`: its data and updated_at, from the write's own RETURNING), with what
+ * lives beside it as it was read before (`beside`: its files, done states, who was reminded). Whatever was saved
+ * meanwhile is in it, under the time it has now
+ */
+const fromRow = (row, beside) => asWritten(beside, { ...parse(row.data), updatedAt: row.updated_at || parse(row.data).updatedAt || '' });
+/** The meeting read back after its guarded write, or (that read failing) as it was written: asWritten */
+const readBack = (DB, id, cur, next) => getMeeting(DB, id).catch((err) => {
+  console.error('[board] reading a meeting back after its write', id, err?.message || err);
+  return asWritten(cur, next);
+});
+/**
+ * A meeting written only over the copy it was made from: `was` is the updatedAt read (null: a new meeting, written only
+ * if there's none with its id). Anything written in between (an editor's save, a send's record, the calendar's answers)
+ * is never written over: nothing is written, and it says so. Each write is kept in the meeting's save history (keepSave:
+ * `prev`, the meeting it went over, so a write that changed nothing a person edits keeps nothing to compare; named as
+ * the meeting names who saved it last). → whether it was written
+ */
+async function writeOver(DB, m, was, { prev = null, also = [], takesBack = false, follows = null } = {}) {
   // Practice meetings live in their own table (see SCHEMA): getMeeting, and every action built on it, never finds one
-  await DB.prepare(`INSERT OR REPLACE INTO ${m.practice ? 'board_practice' : 'board_meetings'} (id, date, data, updated_at, updated_by) VALUES (?, ?, ?, ?, ?)`)
-    .bind(m.id, m.date || '', stored(m), m.updatedAt, m.updatedBy || '').run();
+  const table = m.practice ? 'board_practice' : 'board_meetings';
+  // (approved minutes state what they stated: refused before anything is written. keepStated)
+  keepStated(prev, m, { takesBack, follows });
+  const data = stored(m);
+  const write = was === null
+    ? DB.prepare(`INSERT OR IGNORE INTO ${table} (id, date, data, updated_at, updated_by) VALUES (?, ?, ?, ?, ?)`).bind(m.id, m.date || '', data, m.updatedAt, m.updatedBy || '')
+    : DB.prepare(`UPDATE ${table} SET date = ?, data = ?, updated_at = ?, updated_by = ? WHERE id = ? AND COALESCE(updated_at, '') = ?`).bind(m.date || '', data, m.updatedAt, m.updatedBy || '', m.id, was || '');
+  // `also`: what goes with the write in the same step (the minutes' Word file, saveMeetingAs), each statement only once
+  // the meeting is as this write leaves it: all of it lands, or none of it
+  // (its answer lost: the row looked at, written if it's exactly this write, its time and its words; with `also` it was
+  // one step, so the meeting there as written means all of it landed. Board QA round 13)
+  const r = await landedOr(
+    async () => (also.length
+      ? (await DB.batch([write, ...also.map((s) => DB.prepare(`${s.sql} AND (SELECT COUNT(*) FROM ${table} WHERE id = ? AND COALESCE(updated_at, '') = ?) = 1`).bind(...s.bind, m.id, m.updatedAt))]))[0]
+      : await write.run()),
+    async () => { const row = await DB.prepare(`SELECT updated_at, data FROM ${table} WHERE id = ?`).bind(m.id).first(); return !!row && row.updated_at === m.updatedAt && row.data === data; });
+  const wrote = !!r?.lost || (r?.meta?.changes ?? r?.changes ?? 0) > 0;
+  if (wrote) await keepSave(DB, `${table}:${m.id}`, { at: m.updatedAt, was: was || '', by: m.updatedBy, data: editedOf(m), prev: prev && editedOf(prev) });
+  return wrote;
 }
+/**
+ * Approved minutes are the record (rounds 8, 11 and 14): what they state (../../public/admin/board-minutes-template.js
+ * minutesStated: everything their Word file prints from the meeting but its to-dos, its words, decisions, roll, its
+ * name, day, time and place, and each part and item printed, in order, with its name, time and who presents it) never
+ * changes while they're approved, by any route. The one guard every write of a whole meeting goes through (writeOver: a person's
+ * save and patchMeeting, so every step of the server's; patchTogether), on the meeting as the write found it (`cur`) and
+ * as it leaves it (`next`), before anything is written: refused (409) in MINUTES_STAY's words with nothing changed, the
+ * whole write (a to-do, a report, a document, the board page with it, never half of it). `refused: ['stated']` names it, so Board's editor puts back only that, as the site has it, and
+ * saves the rest. Taking the approval back (Mark as draft) is how they change. Board QA round 15, Nov 26 2026: a plain
+ * save of Board's agenda editor changed approved minutes' words, a decision and the roll, and their approved Word file
+ * didn't say any of it
+ */
+function keepStated(cur, next, { takesBack = false, follows = null } = {}) {
+  if (!cur || next?.practice) return;
+  // (a rename on People moving addresses, { old: new }: ./_board-rename.js moveBoardSlug. Judged with them followed first,
+  // so a person at a new address is the same person, and nothing else the step changes goes by)
+  if (follows && Object.keys(follows).length) cur = followAddresses(cur, follows);
+  // The one opt-out: Undo of the read that put minutes approved with none in Board into it (./_board-minutes.js
+  // undoMinutes, only when they were approved before that read: undoRefused). It takes them out of Board as they came,
+  // with none read in left (`minutesFrom` gone), never other words in their place: "minutes approved with none in Board
+  // take the first that comes, and Undo of its read leaves them with none again, truthfully" (Board QA round 11)
+  if (takesBack && !next?.minutesFrom) return;
+  const no = minutesStay(cur, next);
+  if (no) throw Object.assign(new Error(no), { status: 409, extra: { refused: ['stated'] } });
+}
+/**
+ * Whether a write whose answer didn't come back landed all the same: each meeting it wrote has the time it wrote (every
+ * write's time is its own: stampAfter), read once. A read that fails says no: the caller's error stands, and what it
+ * takes back never goes over anything a row names (dropStaged). Board QA round 13, Nov 24 2026: the rule that a press
+ * whose work landed answers with what it did, for a step whose database answer was lost
+ */
+async function landedAs(DB, table, written) {
+  if (!written.length) return false;
+  try {
+    const rows = (await DB.prepare(`SELECT id, updated_at FROM ${table} WHERE id IN (${written.map(() => '?').join(', ')})`).bind(...written.map((m) => m.id)).all()).results || [];
+    return written.every((m) => rows.some((x) => x.id === m.id && String(x.updated_at || '') === String(m.updatedAt || '')));
+  } catch (err) {
+    console.error('[board] looking whether a write landed', err?.message || err);
+    return false;
+  }
+}
+
+/**
+ * Each write of a meeting, a practice meeting and the agenda template, kept (a month at most): what a person edits as it
+ * was left (`data`, none when the write didn't change it), who made it and over which write (`was`). So a page whose save
+ * meets one made meanwhile is told everyone whose save changed what clashes, save by save (public/admin/board-meeting.js
+ * clashWho), never only whoever saved last. Board QA round 10, Nov 22 2026: the agenda template's question named a
+ * rename on People that had only moved an address, for a change the founder made in another tab, and Keep mine dropped
+ * it. One person's saves one after another (a tab saving by itself as they type) are kept as one, the last of them over
+ * the write before the first (`was`): who changed each thing is the same, and how many saves they made never pushes an
+ * earlier person's out (SAVES_KEPT is turns, one person's run each). Board QA round 11, Nov 23 2026: 31 saves in another
+ * tab pushed out Pat's, and the question named only the other tab. Never in the way of the write itself: one that can't
+ * be kept leaves the page told Board can't say who saved since (savesChain)
+ */
+const SAVES_KEPT = 100;
+const EDITED = ['date', 'start', 'end', 'title', 'location', 'address', 'inviteNote', 'video', 'shared', 'noSince', 'minutes', 'approvedOn', 'attendance', 'sections', 'motions', 'actions'];
+/** What a person edits on a meeting, as one string to keep and compare (as mergeMeeting goes by: never an answer or a tick) */
+const editedOf = (m) => {
+  const c = cleanMeeting(m);
+  return JSON.stringify(Object.fromEntries(EDITED.map((k) => [k, k === 'attendance' ? c.attendance.map(({ rsvp, ...p }) => p) : k === 'actions' ? c.actions.map(({ done, doneOn, ...a }) => a) : c[k]])));
+};
+async function keepSave(DB, record, { at, was, by, data, prev }) {
+  try {
+    const kept = prev === data ? null : data;
+    // (the same person's save right after their last one, nothing kept between: one run, kept as one)
+    const last = was ? await DB.prepare('SELECT at, was, by, data FROM board_saves WHERE record = ? ORDER BY at DESC LIMIT 1').bind(record).first() : null;
+    const run = !!last && String(last.at) === String(was) && sameSaver(last.by, by);
+    await DB.batch([
+      ...(run ? [DB.prepare('DELETE FROM board_saves WHERE record = ? AND at = ?').bind(record, last.at)] : []),
+      DB.prepare('INSERT OR REPLACE INTO board_saves (record, at, was, by, data) VALUES (?, ?, ?, ?, ?)').bind(record, at, run ? last.was || '' : was || '', by || '', run && kept == null ? last.data : kept),
+      DB.prepare('DELETE FROM board_saves WHERE record = ? AND at < (SELECT at FROM board_saves WHERE record = ? ORDER BY at DESC LIMIT 1 OFFSET ?)').bind(record, record, SAVES_KEPT - 1),
+      DB.prepare('DELETE FROM board_saves WHERE at < ?').bind(new Date(Date.now() - 31 * 86400000).toISOString()),
+    ]);
+  } catch (err) { console.error('[board] save history', err?.message || err); }
+}
+const sameSaver = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
+/** The most a 409 sends of the saves' words: more, and it names everyone who saved since instead (savesChain) */
+const SAVES_SENT = 2_000_000;
+/**
+ * The saves since a page's copy (`base`) up to the one it meets (`at`), as a 409 tells the page: `saves`, each in turn
+ * ({ at, by, data: what it left, null when unchanged }), when every one is known, and `savers`, everyone who saved since.
+ * The first may be one person's run that the page's copy is part of (a save of theirs kept as one with the ones after
+ * it, keepSave): it went over a write before `base`, and what changed between the page's copy and it is theirs. Every
+ * one known, but more words than a page should be sent: `saves` null, and `savers` names them all. One not known (the
+ * page's copy older than the history kept, or the history not kept): both null, for the page to say Board can't tell
+ * who saved since, never a guess from the saves it has. Board QA round 11, Nov 23 2026
+ */
+export function savesChain(rows, base, at) {
+  const seen = new Set();
+  const list = (rows || []).filter((r) => String(r.at || '') > String(base || '') && String(r.at || '') <= String(at || '') && !seen.has(String(r.at)) && seen.add(String(r.at)))
+    .sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  let link = String(base || '');
+  for (const [i, r] of list.entries()) {
+    const was = String(r.was || '');
+    if (was !== link && !(i === 0 && was < link)) return { saves: null, savers: null };
+    link = String(r.at);
+  }
+  if (!list.length || link !== String(at || '')) return { saves: null, savers: null };
+  const savers = [...new Set(list.map((r) => String(r.by || '')))];
+  if (list.reduce((n, r) => n + (r.data == null ? 0 : typeof r.data === 'string' ? r.data.length : JSON.stringify(r.data).length), 0) > SAVES_SENT) return { saves: null, savers };
+  return { saves: list.map((r) => ({ at: String(r.at), by: String(r.by || ''), data: r.data == null ? null : typeof r.data === 'string' ? parse(r.data, null) : r.data })), savers };
+}
+/**
+ * A record's saves since `base` (savesChain), for its 409: a meeting's, a practice meeting's, the agenda template's
+ * (`more`: the template's saves as kept before they were kept here, round 10)
+ */
+async function savesSince(DB, record, base, at, { more = [] } = {}) {
+  const rows = (await DB.prepare('SELECT at, was, by, data FROM board_saves WHERE record = ? AND at > ?').bind(record, String(base || '')).all().catch(() => null))?.results || null;
+  if (!rows) return { saves: null, savers: null };
+  return savesChain([...rows, ...(Array.isArray(more) ? more : [])], base, at);
+}
+/** Where the agenda template's saves are kept, as a meeting's are (keepSave) */
+const TEMPLATE_SAVES = 'board_settings:template';
+/**
+ * A meeting's next updatedAt: now, or a millisecond after the last one when that's now or later (two writes in the same
+ * millisecond, a clock behind), so every write has a time of its own and an editor holding the last one always hears
+ * of the next
+ */
+const stampAfter = (prev) => {
+  const was = Date.parse(prev || '');
+  return new Date(Number.isFinite(was) && was >= Date.now() ? was + 1 : Date.now()).toISOString();
+};
+const KEPT_CHANGING = 'The meeting kept changing while it was saved. Nothing was lost: try again.';
+/** What an editor is told when the meeting it has open was deleted (in another tab, by the other admin) */
+export const MEETING_DELETED = 'This meeting was deleted, maybe in another tab. Nothing here was saved, and it stays deleted.';
 
 /** A practice meeting by id (null for a board meeting: those are getMeeting's) */
 export async function getPractice(DB, id) {
@@ -296,61 +829,310 @@ export async function todayPractice(DB, now = Date.now()) {
  * kept: written only if no one saved in between, else read again and redone.
  * A newer updatedAt, so a copy open in an editor merges (`by`: the person, when one made the change). → the meeting
  */
-export async function patchMeeting(DB, id, fn, { by = '' } = {}) {
+export async function patchMeeting(DB, id, fn, { by = '', takesBack = false, follows = null } = {}) {
   for (let i = 0; i < 5; i++) {
     const cur = await getMeeting(DB, id);
     if (!cur) return null;
-    const next = { ...fn(cur), id, updatedAt: nowIso(), updatedBy: by || cur.updatedBy || '' };
-    const r = await DB.prepare('UPDATE board_meetings SET date = ?, data = ?, updated_at = ?, updated_by = ? WHERE id = ? AND updated_at = ?')
-      .bind(next.date || '', stored(next), next.updatedAt, next.updatedBy, id, cur.updatedAt).run();
-    if ((r?.meta?.changes ?? r?.changes ?? 0) > 0) return getMeeting(DB, id);
+    const out = fn(cur);
+    // (which file approved minutes are: the server's, never the function's copy. Board QA round 10)
+    const next = { ...out, id, practice: false, approvedFile: approvedFileAfter(cur, out), updatedAt: stampAfter(cur.updatedAt), updatedBy: by || cur.updatedBy || '' };
+    // (written: its answer is the meeting it wrote, even when the read back fails. Board QA round 11. Written only over
+    // exactly `cur`, so `next` is the row as written: asWritten may stand in for the read back. Round 12. `takesBack`:
+    // keepStated's one opt-out, Undo of the read that put approved minutes into Board. `follows`: a rename's addresses)
+    if (await writeOver(DB, next, cur.updatedAt || '', { prev: cur, takesBack, follows })) return readBack(DB, id, cur, next);
   }
-  throw new Error('The meeting kept changing; try again');
+  throw new Error(KEPT_CHANGING);
 }
+
+/**
+ * Board meetings written in one step with what goes with them (a send's record, the file it made): all of it lands, or
+ * none of it (Board QA round 11, Nov 23 2026: Send the minutes put the notes on the meeting, then a read failed, and the
+ * last meeting's minutes stayed draft, the send's record wasn't kept and the Word file the meeting named was deleted).
+ * `plan(curs)` is given each meeting of `ids` as it is now (getMeeting; null when gone), and everything it needs is read
+ * before this, so nothing is read between the plan and the write. → { writes: [[cur, out]], also: [{ sql, bind }], ... }:
+ * each `out` written only over the `cur` it was made from, as patchMeeting writes one, and each `also` statement (its
+ * sql ending in a WHERE) only with them. Overtaken by a write in between (an editor's save): read and planned again,
+ * five times at most. → the plan's own fields, and `meetings`: { id: the meeting as written (asWritten) }
+ */
+export async function patchTogether(DB, ids, plan, { by = '', landed = null } = {}) {
+  const changed = (x) => (x?.meta?.changes ?? x?.changes ?? 0) > 0;
+  for (let i = 0; i < 5; i++) {
+    const curs = await Promise.all(ids.map((id) => (id ? getMeeting(DB, id) : null)));
+    const { writes = [], also = [], ...rest } = plan(curs);
+    const nexts = writes.map(([cur, out]) => ({ ...out, id: cur.id, practice: false, approvedFile: approvedFileAfter(cur, out), updatedAt: stampAfter(cur.updatedAt), updatedBy: by || cur.updatedBy || '' }));
+    // (approved minutes state what they stated, each meeting of the step, before any of it is written: keepStated)
+    for (const [k, m] of nexts.entries()) keepStated(writes[k][0], m);
+    // Each statement goes only while every meeting is as this step has it by then: the ones before it written, the rest
+    // as they were read. One meeting overtaken, and none of it goes (one batch, nothing in between)
+    const as = (k) => writes.map(([cur], j) => [cur.id, j < k ? nexts[j].updatedAt : cur.updatedAt || '']).filter((_, j) => j !== k);
+    const guard = (pairs) => (pairs.length ? ` AND (SELECT COUNT(*) FROM board_meetings WHERE ${pairs.map(() => "(id = ? AND COALESCE(updated_at, '') = ?)").join(' OR ')}) = ${pairs.length}` : '');
+    const stmts = [
+      ...nexts.map((m, k) => DB.prepare(`UPDATE board_meetings SET date = ?, data = ?, updated_at = ?, updated_by = ? WHERE id = ? AND COALESCE(updated_at, '') = ?${guard(as(k))}`)
+        .bind(m.date || '', stored(m), m.updatedAt, m.updatedBy || '', m.id, writes[k][0].updatedAt || '', ...as(k).flat())),
+      ...also.map((s) => DB.prepare(`${s.sql}${guard(as(nexts.length))}`).bind(...s.bind, ...as(nexts.length).flat())),
+    ];
+    let r;
+    try {
+      r = stmts.length ? await DB.batch(stmts) : [];
+    } catch (err) {
+      // The step landed and its answer was lost on the way back: landed (every meeting it wrote has its time; a step that
+      // writes none says by `landed`, its own look). Never taken back as not done: what it made, a row now names. Board
+      // QA round 13, Nov 24 2026
+      const yes = nexts.length ? await landedAs(DB, 'board_meetings', nexts) : landed ? await landed().catch(() => false) : false;
+      if (!yes) throw err;
+      r = nexts.map(() => ({ meta: { changes: 1 } }));
+    }
+    if (!nexts.length || changed(r[0])) {
+      for (const [k, m] of nexts.entries()) await keepSave(DB, `board_meetings:${m.id}`, { at: m.updatedAt, was: writes[k][0].updatedAt || '', by: m.updatedBy, data: editedOf(m), prev: editedOf(writes[k][0]) });
+      // (each written only over the copy it was made from, so each is the row as written: asWritten)
+      return { ...rest, meetings: Object.fromEntries(nexts.map((m, k) => [m.id, asWritten(writes[k][0], m)])) };
+    }
+  }
+  throw new Error(KEPT_CHANGING);
+}
+
+/**
+ * Fields only the server sets (a send's record, the invite, the approval's share), written onto the meeting as it is
+ * now in one statement: nothing in between to be overtaken, so a record of something that went (the board's emails,
+ * Google's invite) is never lost to edits saved meanwhile, however many come at once (patchMeeting reads, then writes,
+ * and gives up after five tries of being overtaken). Its time after the last one (stampAfter, in SQL), so a copy open
+ * in an editor merges. Only for fields whose value doesn't come from the meeting: anything worked out from it is
+ * patchMeeting's. → the meeting, or null when it's gone (deleted meanwhile: nothing written).
+ * `was`: the meeting as the caller read it before (what it sent, say): what lives beside it (its files, who was
+ * reminded) when the read back fails. The answer is the meeting as this write left it, from the write itself (RETURNING
+ * its data and time), never the copy read before: the write lands on whatever the row has by then, a change saved
+ * meanwhile in another tab included, and an answer of the older copy under the row's real time would have that tab's
+ * next save go over the change unasked (Board QA round 12, Nov 23 2026). Once written, a read back that fails answers
+ * with that row, never an error: the write stands, and so does what it records (Board QA round 11)
+ */
+export async function setOnMeeting(DB, id, fields, { by = '', was = null } = {}) {
+  await ensureSchema(DB);
+  const keys = Object.keys(fields).filter((k) => /^[a-zA-Z]+$/.test(k));
+  const record = `board_meetings:${id}`;
+  // (the history's time and the write's from the same moment, so they match)
+  const now = nowIso();
+  await saveHistoryOf(DB, id, { by, now });
+  const row = await onMeetingStmt(DB, id, fields, { by, now, returning: true }).first();
+  if (!row) return null;
+  // (the meeting as it is now, or as this write left it when that read fails: never the copy read before)
+  const after = await getMeeting(DB, id).catch((err) => {
+    if (!was) throw err;
+    console.error('[board] reading a meeting back after its write', id, err?.message || err);
+    return fromRow(row, was);
+  });
+  if (after && keys.some((k) => EDITED.includes(k))) await DB.prepare('UPDATE board_saves SET data = ? WHERE record = ? AND at = ?').bind(editedOf(fromRow(row, after)), record, row.updated_at).run().catch(() => {});
+  return after;
+}
+/** What setOnMeeting may write: fields only the server sets, none of them what minutes state (an invite, a send's record, the share) */
+const NOT_STATED = new Set(['snapshot', 'shared', 'notBoard', 'invite', 'inviteGone', 'video', 'packetSentAt', 'packetSentTo', 'minutesSentAt']);
+/** setOnMeeting's time for a write: now, or a millisecond after the row's last one when that's now or later (stampAfter, in SQL) */
+const STAMP = "COALESCE(CASE WHEN COALESCE(updated_at, '') < ? THEN ? ELSE strftime('%Y-%m-%dT%H:%M:%fZ', updated_at, '+0.001 seconds') END, ?)";
+/**
+ * setOnMeeting's write, as one statement (a send's record and its time on the meeting go in one batch: sendOnce):
+ * `fields` onto the meeting as it is now, under a time after its last. `returning`: the row as written
+ */
+function onMeetingStmt(DB, id, fields, { by = '', now = nowIso(), returning = false, also = null } = {}) {
+  const keys = Object.keys(fields).filter((k) => /^[a-zA-Z]+$/.test(k));
+  // Written unread onto the meeting as it is, so never a field minutes state (keepStated can't judge a write it doesn't
+  // read): those are patchMeeting's, which reads the meeting and goes by the rule. Board QA round 15
+  const stated = keys.filter((k) => !NOT_STATED.has(k));
+  if (stated.length) throw new Error(`setOnMeeting writes only what minutes never state, not ${stated.join(', ')}: use patchMeeting`);
+  const sets = [...keys.map((k) => [`$.${k}`, JSON.stringify(fields[k] ?? null)]), ...(by ? [['$.updatedBy', JSON.stringify(by)]] : [])];
+  return DB.prepare(`UPDATE board_meetings SET data = json_set(data, ${sets.map(() => '?, json(?)').join(', ')}, '$.updatedAt', ${STAMP}),
+    updated_at = ${STAMP}${by ? ', updated_by = ?' : ''} WHERE id = ?${also ? ` AND ${also.sql}` : ''}${returning ? ' RETURNING data, updated_at' : ''}`)
+    .bind(...sets.flat(), now, now, now, now, now, now, ...(by ? [by] : []), id, ...(also ? also.bind : []));
+}
+/**
+ * setOnMeeting's write as one statement, for a step that writes it with something else in one batch (the agenda's
+ * approval making a meeting a board meeting: ./_board-asks.js chairApprove), its save history kept first. `also`: a
+ * condition ({ sql, bind }) it's written under, besides its id
+ */
+export async function setOnMeetingStmt(DB, id, fields, { by = '', also = null } = {}) {
+  await ensureSchema(DB);
+  const now = nowIso();
+  await saveHistoryOf(DB, id, { by, now });
+  return onMeetingStmt(DB, id, fields, { by, now, also });
+}
+/**
+ * The meeting's save history for a setOnMeeting write (keepSave): over which write, at the time the write gives it, by
+ * whom; what a person edits, after it, when one of these is. Never in the way of the write (Board QA round 10)
+ */
+async function saveHistoryOf(DB, id, { by = '', now = nowIso() } = {}) {
+  await DB.prepare(`INSERT OR REPLACE INTO board_saves (record, at, was, by, data) SELECT ?, ${STAMP}, COALESCE(updated_at, ''), COALESCE(NULLIF(?, ''), updated_by, ''), NULL FROM board_meetings WHERE id = ?`)
+    .bind(`board_meetings:${id}`, now, now, now, by, id).run().catch((err) => console.error('[board] save history', err?.message || err));
+}
+
+/**
+ * Whether a meeting is kept off the board page as "not a board meeting" (notBoard) once a save is written. It's the
+ * server's: the calendar's older rules set it, and Board has nothing that sets it. A save only ever clears it, when a
+ * person shares the meeting (the tag says "Share it to put it back"); an editor's copy never puts it back, so a tab
+ * that last read it before it was shared can't take a shared meeting off the board page again. A new meeting is as made
+ */
+export const notBoardAfter = (current, m) => (current ? !!current.notBoard && !(m.shared && !current.shared) : !!m.notBoard);
 
 /**
  * Save a meeting from the admin. `base` is the updatedAt the editor loaded:
  * a meeting saved by someone else since then is refused (409, with theirs).
  * The packet's numbers and its sent record are the server's to set.
+ * Written only over the copy it was made from (writeOver): anything saved in between (a send's record, a presenter's
+ * report, the calendar) is never written over. With a base, the editor is told (409, with theirs, to merge); without
+ * one (a new meeting, the server's own), it's made again from what's there now. A person's save (`edit`: Board's
+ * save-meeting, with a base or without one: a request made by hand, a page from before bases) goes by the same rules
+ * either way: a meeting that's gone is never a new one (404, `gone`: MEETING_DELETED), and minutes are marked approved
+ * only when there are some (minutesNotReady)
  */
-export async function saveMeeting(DB, raw, { by, base = null } = {}) {
+export async function saveMeeting(DB, raw, opts = {}) {
+  // A person's save marking the minutes approved (Mark them approved) that stopped before its one write landed: nothing
+  // was changed, said in the approval's words, as Board's approve and the approving send say it (Board QA round 13).
+  // `seen.approving`: whether it was approving them, once the meeting as the site has it is read
+  const seen = { approving: (!!opts.edit || typeof opts.base === 'string') && cleanMeeting(raw).minutes === 'approved' };
+  return savingMeeting(DB, raw, { ...opts, seen }).catch((err) => { throw seen.approving && !err?.status && !err?.setup ? readDown(MINUTES_NOT_APPROVED, err) : err; });
+}
+async function savingMeeting(DB, raw, opts) {
+  // Its presenters, roll and to-dos at the addresses their people have now (addressesNow), and said (`addressesNow`) so
+  // the page that sent it takes the same. With a base, a rename made since the copy the page opened is followed even
+  // when someone new has the old address, where the rename moved this meeting (Board QA round 9: a practice meeting's
+  // presenter became the newcomer)
+  const base = typeof opts.base === 'string' ? opts.base : '';
+  const id = cleanMeeting(raw).id;
+  const stored = base && id ? (await getPractice(DB, id)) || (await getMeeting(DB, id)) : null;
+  // (minutes approved already, as the site has them: a save that stops isn't an approval that didn't go)
+  if (stored?.minutes === 'approved' && opts.seen) opts.seen.approving = false;
+  const moved = await addressesNow(DB, addressesIn(raw), { since: base, moved: (slug) => !!stored && namesIn(stored, slug) });
+  if (!Object.keys(moved).length) return withMoves(saveMeetingAs(DB, raw, opts), moved, DB, base);
+  const out = await withMoves(saveMeetingAs(DB, followAddresses(raw, moved, { people: await namesNow(DB) }), opts), moved, DB, base);
+  return out ? { ...out, addressesNow: moved } : out;
+}
+async function saveMeetingAs(DB, raw, { by, base = null, edit = false, env = null, seen = {} } = {}) {
+  const person = edit || base !== null;
   await ensureSchema(DB);
   // Practice is the server's to set: a meeting is one only if it was made as one (createPractice)
   const practice = await getPractice(DB, cleanMeeting(raw).id);
   if (practice) return savePractice(DB, practice, raw, { by, base });
   // A practice meeting started over (or cleared after a week) while an editor still had it open: never a new board meeting
-  if (raw?.practice === true && !(await getMeeting(DB, cleanMeeting(raw).id))) throw Object.assign(new Error('That practice meeting is gone. Open Practice again for a new one.'), { status: 404 });
-  const m = { ...cleanMeeting(raw), practice: false };
-  const at = nowIso();
-  if (!m.date) throw Object.assign(new Error('A meeting needs a date'), { status: 400 });
-  const current = await getMeeting(DB, m.id);
-  if (current && base !== null && current.updatedAt && current.updatedAt !== base) {
-    throw Object.assign(new Error(`${current.updatedBy || 'Someone'} saved this meeting since you opened it`), { status: 409, current });
+  if (raw?.practice === true && !(await getMeeting(DB, cleanMeeting(raw).id))) throw Object.assign(new Error('That practice meeting is gone. Open Practice again for a new one.'), { status: 404, extra: { gone: true } });
+  if (!cleanMeeting(raw).date) throw Object.assign(new Error('A meeting needs a date'), { status: 400 });
+  let had = false;
+  for (let i = 0; i < 5; i++) {
+    // (made again each time: what's written goes from the editor's copy and what's there now, never an earlier try's)
+    const m = { ...cleanMeeting(raw), practice: false };
+    const current = await getMeeting(DB, m.id);
+    // (one there a moment ago and gone now was deleted meanwhile: never made again, with a base or without; a person's
+    // save is never a new meeting: new ones come from new-meeting and import-meeting)
+    if (!current && (person || had)) throw Object.assign(new Error(MEETING_DELETED), { status: 404, extra: { gone: true } });
+    had ||= !!current;
+    // (approving them, by the minutes the site has: anything that stops this save from here on is said in those words)
+    const approving = !!current && person && m.minutes === 'approved' && current.minutes !== 'approved';
+    seen.approving = approving;
+    // Saved by someone else since the copy it was made from: the editor is told, with theirs to merge, before anything
+    // here is judged. What a save changes is judged against that copy, never the copy as a whole: a field the tab never
+    // touched, that the site has changed since (taken off the board page in another tab, say), is theirs to merge, never
+    // a refusal (QA round 4, Nov 21 2026: a stale tab's unchanged "shared" was refused, and it saved in a loop)
+    if (current && base !== null && current.updatedAt && current.updatedAt !== base) {
+      // (with every save since, for the question to name whoever changed what clashes: savesChain. Board QA round 10)
+      throw Object.assign(new Error(`${current.updatedBy || 'Someone'} saved this meeting since you opened it`), { status: 409, current, extra: await savesSince(DB, `board_meetings:${m.id}`, base, current.updatedAt) });
+    }
+    const at = stampAfter(current?.updatedAt);
+    // Marked approved from an editor (Mark them approved): only minutes there are, of a meeting held, as approve-minutes
+    // goes by (minutesNotReady), never a tab left open on a meeting ahead. Refused by name (`refused`), with the meeting
+    // as it is now (`meeting`), so the editor puts only that back, as the site has it, and the rest of the save goes
+    // (judged by the minutes the site has, never a tab's copy of them: a tab opened before an Undo took them off can't
+    // mark them approved. QA round 6, Nov 21 2026)
+    if (current && person && m.minutes === 'approved' && current.minutes !== 'approved') {
+      const why = minutesNotReady({ ...current, ...m, minutesFrom: current.minutesFrom, files: current.files });
+      if (why) throw Object.assign(new Error(why), { status: 409, extra: { refused: ['minutes', 'approvedOn'], meeting: current } });
+    }
+    // Approved minutes' own file put on one of the agenda items by this save: refused by name (`refused: docs`, with the
+    // file), with the meeting as it is now, so the editor takes only that back and the rest of the save goes. It stays
+    // their minutes while they're approved (board-shared.js approvedFileOf, ./_board-minutes.js approvedFileNo). Board
+    // QA round 11, Nov 23 2026: put on an item, it stopped being the minutes, and a new file went in as them
+    if (current && person && current.minutes === 'approved' && m.minutes === 'approved') {
+      const own = approvedFileOf(current);
+      const onItems = (x) => new Set((x.sections || []).flatMap((sec) => sec.items.flatMap((it) => it.docs || [])));
+      if (own && onItems(m).has(own) && !onItems(current).has(own)) throw Object.assign(new Error(FILE_STAYS), { status: 409, extra: { refused: ['docs'], fileId: own, meeting: current } });
+    }
+    // Put on the board page by this save: only once its agenda is approved, for a meeting still to be held (holdShare)
+    if (current && person) await holdShare(DB, current, m);
+    const next = {
+      ...m,
+      notBoard: notBoardAfter(current, m),
+      snapshot: current?.snapshot || null,
+      packetSentAt: current?.packetSentAt || '',
+      packetSentTo: current?.packetSentTo || 0,
+      minutesSentAt: current?.minutesSentAt || '',
+      invite: current?.invite || null,
+      inviteGone: current?.inviteGone || '',
+      // A meeting's day, time and place are typed in Board; a link to a calendar event older code made stays as it was
+      calendar: current?.calendar || null,
+      // Who joined by Meet is the server's (./_board-attendance.js). Where the agenda came from is named by
+      // server code that fills it (board mail, the drafts); a person changing the agenda or its notes makes it theirs
+      fromMeet: 'fromMeet' in raw ? m.fromMeet : current?.fromMeet || null,
+      // Which minutes filled the meeting in is the minutes reader's (./_board-minutes.js), never a person's save: a tab's
+      // copy from before an Undo can't put back the minutes Undo took off
+      minutesFrom: !person && 'minutesFrom' in raw ? m.minutesFrom : current?.minutesFrom || null,
+      agendaFrom: 'agendaFrom' in raw ? m.agendaFrom : !current ? null : agendaSkeleton(m) !== agendaSkeleton(current) ? { kind: 'typed', name: '', at } : current.agendaFrom,
+      approvedOn: m.minutes === 'approved' ? (m.approvedOn || current?.approvedOn || todayEastern()) : '',
+      // Which file approved minutes are is the server's, never a save's: the one the board was shown as they're approved,
+      // and that one after (approvedFileAfter). Board QA round 10
+      approvedFile: approvedFileAfter(current, m),
+      createdAt: current?.createdAt || at,
+      updatedAt: at,
+      updatedBy: by || '',
+    };
+    await stampReports(DB, next, current, { by, at });
+    // An item names only files the meeting has: never one taken off since (a tab that still showed it on the item, a
+    // send that replaced it). Nothing can name a file that's gone (Board QA round 13, Nov 24 2026: a later save kept a
+    // deleted minutes file's id on its item, and the board page dropped it quietly)
+    if (current) {
+      const has = new Set((current.files || []).map((f) => f.id));
+      next.sections = next.sections.map((s) => ({ ...s, items: s.items.map((it) => ((it.docs || []).every((d) => has.has(d)) ? it : { ...it, docs: it.docs.filter((d) => has.has(d)) })) }));
+    }
+    // The minutes' Word file says what this save leaves them saying: its new bytes put first, under a key of their own,
+    // and the file's row moved onto them in the same one write as the meeting. Marked approved here (Mark them approved)
+    // is the one way minutes are approved, as Board's approve and the secretary's approving send are: brought up in the
+    // same step, or refused in words with nothing changed. Board QA round 13, Nov 24 2026: approved minutes said "fifty
+    // thousand" while their Word file, put after the save and failing quietly, said "forty"
+    const file = current && env ? await minutesFileWith(env, current, next, { approving }) : null;
+    // (written: its answer is the meeting it wrote, even when the read back fails. Board QA round 11)
+    // (written only over exactly `current`, or only as a new one: `next` is the row as written, so asWritten may stand in
+    // for the read back. Board QA round 12)
+    let wrote = false;
+    try {
+      wrote = await writeOver(DB, next, current ? current.updatedAt || '' : null, { prev: current, also: file?.also || [] });
+    } catch (err) {
+      await file?.drop();
+      throw file || approving ? notChanged(err, approving) : err;
+    }
+    if (wrote) {
+      // (in: the file's old bytes go, now that nothing names them; one that doesn't is the heartbeat's)
+      await file?.done();
+      return readBack(DB, m.id, current, next);
+    }
+    await file?.drop();
+    // Written meanwhile (or made, or deleted): read again. An editor's (a base) is told, with theirs to merge
   }
-  const next = {
-    ...m,
-    snapshot: current?.snapshot || null,
-    packetSentAt: current?.packetSentAt || '',
-    packetSentTo: current?.packetSentTo || 0,
-    minutesSentAt: current?.minutesSentAt || '',
-    invite: current?.invite || null,
-    inviteGone: current?.inviteGone || '',
-    // A meeting's day, time and place are typed in Board; a link to a calendar event older code made stays as it was
-    calendar: current?.calendar || null,
-    // Who joined by Meet is the server's (./_board-attendance.js). Where the agenda came from is named by
-    // server code that fills it (board mail, the drafts); a person changing the agenda or its notes makes it theirs
-    fromMeet: 'fromMeet' in raw ? m.fromMeet : current?.fromMeet || null,
-    // Which minutes filled the meeting in is the minutes reader's (./_board-minutes.js)
-    minutesFrom: 'minutesFrom' in raw ? m.minutesFrom : current?.minutesFrom || null,
-    agendaFrom: 'agendaFrom' in raw ? m.agendaFrom : !current ? null : agendaSkeleton(m) !== agendaSkeleton(current) ? { kind: 'typed', name: '', at } : current.agendaFrom,
-    approvedOn: m.minutes === 'approved' ? (m.approvedOn || current?.approvedOn || todayEastern()) : '',
-    createdAt: current?.createdAt || at,
-    updatedAt: at,
-    updatedBy: by || '',
-  };
-  await stampReports(DB, next, current, { by, at });
-  await writeMeeting(DB, next);
-  return getMeeting(DB, m.id);
+  throw Object.assign(new Error(KEPT_CHANGING), { status: 409 });
+}
+/** The minutes not approved, or a save not made: nothing was changed, in words (a 503 the page shows and tries again) */
+export const MINUTES_NOT_APPROVED = 'We couldn’t approve the minutes just now, so nothing was changed. Please try again in a moment.';
+const SAVE_NOT_MADE = 'We couldn’t save that just now, so nothing was changed. Please try again in a moment.';
+const notChanged = (err, approving) => (err?.status ? err : readDown(approving ? MINUTES_NOT_APPROVED : SAVE_NOT_MADE, err));
+/**
+ * A save's minutes' Word file (typed minutes with the file a send kept: ./_board-notes.js minutesFileStep), made from
+ * the meeting as the save leaves it, staged for the save's own write; null when there's none, or it says that already,
+ * or the minutes are approved and stay so (their file is their record: fileMayChange, by `current`, the minutes as the
+ * site has them). Everything it goes by is read here, before the write: a read or the file store failing refuses the
+ * save in words (`approving`: the approval's), nothing changed. → { also, drop, done } | null
+ */
+async function minutesFileWith(env, current, next, { approving }) {
+  if (!current.minutesFrom?.typed || current.practice) return null;
+  try {
+    const { minutesFileStep } = await import('./_board-notes.js');
+    return await minutesFileStep(env, asWritten(current, next), { was: current });
+  } catch (err) {
+    console.error('[board] the minutes’ Word file for a save', current.id, err?.message || err);
+    throw notChanged(err, approving);
+  }
 }
 
 /**
@@ -382,20 +1164,42 @@ async function stampReports(DB, next, current, { by, at }) {
   }
 }
 
-/** A practice meeting saved from the chair's screen: what a person edits, never shared, never an invite or a packet */
-async function savePractice(DB, current, raw, { by, base = null } = {}) {
-  if (base !== null && current.updatedAt && current.updatedAt !== base) {
-    throw Object.assign(new Error(`${current.updatedBy || 'Someone'} saved this meeting since you opened it`), { status: 409, current });
+/**
+ * A practice meeting changed by the server (a rename on People moving who's on it, ./_board-rename.js), as patchMeeting
+ * changes a board meeting: onto it as it's stored now, with a newer updatedAt, so a copy open in an editor meets the 409
+ * and merges, never writing what it opened back over the change (Board QA round 8). → the meeting, or null when it's gone
+ */
+export async function patchPractice(DB, id, fn, { by = '' } = {}) {
+  for (let i = 0; i < 5; i++) {
+    const cur = await getPractice(DB, id);
+    if (!cur) return null;
+    const next = { ...fn(cur), id, date: cur.date, practice: true, borrowed: cur.borrowed, docsFrom: cur.docsFrom, updatedAt: stampAfter(cur.updatedAt), updatedBy: by || cur.updatedBy || '' };
+    if (await writeOver(DB, next, cur.updatedAt || '', { prev: cur })) return getPractice(DB, id);
   }
+  throw new Error(KEPT_CHANGING);
+}
+
+/**
+ * A practice meeting saved from the chair's screen: what a person edits, never shared, never an invite or a packet.
+ * Written only over the copy it was made from, as a board meeting is (saveMeeting)
+ */
+async function savePractice(DB, current, raw, { by, base = null } = {}) {
   const m = cleanMeeting(raw);
-  const next = {
-    ...m, id: current.id, date: current.date, practice: true, shared: false, notBoard: false, calendar: null, invite: null, snapshot: null,
-    packetSentAt: '', packetSentTo: 0, minutesSentAt: '', fromMeet: null, agendaFrom: current.agendaFrom,
-    borrowed: current.borrowed || [], docsFrom: current.docsFrom,
-    createdAt: current.createdAt, updatedAt: nowIso(), updatedBy: by || '',
-  };
-  await writeMeeting(DB, next);
-  return getPractice(DB, current.id);
+  for (let i = 0; i < 5; i++) {
+    if (!current) throw Object.assign(new Error('That practice meeting is gone. Open Practice again for a new one.'), { status: 404, extra: { gone: true } });
+    if (base !== null && current.updatedAt && current.updatedAt !== base) {
+      throw Object.assign(new Error(`${current.updatedBy || 'Someone'} saved this meeting since you opened it`), { status: 409, current, extra: await savesSince(DB, `board_practice:${current.id}`, base, current.updatedAt) });
+    }
+    const next = {
+      ...m, id: current.id, date: current.date, practice: true, shared: false, notBoard: false, calendar: null, invite: null, snapshot: null,
+      packetSentAt: '', packetSentTo: 0, minutesSentAt: '', fromMeet: null, agendaFrom: current.agendaFrom,
+      borrowed: current.borrowed || [], docsFrom: current.docsFrom,
+      createdAt: current.createdAt, updatedAt: stampAfter(current.updatedAt), updatedBy: by || '',
+    };
+    if (await writeOver(DB, next, current.updatedAt || '', { prev: current })) return getPractice(DB, current.id);
+    current = await getPractice(DB, current.id);
+  }
+  throw Object.assign(new Error(KEPT_CHANGING), { status: 409 });
 }
 
 /**
@@ -428,49 +1232,104 @@ export async function importMeeting(env, parsed, { by }) {
   return saveMeeting(env.DB, m, { by });
 }
 
+/**
+ * A meeting and everything kept beside it, gone. The meeting itself goes first, in one statement that says what it had
+ * as it went (so a delete knows of an invite recorded a moment before: ./_board-invite.js deleteWithInvite), then what's
+ * kept beside it → the meeting as it was when it went, or null when there was none
+ */
 export async function deleteMeeting(env, id) {
   await ensureSchema(env.DB);
+  const row = await env.DB.prepare('DELETE FROM board_meetings WHERE id = ? RETURNING data').bind(id).first();
   const files = (await env.DB.prepare("SELECT id FROM board_files WHERE owner_type = 'meeting' AND owner_id = ?").bind(id).all()).results || [];
   for (const f of files) await deleteFile(env, f.id);
   await env.DB.prepare('DELETE FROM board_rsvps WHERE meeting_id = ?').bind(id).run();
   await env.DB.prepare('DELETE FROM board_minutes_notes WHERE meeting_id = ?').bind(id).run();
   await env.DB.prepare('DELETE FROM board_minutes_corrections WHERE meeting_id = ?').bind(id).run();
   await env.DB.prepare('DELETE FROM board_minutes_signed WHERE meeting_id = ?').bind(id).run();
-  await env.DB.prepare('DELETE FROM board_meetings WHERE id = ?').bind(id).run();
+  return row ? cleanMeeting(parse(row.data)) : null;
 }
 
-/** Done or not, by action id: an admin for any action, a member for their own */
-export async function setActionDone(DB, actionId, done, { by, slug = null } = {}) {
+/**
+ * Done or not, by action id: an admin for any action, a member for their own. A member reaches only the action items
+ * the board page shows (a shared meeting's): one on a meeting they can't see isn't there for them (404), never "someone else's"
+ */
+export async function setActionDone(DB, actionId, done, who = {}) {
+  // (its reads, then one write, its answer from what was written: the database failing changed nothing, said so)
+  return actionDone(DB, actionId, done, who).catch(nothingDone());
+}
+async function actionDone(DB, actionId, done, { by, slug = null } = {}) {
   await ensureSchema(DB);
   if (!ID.test(String(actionId || ''))) throw Object.assign(new Error('Which action item?'), { status: 400 });
   const meetings = await listMeetings(DB, { practice: !slug });
-  const action = meetings.flatMap((m) => m.actions).find((a) => a.id === actionId);
+  const action = (slug ? meetings.filter((m) => boardCopy(m)) : meetings).flatMap((m) => m.actions).find((a) => a.id === actionId);
   if (!action) throw Object.assign(new Error('That action item is gone'), { status: 404 });
-  if (slug && action.owner !== slug) throw Object.assign(new Error('Only the person it’s assigned to can tick it off'), { status: 403 });
-  await DB.prepare('INSERT OR REPLACE INTO board_action_state (action_id, done, done_on, by) VALUES (?, ?, ?, ?)')
-    .bind(actionId, done ? 1 : 0, done ? todayEastern() : null, by || '').run();
-  return { id: actionId, done: !!done, doneOn: done ? todayEastern() : '' };
+  // (theirs at the moment of their own rename too: the to-do still at the old address, or the sign-in: sameMember)
+  if (slug && !(await sameMember(DB, action.owner, slug))) throw Object.assign(new Error('Only the person it’s assigned to can tick it off'), { status: 403 });
+  const on = done ? todayEastern() : null;
+  // (its answer lost: done as asked if the site has it so)
+  await landedOr(() => DB.prepare('INSERT OR REPLACE INTO board_action_state (action_id, done, done_on, by) VALUES (?, ?, ?, ?)').bind(actionId, done ? 1 : 0, on, by || '').run(),
+    async () => { const r = await DB.prepare('SELECT done, done_on, by FROM board_action_state WHERE action_id = ?').bind(actionId).first(); return !!r && Number(r.done) === (done ? 1 : 0) && (r.done_on ?? null) === on && (r.by || '') === (by || ''); });
+  return { id: actionId, done: !!done, doneOn: on || '' };
 }
 
 /**
  * An agenda item someone may write a report for, or put a document with: a board member who presents it (picked, or
  * named in its presenter line) on a meeting the board can see, until its minutes are approved; one of Board's admins,
- * any time. → { m, it }, else throws (404, 403, 409)
+ * any time. A meeting ahead not shared yet opens to who presents in it, on the items they present, in the window the
+ * board page shows it to them (_board-asks.js presentingWindow): anything else of it a member asks for answers as
+ * not there (404), never as someone else's. → { m, it }, else throws (404, 403, 409)
  */
 export async function presenterGate(env, id, itemId, { member = null, admin = false } = {}) {
   if (!ID.test(String(id || '')) || !ID.test(String(itemId || ''))) throw err('Which item?', 400);
   const m = await getMeeting(env.DB, id);
-  // A meeting ahead not shared yet opens to who presents in it (their report was asked for by email: _board-asks.js)
-  const ahead = !!member && isDate(m?.date) && m.date >= todayEastern() && !m.notBoard;
-  if (!m || (!admin && !forBoard(m) && !ahead)) throw err('That meeting isn’t on the board page', 404);
+  const hidden = () => err('That meeting isn’t on the board page', 404);
+  if (!m) throw hidden();
   const it = m.sections.flatMap((s) => s.items).find((x) => x.id === itemId);
-  if (!it) throw err('That item isn’t on the agenda any more', 404);
-  if (member) {
-    const people = await roster(env.DB);
-    if (!presentersOf(it, [...people.board, ...people.staff]).some((p) => p.slug === member.slug)) throw err('Only the person presenting this item can write its report or add documents to it', 403);
-    if (m.minutes === 'approved') throw err('This meeting’s minutes are approved, so its reports stay as they were', 409);
+  if (admin) {
+    if (!it) throw err('That item isn’t on the agenda any more', 404);
+    return { m, it };
   }
+  if (!member) throw hidden();
+  const people = await roster(env.DB);
+  // (theirs at the moment of their own rename too: the item still naming the old address, or the sign-in)
+  const presents = !!it && (presentersOf(it, [...people.board, ...people.staff]).some((p) => p.slug === member.slug)
+    || await someMember(env.DB, it.who, member.slug));
+  const seen = boardCopy(m);
+  if (!seen) {
+    const { presentingWindow } = await import('./_board-asks.js');
+    if (!presents || !presentingWindow(m, todayEastern(), (await getSettings(env.DB)).template)) throw hidden();
+  }
+  // (an item the board page doesn't show, a row left empty, isn't there either)
+  if (!it || (seen && !seen.sections.some((s) => s.items.some((x) => x.id === itemId)))) throw err('That item isn’t on the agenda any more', 404);
+  if (!presents) throw err('Only the person presenting this item can write its report or add documents to it', 403);
+  if (m.minutes === 'approved') throw err('This meeting’s minutes are approved, so its reports stay as they were', 409);
   return { m, it };
+}
+
+/** Whether any of these addresses (an item's who) is the member's own, a rename at that moment included (sameMember) */
+async function someMember(DB, list, slug) {
+  for (const x of Array.isArray(list) ? list : []) if (await sameMember(DB, x, slug)) return true;
+  return false;
+}
+
+/** A meeting written to by a presenter or Board (patchMeeting), deleted meanwhile: not there, as presenterGate says it */
+const stillThere = (saved) => {
+  if (!saved) throw err('That meeting isn’t on the board page', 404);
+  return saved;
+};
+
+/**
+ * The items a board member presents in a meeting ahead not shared yet, inside the window the board page shows it to them
+ * (_board-asks.js presentingWindow, the same as for their report and its documents), each as the board will see it
+ * (forBoard: never a staff-only document or staff note). [] for any other meeting or person
+ */
+export async function presentedBy(DB, m, member) {
+  if (!m || !member?.slug || m.shared) return [];
+  const { presentingWindow } = await import('./_board-asks.js');
+  if (!presentingWindow(m, todayEastern(), (await getSettings(DB)).template)) return [];
+  const people = await roster(DB);
+  const everyone = [...people.board, ...people.staff];
+  return forBoard({ ...m, shared: true }).sections.flatMap((s) => s.items).filter((it) => presentersOf(it, everyone).some((p) => p.slug === member.slug));
 }
 
 /** A file's kind by its name, as Board files a new one (financial statements, else other) */
@@ -480,35 +1339,57 @@ const kindOfName = (name) => (/financ|balance|income|p&l|profit|loss|budget|stat
  * A document with an item, put there by who presents it on the board page (or an admin): stored as Board stores any,
  * then placed on the item, after its others. → { file, docs }
  */
-export async function attachToItem(env, id, itemId, file, { member = null, admin = false, adminEmail = '' } = {}) {
+export async function attachToItem(env, id, itemId, file, who = {}) {
+  // (nothing is kept until its one write lands: a database that didn't answer before it is said in words)
+  return attaching(env, id, itemId, file, who).catch((e) => { throw e?.status ? e : readDown(NOT_SAVED, e); });
+}
+async function attaching(env, id, itemId, file, { member = null, admin = false, adminEmail = '', fileId = '' } = {}) {
   await ensureSchema(env.DB);
   const { it } = await presenterGate(env, id, itemId, { member, admin });
-  if ((it.docs || []).length >= 20) throw err('That item has 20 documents already', 409);
-  const stored = await putFile(env, { ownerType: 'meeting', ownerId: id, file, kind: kindOfName(file?.name || ''), by: member?.email || adminEmail });
-  try {
-    const saved = await patchMeeting(env.DB, id, (cur) => {
-      if (!cur.sections.some((s) => s.items.some((x) => x.id === itemId))) throw err('That item isn’t on the agenda any more', 404);
-      return { ...cur, sections: cur.sections.map((s) => ({ ...s, items: s.items.map((x) => (x.id === itemId ? { ...x, docs: [...(x.docs || []), stored.id] } : x)) })) };
-    }, { by: member?.name || adminEmail });
-    return { file: stored, docs: saved.sections.flatMap((s) => s.items).find((x) => x.id === itemId)?.docs || [] };
-  } catch (e) {
-    await deleteFile(env, stored.id); // never a file nothing shows
-    throw e;
-  }
+  // The file's row and its place on the item in one write over the meeting as read: never a file nothing shows, nor a
+  // second copy when it's pressed again (Board QA round 12). The page's own id for the file (`fileId`): sent again after
+  // its answer was lost, it's the file already kept, on its item (Board QA round 13)
+  if ((it.docs || []).length >= 20 && !(fileId && it.docs.includes(fileId))) throw err('That item has 20 documents already', 409);
+  const { file: stored, meetings, cur } = await putFileWith(env, { ownerType: 'meeting', ownerId: id, file, kind: kindOfName(file?.name || ''), by: member?.email || adminEmail, fileId },
+    (also, f) => patchTogether(env.DB, [id], ([m]) => {
+      if (!m) throw err('That meeting isn’t on the board page', 404);
+      if (!m.sections.some((s) => s.items.some((x) => x.id === itemId))) throw err('That item isn’t on the agenda any more', 404);
+      // (on the item already: the file this press kept a moment ago, its answer lost on the way back)
+      const on = m.sections.some((s) => s.items.some((x) => x.id === itemId && (x.docs || []).includes(f.id)));
+      return { cur: m, writes: on ? [] : [[m, { ...m, sections: m.sections.map((s) => ({ ...s, items: s.items.map((x) => (x.id === itemId ? { ...x, docs: [...(x.docs || []), f.id] } : x)) })) }]], also };
+    }, { by: member?.name || adminEmail }));
+  return { file: stored, docs: (meetings[id] || cur).sections.flatMap((s) => s.items).find((x) => x.id === itemId)?.docs || [] };
 }
+/** A file step that didn't land: nothing of it was done (round 11's words) */
+const NOT_SAVED = NOTHING_SAVED;
 
 /**
  * A document taken off an item on the board page: its presenter, only one they put there themselves (and it's gone
  * for good once nothing else has it); an admin, any (it stays with the meeting, as in Board). → { docs }
  */
-export async function detachFromItem(env, id, itemId, fileId, { member = null, admin = false, adminEmail = '' } = {}) {
+export async function detachFromItem(env, id, itemId, fileId, who = {}) {
+  // (one write: a database that didn't answer before it landed left nothing changed, and is said in words)
+  return detaching(env, id, itemId, fileId, who).catch((e) => { throw e?.status ? e : readDown(NOT_SAVED, e); });
+}
+async function detaching(env, id, itemId, fileId, { member = null, admin = false, adminEmail = '' } = {}) {
   await ensureSchema(env.DB);
-  const { it } = await presenterGate(env, id, itemId, { member, admin });
-  if (!(it.docs || []).includes(fileId)) throw err('That document isn’t with this item', 404);
+  const { m, it } = await presenterGate(env, id, itemId, { member, admin });
+  // (a member: only one the board page shows with it, never a staff-only file)
+  const there = (it.docs || []).filter((d) => !member || m.files.some((f) => f.id === d && !f.staffOnly));
+  if (!there.includes(fileId)) throw err('That document isn’t with this item', 404);
   const row = await env.DB.prepare('SELECT by FROM board_files WHERE id = ?').bind(fileId).first();
   if (member && (!row || String(row.by || '').toLowerCase() !== String(member.email || '').toLowerCase())) throw err('Only Board’s admins can take off a document someone else put there', 403);
-  const saved = await patchMeeting(env.DB, id, (cur) => ({ ...cur, sections: cur.sections.map((s) => ({ ...s, items: s.items.map((x) => (x.id === itemId ? { ...x, docs: (x.docs || []).filter((d) => d !== fileId) } : x)) })) }), { by: member?.name || adminEmail });
-  if (member && !saved.sections.some((s) => s.items.some((x) => (x.docs || []).includes(fileId)))) await deleteFile(env, fileId);
+  // Off the item, and (theirs, on no other item now) the file's row with it, in one write; its bytes once that lands
+  // (Board QA round 12: off the item, then a delete that failed left the file with the meeting for good)
+  const file = member ? await fileRowOf(env.DB, fileId) : null;
+  let gone = false;
+  const saved = stillThere((await patchTogether(env.DB, [id], ([cur]) => {
+    if (!cur) throw err('That meeting isn’t on the board page', 404);
+    const next = { ...cur, sections: cur.sections.map((s) => ({ ...s, items: s.items.map((x) => (x.id === itemId ? { ...x, docs: (x.docs || []).filter((d) => d !== fileId) } : x)) })) };
+    gone = !!file && !onAnItem(next, fileId);
+    return { writes: [[cur, next]], also: gone ? fileOff(fileId, file) : [] };
+  }, { by: member?.name || adminEmail })).meetings[id]);
+  if (gone) await bytesOff(env, [file.r2_key]);
   return { docs: saved.sections.flatMap((s) => s.items).find((x) => x.id === itemId)?.docs || [] };
 }
 
@@ -517,7 +1398,11 @@ export async function detachFromItem(env, id, itemId, fileId, { member = null, a
  * (presenterGate, as their report), or by one of Board's admins: never a clash, nothing else about the item changes
  * → { itemId, slideOrder }
  */
-export async function saveSlideOrder(env, id, itemId, order, { member = null, admin = false, adminEmail = '' } = {}) {
+export async function saveSlideOrder(env, id, itemId, order, who = {}) {
+  // (read first, then one write over the meeting as read (patchMeeting): the database failing changed nothing)
+  return slideOrder(env, id, itemId, order, who).catch(nothingDone());
+}
+async function slideOrder(env, id, itemId, order, { member = null, admin = false, adminEmail = '' } = {}) {
   await ensureSchema(env.DB);
   if (!Array.isArray(order)) throw err('What order should its slides go in?', 400);
   await presenterGate(env, id, itemId, { member, admin });
@@ -526,7 +1411,7 @@ export async function saveSlideOrder(env, id, itemId, order, { member = null, ad
     if (!cur.sections.some((s) => s.items.some((x) => x.id === itemId))) throw err('That item isn’t on the agenda any more', 404);
     return { ...cur, sections: cur.sections.map((s) => ({ ...s, items: s.items.map((x) => (x.id === itemId ? { ...x, slideOrder } : x)) })) };
   }, { by: member?.name || adminEmail });
-  return { itemId, slideOrder: saved.sections.flatMap((s) => s.items).find((x) => x.id === itemId)?.slideOrder || [] };
+  return { itemId, slideOrder: stillThere(saved).sections.flatMap((s) => s.items).find((x) => x.id === itemId)?.slideOrder || [] };
 }
 
 /**
@@ -537,7 +1422,11 @@ export async function saveSlideOrder(env, id, itemId, order, { member = null, ad
  * '' as it fits), chosen beside it; left as it was when not sent, and never a clash: it changes no words
  * → { itemId, report, reportBy, reportAt, reportLook }
  */
-export async function saveReport(env, id, itemId, text, { member = null, admin = false, adminEmail = '', base = null, look = undefined } = {}) {
+export async function saveReport(env, id, itemId, text, who = {}) {
+  // (read first, then one write over the meeting as read (patchMeeting): the database failing changed nothing)
+  return reporting(env, id, itemId, text, who).catch(nothingDone());
+}
+async function reporting(env, id, itemId, text, { member = null, admin = false, adminEmail = '', base = null, look = undefined } = {}) {
   await ensureSchema(env.DB);
   if (typeof text !== 'string') throw err('What does the report say?', 400);
   const { m, it } = await presenterGate(env, id, itemId, { member, admin });
@@ -560,14 +1449,18 @@ export async function saveReport(env, id, itemId, text, { member = null, admin =
     const patch = { ...(words ? { report, reportBy: report ? by : '', reportAt: report ? at : '' } : {}), ...(reportLook !== undefined ? { reportLook } : {}) };
     return { ...cur, sections: cur.sections.map((s) => ({ ...s, items: s.items.map((x) => (x.id === itemId ? { ...x, ...patch } : x)) })) };
   }, { by: member?.name || adminEmail });
-  return theirs(itemOf(saved));
+  return theirs(itemOf(stillThere(saved)));
 }
 
 /**
  * What an item's presenter asks the board to vote on (item.motion), written ahead on the board page: the presenter or
  * Board's admins, until the meeting's minutes are approved (presenterGate). Empty takes it off. → { itemId, motion }
  */
-export async function saveMotion(env, id, itemId, text, { member = null, admin = false, adminEmail = '', base = null } = {}) {
+export async function saveMotion(env, id, itemId, text, who = {}) {
+  // (read first, then one write over the meeting as read (patchMeeting): the database failing changed nothing)
+  return moving(env, id, itemId, text, who).catch(nothingDone());
+}
+async function moving(env, id, itemId, text, { member = null, admin = false, adminEmail = '', base = null } = {}) {
   await ensureSchema(env.DB);
   if (typeof text !== 'string') throw err('What should the board vote on?', 400);
   let it;
@@ -588,7 +1481,7 @@ export async function saveMotion(env, id, itemId, text, { member = null, admin =
     }
     return { ...cur, sections: cur.sections.map((s) => ({ ...s, items: s.items.map((x) => (x.id === itemId ? { ...x, motion } : x)) })) };
   }, { by: member?.name || adminEmail });
-  return { itemId, motion: saved.sections.flatMap((s) => s.items).find((x) => x.id === itemId)?.motion || '' };
+  return { itemId, motion: stillThere(saved).sections.flatMap((s) => s.items).find((x) => x.id === itemId)?.motion || '' };
 }
 
 /** The board already has it on their calendars: Board's invite went out */
@@ -596,9 +1489,22 @@ export const boardHasIt = (m) => !!m?.invite?.sentAt;
 /**
  * A meeting a board member can see something of: a shared one, or one ahead
  * that's on their calendars already but isn't shared yet (its day, time and
- * place only: see portalData's nextPending)
+ * place only: see portalData's nextPending). Never one Board keeps off the board page (notBoard: a coffee the calendar
+ * brought in, another organization's board), shared or not
  */
-export const onBoardPage = (m, today = todayEastern()) => !!m && (m.shared || (!m.notBoard && !m.calendar?.gone && isDate(m.date) && m.date >= today && boardHasIt(m)));
+export const onBoardPage = (m, today = todayEastern()) => !!m && !m.notBoard && (m.shared || (!m.calendar?.gone && isDate(m.date) && m.date >= today && boardHasIt(m)));
+/**
+ * A board meeting the board can see: on the board page (above), and a board meeting, never one Board keeps off it
+ * (a coffee the calendar brought in, another organization's) nor a practice. Every list of meetings the board is
+ * shown (the next ones, the year's, the minutes email's next meeting) is these only
+ */
+export const boardSees = (m, today = todayEastern()) => !!m && !m.notBoard && !m.practice && onBoardPage(m, today);
+/**
+ * A meeting as the board page has it (its agenda, documents, notes and minutes, as forBoard leaves them): a shared
+ * meeting the board sees (boardSees), else null. Every list, page, file and action a member reaches goes by this one
+ * rule, so a meeting is on the board page everywhere or nowhere
+ */
+export const boardCopy = (m) => (m?.shared && boardSees(m) ? forBoard(m) : null);
 /** A meeting's calendar file for the board page, or null when it isn't theirs to see (one not shared yet carries no agenda) */
 export async function boardIcs(DB, id) {
   const m = ID.test(String(id || '')) ? await getMeeting(DB, id) : null;
@@ -906,15 +1812,21 @@ export async function fileOfVersion(DB, docId, version) {
  * ('superseded'), its copy marked superseded, never deleted. `keep`: one already there stays (a Drive copy never
  * takes the place of one they gave). `same(was)`: a signature already there that this one repeats (a second tap of
  * Sign) is returned instead. `evidence`: { ip, device, signinAt, signerEmail } → { written, row } | { written: false, was, same }
+ * `with(was)`: what goes in the same write as the signature ({ stmts, events, need }: their agreement to sign
+ * electronically and its event, markPlan; the notice a signature it replaces owes), asked as the step is made, with the
+ * row it replaces, so it decides on what's there then. A repeat writes only what it
+ * still needs (`need`: an agreement the record doesn't have yet), never skipping it. Board QA round 13, Nov 24 2026:
+ * the agreement was a second and third write after the signature, and one failing left a signature without it for good
  */
-async function writeSignature(DB, sig, { keep = false, same = null } = {}) {
+async function writeSignature(DB, sig, { keep = false, same = null, with: also = null } = {}) {
   const { docId, slug, year } = sig;
   const e = sig.evidence || {};
   return appendEvents(DB, async () => {
     const was = await DB.prepare('SELECT * FROM board_signatures WHERE doc_id = ? AND slug = ? AND year = ?').bind(docId, slug, year).first();
     if (was && keep) return { result: { written: false, was } };
     const repeat = was && same ? same(was) : null;
-    if (repeat) return { result: { written: false, was, same: repeat } };
+    const more = also ? await also(was) : null;
+    if (repeat) return more?.need ? { stmts: more.stmts, events: more.events, result: { written: false, was, same: repeat } } : { result: { written: false, was, same: repeat } };
     const at = sig.at || nowIso();
     const row = {
       doc_id: docId, slug, year, version: sig.version || 0, name: sig.name, at, how: sig.how, file_id: sig.fileId || null,
@@ -945,8 +1857,39 @@ async function writeSignature(DB, sig, { keep = false, same = null } = {}) {
       kind: 'signed', docId, slug, year, version: row.version, at, by: row.added_by, ip: e.ip, device: e.device,
       detail: { how: row.how, name: row.name, hash: row.hash, file: row.file_id, drive: row.drive_id, signerEmail: row.signer_email, signinAt: row.signin_at, ...(sig.detail || {}) },
     });
-    return { stmts, events, result: { written: true, row } };
+    return { stmts: [...stmts, ...(more?.stmts || [])], events: [...events, ...(more?.events || [])], result: { written: true, row, was } };
   });
+}
+
+/**
+ * Whether a member's agreement to sign electronically is on record: kept with them (board_member_marks' consent_at)
+ * and in the signing chain ('consented', under any address they've had). One without the other is a record that
+ * doesn't show it (Board QA round 13: a signature landed and its agreement's own write didn't), so it's asked for again
+ * and written whole. A read that fails throws
+ */
+export async function agreedOnRecord(DB, slug, marks) {
+  if (!marks?.consent_at) return false;
+  const slugs = await slugsOf(DB, slug);
+  const where = slugs.map((x) => (x.before ? '(slug = ? AND seq < ?)' : 'slug = ?')).join(' OR ');
+  return !!(await DB.prepare(`SELECT 1 AS y FROM board_sign_events WHERE kind = 'consented' AND (${where}) LIMIT 1`).bind(...slugs.flatMap((x) => (x.before ? [x.slug, x.before] : [x.slug]))).first());
+}
+
+/**
+ * Their adopted signature and initials, for next time, and their agreement to sign electronically when the record
+ * hasn't got it (agreedOnRecord), with its 'consented' event: statements and events for the one write that signs
+ * (writeSignature's `with`, the secretary's on the minutes: ./_board-minutes-sign.js), never steps of their own. Read
+ * as the step is made, so a second device's agreement written first is the agreement. → { stmts, events, need }
+ * (`need`: the agreement is to be written)
+ */
+export async function markPlan(DB, member, { mark, typed, at, evidence = {}, consentHash, docId, year, version }) {
+  const marks = await DB.prepare('SELECT consent_at FROM board_member_marks WHERE slug = ?').bind(member.slug).first();
+  const first = !(await agreedOnRecord(DB, member.slug, marks));
+  return {
+    need: first,
+    stmts: [DB.prepare('INSERT INTO board_member_marks (slug, mark, initials, consent_at, consent_ip, consent_hash, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(slug) DO UPDATE SET mark = excluded.mark, initials = excluded.initials, consent_at = COALESCE(board_member_marks.consent_at, excluded.consent_at), consent_ip = COALESCE(board_member_marks.consent_ip, excluded.consent_ip), consent_hash = COALESCE(board_member_marks.consent_hash, excluded.consent_hash), updated_at = excluded.updated_at')
+      .bind(member.slug, JSON.stringify({ type: mark.type, style: mark.style, text: typed, ...(mark.path ? { path: mark.path } : {}) }), mark.initials, first ? at : null, first ? evidence.ip || '' : null, first ? consentHash : null, at)],
+    events: first ? [{ kind: 'consented', docId, slug: member.slug, year, version, at, by: member.email || '', ip: evidence.ip, device: evidence.device, detail: { consentHash, text: CONSENT_TEXT } }] : [],
+  };
 }
 
 /**
@@ -957,7 +1900,11 @@ async function writeSignature(DB, sig, { keep = false, same = null } = {}) {
  * for nothing else. A signed copy already in (theirs, or one in Drive) stays: it's the better record.
  * → { docId, year, name, at, how, version, mark, fields, copy, drive }
  */
-export async function signDoc(DB, docId, member, name, { version = null, evidence = {}, bucket = null, mark: rawMark = null, fields: given = null, consent = false, year: pageYear = null } = {}) {
+export async function signDoc(DB, docId, member, name, opts = {}) {
+  // (one write, every read before it: the database failing anywhere signed nothing, and says so in words)
+  return signing(DB, docId, member, name, opts).catch(nothingDone(NOTHING_SIGNED));
+}
+async function signing(DB, docId, member, name, { version = null, evidence = {}, bucket = null, mark: rawMark = null, fields: given = null, consent = false, year: pageYear = null } = {}) {
   await ensureSchema(DB);
   const year = thisYear();
   // (a page left open over New Year's: it signs for the year it says, so it reloads)
@@ -982,35 +1929,31 @@ export async function signDoc(DB, docId, member, name, { version = null, evidenc
   const fields = asks.map((f) => ({ ...f, value: String((given || {})[f.n] ?? '').replace(/\s+/g, ' ').trim().slice(0, 500) }));
   const blank = fields.filter((f) => !f.value || (f.kind === 'initials' && (!mark?.initials || f.value.toUpperCase() !== mark.initials)));
   if (blank.length) throw Object.assign(new Error(`${blank[0].kind === 'initials' ? 'Initial' : 'Answer'} point ${blank[0].n} first${blank.length > 1 ? ` (${blank.length} left)` : ''}`), { status: 400, extra: { missing: blank.map((f) => f.n) } });
-  // Agreeing to sign electronically, once, kept with when and where from
+  // Agreeing to sign electronically, once, kept with when and where from: asked again when the record doesn't show it
+  // (agreedOnRecord: kept with them and in the chain)
   const marks = mark ? await DB.prepare('SELECT * FROM board_member_marks WHERE slug = ?').bind(member.slug).first() : null;
   // (the words they agreed to, the first time: kept, so a later wording of the consent never stands in for theirs)
   const consentHash = mark ? marks?.consent_hash || await sha256Hex(CONSENT_TEXT) : null;
-  if (mark && !marks?.consent_at && !consent) throw Object.assign(new Error('Tick that you agree to sign electronically, then sign'), { status: 409, extra: { consent: true } });
+  if (mark && !consent && !(await agreedOnRecord(DB, member.slug, marks))) throw Object.assign(new Error('Tick that you agree to sign electronically, then sign'), { status: 409, extra: { consent: true } });
   const at = nowIso();
   const on = signedOn(doc, version);
   const hash = await versionHash({ DB, bucket }, doc, on);
   const how = mark?.type === 'drawn' ? 'drawn' : 'typed';
   const markKept = mark ? { type: mark.type, style: mark.style, text: typed, initials: mark.initials, ...(mark.path ? { path: mark.path } : {}) } : null;
+  // The signature, its event, their adopted mark and (when the record hasn't got it) their agreement and its event: one
+  // write, so a signature is never kept without the agreement it was given with (Board QA round 13, Nov 24 2026)
   const r = await writeSignature(DB, {
     docId, slug: member.slug, year, name: typed, how, by: member.email || '', at, version: on, signFrom: doc.signFrom, evidence, hash,
     fields: fields.length ? fields : null, mark: markKept, consentHash, processV: mark ? PROCESS_V : null,
     detail: mark ? { mark: { type: mark.type, style: mark.style }, fields: fields.map((f) => ({ n: f.n, kind: f.kind, value: f.value })), consentHash } : undefined,
-  }, { same: (was) => (onPage(was.how) && (Number(was.version) || 0) === on ? was : null) });
-  // (Sign pressed twice, or from two devices: the first one is the signature)
+  }, {
+    same: (was) => (onPage(was.how) && (Number(was.version) || 0) === on ? was : null),
+    with: mark ? () => markPlan(DB, member, { mark, typed, at, evidence, consentHash, docId, year, version: on }) : null,
+  });
+  // (Sign pressed twice, or from two devices: the first one is the signature; an agreement the record didn't have with
+  // it was written above, never skipped)
   if (r?.same) return { docId, year, name: r.same.name, at: r.same.at, how: r.same.how, version: on, copy: null, drive: null };
-  if (mark) await keepMark(DB, member, { mark, typed, at, first: !marks?.consent_at, evidence, consentHash, docId, year, version: on });
   return { docId, year, name: typed, at, how, version: on, mark: markKept, fields, copy: null, drive: null };
-}
-
-/**
- * Their adopted signature and initials, for next time, and agreeing to sign electronically the first time (`first`).
- * Shared by papers and the minutes (./_board-minutes-sign.js).
- */
-export async function keepMark(DB, member, { mark, typed, at, first, evidence = {}, consentHash, docId, year, version }) {
-  await DB.prepare('INSERT INTO board_member_marks (slug, mark, initials, consent_at, consent_ip, consent_hash, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(slug) DO UPDATE SET mark = excluded.mark, initials = excluded.initials, consent_at = COALESCE(board_member_marks.consent_at, excluded.consent_at), consent_ip = COALESCE(board_member_marks.consent_ip, excluded.consent_ip), consent_hash = COALESCE(board_member_marks.consent_hash, excluded.consent_hash), updated_at = excluded.updated_at')
-    .bind(member.slug, JSON.stringify({ type: mark.type, style: mark.style, text: typed, ...(mark.path ? { path: mark.path } : {}) }), mark.initials, first ? at : null, first ? evidence.ip || '' : null, first ? consentHash : null, at).run();
-  if (first) await appendEvents(DB, async () => ({ events: [{ kind: 'consented', docId, slug: member.slug, year, version, at, by: member.email || '', ip: evidence.ip, device: evidence.device, detail: { consentHash, text: CONSENT_TEXT } }] }));
 }
 
 /**
@@ -1019,7 +1962,7 @@ export async function keepMark(DB, member, { mark, typed, at, first, evidence = 
  * it replaces a copy added for them before. A PDF or a photo of the signed page. `version`: the wording on the
  * member's page (as signDoc). → { docId, year, name, at, how, copy, drive }
  */
-export async function signWithCopy(env, docId, file, { member = null, slug = '', by = '', version = null, replace = false, evidence = {}, original = null } = {}) {
+export async function signWithCopy(env, docId, file, { member = null, slug = '', by = '', version = null, replace = false, evidence = {}, original = null, tell = false } = {}) {
   await ensureSchema(env.DB);
   const doc = (await listDocs(env.DB)).find((d) => d.id === docId);
   if (!doc?.sign || (member && !doc.shared)) throw noSignature(doc);
@@ -1038,15 +1981,46 @@ export async function signWithCopy(env, docId, file, { member = null, slug = '',
   const year = thisYear();
   if (!file || typeof file.arrayBuffer !== 'function') throw Object.assign(new Error('Choose the signed copy: a PDF, or a photo of the signed page'), { status: 400 });
   // (an iPhone photo: the HEIC as it was taken is the record, the JPEG beside it what a browser shows)
-  const kept = original && typeof original.arrayBuffer === 'function' ? await putFile(env, { ownerType: 'signed', ownerId: docId, file: original, staffOnly: true, by: by || who.email || '', slug: who.slug }) : null;
-  const copy = await putFile(env, { ownerType: 'signed', ownerId: docId, file, staffOnly: true, by: by || who.email || '', slug: who.slug, originalId: kept?.id || null });
+  // Each file's bytes kept first, and its row written in the signature's own write (putFile's stage): a signature that
+  // doesn't land leaves no file, and pressing again never keeps a second copy (Board QA round 13: a file and its record
+  // change together)
+  const staged = [];
+  const stage = async (o) => { const f = await putFile(env, { ...o, stage: true }); staged.push(f); return f; };
+  const dropAll = () => Promise.all(staged.map((f) => f.drop().catch((e) => console.error('[board] a staged copy', e?.message || e))));
+  let kept = null;
+  let copy = null;
+  try {
+    kept = original && typeof original.arrayBuffer === 'function' ? await stage({ ownerType: 'signed', ownerId: docId, file: original, staffOnly: true, by: by || who.email || '', slug: who.slug }) : null;
+    copy = await stage({ ownerType: 'signed', ownerId: docId, file, staffOnly: true, by: by || who.email || '', slug: who.slug, originalId: kept?.id || null });
+  } catch (err) { await dropAll(); throw err; }
+  const rows = staged.map((f) => env.DB.prepare(f.insert.sql).bind(...f.insert.bind));
   const at = nowIso();
   const on = member ? signedOn(doc, version) : doc.version;
   const hash = await versionHash(storeOf(env), doc, on);
   // (the copy it replaces is marked superseded inside writeSignature: kept, never deleted)
-  const replaced = theirs && (onPage(theirs.how) || theirs.how === 'copy') ? theirs : null;
-  await writeSignature(env.DB, { docId, slug: who.slug, year, name: who.name, how: member ? 'copy' : 'staff', fileId: copy.id, by: by || who.email || '', at, version: on, signFrom: doc.signFrom, evidence, hash, detail: { copySha256: copy.sha256, original: kept ? { id: kept.id, sha256: kept.sha256 } : null } });
-  return { docId, year, name: who.name, at, how: member ? 'copy' : 'staff', version: on, copy, drive: null, ...(replaced ? { replaced: { how: replaced.how, at: replaced.at, slug: who.slug, email: who.email || '' } } : {}) };
+  // One they gave themselves (typed, drawn, their own copy), replaced by a copy SOARD added (`tell`): they're told, as a
+  // signature taken off is, by the notice it owes written down as due in the same write as the copy's signature, so
+  // it's never kept without it (./_board-notices.js; Board QA round 13)
+  let owed = null;
+  const telling = tell && !member && emailConfigured(env) && isEmail(who.email || '');
+  const withIt = async (was) => {
+    owed = null;
+    if (!telling || !was || !(onPage(was.how) || was.how === 'copy')) return { stmts: rows, events: [] };
+    await stateReady(env.DB);
+    owed = `void:${docId}:${who.slug}:${year}:${was.at}`;
+    return { stmts: [...rows, dueStmt(env.DB, owed, { kind: 'void', docId, slug: who.slug, year, at: was.at, to: who.email, replacedByCopy: true, reason: 'SOARD put a signed copy it was given in its place', by }, Date.now())], events: [] };
+  };
+  let w;
+  try {
+    w = await writeSignature(env.DB, { docId, slug: who.slug, year, name: who.name, how: member ? 'copy' : 'staff', fileId: copy.id, by: by || who.email || '', at, version: on, signFrom: doc.signFrom, evidence, hash, detail: { copySha256: copy.sha256, original: kept ? { id: kept.id, sha256: kept.sha256 } : null } }, { with: withIt });
+  } catch (err) {
+    // (not written: its bytes go back. One the site can't tell yet keeps them: its rows may name them)
+    if (!err?.extra?.unsure) await dropAll();
+    throw err;
+  }
+  const plain = (f) => { const { insert, drop, ...x } = f; return x; };
+  const gone = w?.was && (onPage(w.was.how) || w.was.how === 'copy') ? w.was : theirs && (onPage(theirs.how) || theirs.how === 'copy') ? theirs : null;
+  return { docId, year, name: who.name, at, how: member ? 'copy' : 'staff', version: on, copy: plain(copy), drive: null, ...(gone ? { replaced: { how: gone.how, at: gone.at, slug: who.slug, email: who.email || '' } } : {}), ...(owed ? { owed } : {}) };
 }
 
 /**
@@ -1063,9 +2037,13 @@ const DB_doc = async (DB, id) => { const r = await DB.prepare('SELECT data FROM 
  * A signature taken off (a copy added for the wrong member, say): the row goes into the chain whole ('taken-off'),
  * its copy marked superseded (kept), the signature before it on an earlier wording back in its place. `by`, `evidence`: the admin taking it off → { row, earlier } | false
  */
-export async function unsignDoc(env, docId, slug, year = thisYear(), { by = '', evidence = {}, reason = '' } = {}) {
+export async function unsignDoc(env, docId, slug, year = thisYear(), { by = '', evidence = {}, reason = '', tell = false } = {}) {
   await ensureSchema(env.DB);
   const DB = env.DB;
+  // (a signature they gave themselves, typed, drawn or their own copy, taken off (`tell`): the notice it owes them is
+  // written down as due in the same write as taking it off, never a step after it. Board QA round 13)
+  const telling = tell && emailConfigured(env);
+  if (telling) await stateReady(DB);
   const done = await appendEvents(DB, async () => {
     const row = await DB.prepare('SELECT * FROM board_signatures WHERE doc_id = ? AND slug = ? AND year = ?').bind(docId, slug, year).first();
     if (!row) return { result: false };
@@ -1081,7 +2059,9 @@ export async function unsignDoc(env, docId, slug, year = thisYear(), { by = '', 
       stmts.push(DB.prepare('DELETE FROM board_signatures_earlier WHERE doc_id = ? AND slug = ? AND year = ? AND version = ?').bind(docId, slug, year, earlier.version));
     }
     const events = [{ kind: 'taken-off', docId, slug, year, version: Number(row.version) || 0, at, by, ip: evidence.ip, device: evidence.device, detail: { row, reason: String(reason || '').slice(0, 500), restored: earlier ? Number(earlier.version) || 0 : null } }];
-    return { stmts, events, result: { row, earlier } };
+    const owed = telling && ['typed', 'drawn', 'copy'].includes(row.how) ? `void:${docId}:${row.slug}:${row.year}:${row.at}` : null;
+    if (owed) stmts.push(dueStmt(DB, owed, { kind: 'void', docId, slug: row.slug, year: row.year, at: row.at, reason, by }, Date.now()));
+    return { stmts, events, result: { row, earlier, ...(owed ? { owed } : {}) } };
   });
   return done || false;
 }
@@ -1111,21 +2091,130 @@ export async function boardFileProblem(file) {
 // A signed copy saved under the name it really is (a photo named .pdf is a .jpg)
 const EXT_OF = { 'application/pdf': '.pdf', 'image/jpeg': '.jpg', 'image/png': '.png', 'image/gif': '.gif', 'image/webp': '.webp', 'image/heic': '.heic' };
 
+// ─── A file's bytes and its row, never one without the other ────────
+//
+// Board QA round 12, Nov 23 2026: deleting a file took its bytes first and its row after, so a row's delete that
+// failed left the board page listing minutes that opened 404; and a file's new words were put over the old bytes
+// apart from the step that said what they were, so a correction stood while the Word file kept the old words. Now a
+// row goes before its bytes, and a file's bytes change only in the same step as what they say: each is a statement
+// for that one step (patchTogether's `also`, or a batch). Bytes whose rows have gone are marked to go in that same
+// step (board_state `file-bytes:<key>`), deleted once it lands, and a delete that doesn't go is the heartbeat's
+// (finishBytesOff): bytes no row names are never opened, and never left for good.
+
+const BYTES_OFF = 'file-bytes:';
+/** A statement marking a stored file's bytes to go, for the step that takes its row off (`key`: the bytes) */
+const markOff = (key, at = nowIso()) => ({ sql: 'INSERT OR REPLACE INTO board_state (key, data, updated_at) SELECT ?, ?, ? WHERE 1', bind: [`${BYTES_OFF}${key}`, JSON.stringify({ key }), at] });
+/** A file's row as a delete goes by: its bytes and what owns it (null: there's none) */
+export const fileRowOf = (DB, id) => DB.prepare('SELECT r2_key, owner_type, owner_id FROM board_files WHERE id = ?').bind(id).first();
+/** A statement marking the bytes a file's row has as the step runs, whatever moved them since it was read, to go */
+const markRowOff = (id, at = nowIso(), only = '') => ({ sql: `INSERT OR REPLACE INTO board_state (key, data, updated_at) SELECT ? || r2_key, json_object('key', r2_key), ? FROM board_files WHERE id = ?${only}`, bind: [BYTES_OFF, at, id] });
+/**
+ * A file taken off, as statements for one step (`row`: fileRowOf's, read before): its bytes marked to go, its row, and
+ * approved minutes whose file it was left with none on record, as before it came, never a record of a file that's gone
+ * (a person's Delete of it is refused: ./_board-minutes.js approvedFileNo. Board QA round 11). Once the step lands,
+ * bytesOff deletes the bytes. Its places on its meeting's agenda come off in the same step: takeFileOff, the one way a
+ * file is taken off a meeting. `only` { kind, name }: taken off only while it's still that (a step whose file a
+ * founder has filed under something else or renamed since it was read leaves it theirs). → [{ sql ending in a WHERE, bind }]
+ */
+export function fileOff(id, row, at = nowIso(), { only = null } = {}) {
+  const still = only ? { sql: ' AND kind = ? AND name = ?', bind: [only.kind, only.name] } : { sql: '', bind: [] };
+  const mark = markRowOff(id, at, still.sql);
+  return [
+    { ...mark, bind: [...mark.bind, ...still.bind] },
+    { sql: `DELETE FROM board_files WHERE id = ?${still.sql}`, bind: [id, ...still.bind] },
+    ...(row.owner_type === 'meeting' ? [{ sql: "UPDATE board_meetings SET data = json_set(data, '$.approvedFile', '') WHERE id = ? AND json_extract(data, '$.approvedFile') = ? AND NOT EXISTS (SELECT 1 FROM board_files WHERE id = ?)", bind: [row.owner_id, id, id] }] : []),
+  ];
+}
+/**
+ * A meeting's file taken off in one step (deleteFile, the secretary's next send): the meeting as the step writes it,
+ * with the file on none of its items (`next`, null when no item has it), and fileOff's statements. Nothing can name a
+ * file that's gone (Board QA round 13, Nov 24 2026: a send deleted the last Word file a founder had put on an item, and
+ * the item kept naming it). → { next, also }
+ */
+export function takeFileOff(m, id, row, opts = {}) {
+  return { next: m && onAnItem(m, id) ? offItems(m, id) : null, also: fileOff(id, row, opts.at, opts) };
+}
+/**
+ * Bytes whose rows went in a step that landed (fileOff, stageRewrite), deleted with their marks: never bytes a row
+ * names (a step that left a file theirs, `only`), and one that doesn't go is the heartbeat's
+ */
+export async function bytesOff(env, keys) {
+  const bucket = boardFiles(env);
+  for (const key of keys) {
+    try {
+      if (!(await env.DB.prepare('SELECT 1 AS x FROM board_files WHERE r2_key = ?').bind(key).first())) await bucket?.delete(key);
+      await env.DB.prepare('DELETE FROM board_state WHERE key = ?').bind(`${BYTES_OFF}${key}`).run();
+    } catch (err) { console.error('[board] a file’s bytes, left for the heartbeat', key, err?.message || err); }
+  }
+}
+/**
+ * Bytes a step made that didn't land, deleted; marked to go should that not go either. Never bytes a row names: a step
+ * that landed with its answer lost on the way back has them as its file (Board QA round 13), and a look that fails
+ * leaves them to the heartbeat, which deletes only bytes no row names (finishBytesOff)
+ */
+async function dropStaged(env, key) {
+  let named = null;
+  try { named = !!(await env.DB.prepare('SELECT 1 AS x FROM board_files WHERE r2_key = ?').bind(key).first()); } catch (err) { console.error('[board] staged bytes, looking who names them', key, err?.message || err); }
+  if (named) return;
+  try {
+    if (named === null) throw new Error('not known whether a row names them');
+    await boardFiles(env)?.delete(key);
+  } catch (err) {
+    console.error('[board] staged bytes, left for the heartbeat', key, err?.message || err);
+    const m = markOff(key);
+    await env.DB.prepare(m.sql).bind(...m.bind).run().catch((e) => console.error('[board] staged bytes, unmarked', key, e?.message || e));
+  }
+}
+/** Heartbeat: bytes marked to go whose delete didn't (bytesOff, dropStaged), deleted now; never bytes a row names. → how many */
+export async function finishBytesOff(env, { limit = 50 } = {}) {
+  await stateReady(env.DB);
+  const rows = (await env.DB.prepare('SELECT key, updated_at FROM board_state WHERE key >= ? AND key < ? ORDER BY updated_at LIMIT ?').bind(BYTES_OFF, 'file-bytes;', limit).all()).results || [];
+  let n = 0;
+  for (const r of rows) {
+    const key = r.key.slice(BYTES_OFF.length);
+    if (!(await env.DB.prepare('SELECT 1 AS x FROM board_files WHERE r2_key = ?').bind(key).first())) await boardFiles(env)?.delete(key);
+    await env.DB.prepare('DELETE FROM board_state WHERE key = ? AND updated_at = ?').bind(r.key, r.updated_at).run();
+    n += 1;
+  }
+  return n;
+}
+
+/**
+ * New bytes for a file already kept (the same file, wherever it's linked, its words to be read again), staged: kept
+ * under a key of their own now, and the row moved onto them in the caller's one step (`also`, statements ending in a
+ * WHERE: patchTogether's, or a batch), the bytes it had marked to go in that same step. Once the step lands, `done`
+ * deletes the old bytes; should it not, `drop` takes the new ones back, and the file is as it was. Never the old bytes
+ * written over in place: nothing changes a file apart from what says what it is. → null when there's no such file
+ */
+export async function stageRewrite(env, id, bytes, { unlessSame = false } = {}) {
+  const bucket = boardFiles(env);
+  const row = await env.DB.prepare('SELECT r2_key, type, name, owner_type, owner_id, sha256 FROM board_files WHERE id = ?').bind(id).first();
+  if (!bucket || !row) return null;
+  const sha256 = await sha256Hex(new Uint8Array(bytes));
+  // (`unlessSame`: the file says that already, byte for byte: nothing to bring up)
+  if (unlessSame && row.sha256 && row.sha256 === sha256) return null;
+  await stateReady(env.DB);
+  const key = `board/${row.owner_type}/${row.owner_id}/${id}-${uid('v')}-${safeName(row.name)}`;
+  await bucket.put(key, bytes, { httpMetadata: { contentType: row.type } });
+  const at = nowIso();
+  return {
+    also: [
+      // (the bytes the row has as the step lands are the ones that go, whatever moved it meanwhile)
+      markRowOff(id, at),
+      { sql: 'UPDATE board_files SET r2_key = ?, size = ?, sha256 = ?, words = NULL, words_v = NULL, words_next = NULL, words_try = NULL, words_at = NULL, words_fail = NULL, words_part = NULL WHERE id = ?', bind: [key, bytes.byteLength, sha256, id] },
+      // (the file deleted meanwhile: these bytes are nobody's, and go too)
+      { sql: 'INSERT OR REPLACE INTO board_state (key, data, updated_at) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM board_files WHERE id = ? AND r2_key = ?)', bind: [`${BYTES_OFF}${key}`, JSON.stringify({ key }), at, id, key] },
+    ],
+    drop: () => dropStaged(env, key),
+    done: () => bytesOff(env, [row.r2_key]),
+  };
+}
+
 /**
  * Store an uploaded file for a meeting, a document, or a member's signed copy of a document (`signed`, always
  * staff-only: signWithCopy) → its row as the admin shows it
  */
-/** New bytes under a file already kept: the same file, wherever it's linked, its words to be read again */
-export async function rewriteFile(env, id, bytes) {
-  const bucket = boardFiles(env);
-  const row = await env.DB.prepare('SELECT r2_key, type FROM board_files WHERE id = ?').bind(id).first();
-  if (!bucket || !row) return false;
-  await bucket.put(row.r2_key, bytes, { httpMetadata: { contentType: row.type } });
-  await env.DB.prepare('UPDATE board_files SET size = ?, sha256 = ?, words = NULL, words_v = NULL, words_next = NULL, words_try = NULL, words_at = NULL, words_fail = NULL, words_part = NULL WHERE id = ?').bind(bytes.byteLength, await sha256Hex(new Uint8Array(bytes)), id).run();
-  return true;
-}
-
-export async function putFile(env, { ownerType, ownerId, file, kind = 'other', staffOnly = false, by = '', slug = null, originalId = null }) {
+export async function putFile(env, { ownerType, ownerId, file, kind = 'other', staffOnly = false, by = '', slug = null, originalId = null, stage = false, fileId = '' }) {
   await ensureSchema(env.DB);
   const bucket = boardFiles(env);
   if (!bucket) throw Object.assign(new Error('File storage isn’t set up (FILES)'), { status: 503 });
@@ -1145,19 +2234,84 @@ export async function putFile(env, { ownerType, ownerId, file, kind = 'other', s
   const bytes = await file.arrayBuffer();
   const type = fileTypeOf(new Uint8Array(bytes), file.name);
   if (!type) throw Object.assign(new Error(await boardFileProblem(file)), { status: 415 });
-  const id = uid('f_');
+  const sha256 = await sha256Hex(new Uint8Array(bytes));
+  // The page's own id for the file it chose, made once (`fileId`): sent again (its answer lost on the way back, a press
+  // again), it's the file already kept, never a second copy (Board QA round 13, Nov 24 2026: an item's upload whose
+  // answer was lost, pressed again as the page said, kept the file twice). Read before anything is put
+  const asked = PAGE_FILE_ID.test(String(fileId || '')) ? String(fileId) : '';
+  const same = { ownerType, ownerId, by, sha256 };
+  if (asked) { const kept = await keptUpload(env.DB, asked, same); if (kept) return kept; }
+  // (an id that's another file's, never this one's: a new one, as for any upload)
+  const id = asked && !(await env.DB.prepare('SELECT 1 AS x FROM board_files WHERE id = ?').bind(asked).first()) ? asked : uid('f_');
   let name = String(file.name || 'file').replace(/[\u0000-\u001F]/g, '').trim().slice(0, 200) || 'file';
   const ext = EXT_OF[type];
   // (a signed copy: a photo of the page named .pdf is kept as the .jpg it is)
   if (ownerType === 'signed' && ext && !name.toLowerCase().endsWith(ext) && !(ext === '.jpg' && /\.jpeg$/i.test(name))) name = `${name.replace(/\.[a-z0-9]{2,5}$/i, '')}${ext}`;
-  const key = `board/${ownerType}/${ownerId}/${id}-${safeName(name)}`;
+  // (the page's id may come twice at once: each try's bytes under a key of their own, so one that loses never takes the other's)
+  const key = `board/${ownerType}/${ownerId}/${id}-${id === asked ? `${uid('u')}-` : ''}${safeName(name)}`;
   await bucket.put(key, bytes, { httpMetadata: { contentType: type } });
   const fileKind = (ownerType === 'meeting' || ownerType === 'advisory-meeting' ? FILE_KINDS.map((k) => k.id) : ['other']).includes(kind) ? kind : 'other';
-  const sha256 = await sha256Hex(new Uint8Array(bytes));
-  await env.DB.prepare('INSERT INTO board_files (id, owner_type, owner_id, r2_key, name, type, size, kind, staff_only, at, by, slug, sha256, original_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .bind(id, ownerType, ownerId, key, name, type, bytes.byteLength, fileKind, staffOnly ? 1 : 0, nowIso(), by, slug, sha256, originalId).run();
-  return { id, name, type, size: bytes.byteLength, kind: fileKind, staffOnly: !!staffOnly, at: nowIso(), sha256 };
+  const at = nowIso();
+  const row = [id, ownerType, ownerId, key, name, type, bytes.byteLength, fileKind, staffOnly ? 1 : 0, at, by, slug, sha256, originalId];
+  const out = { id, name, type, size: bytes.byteLength, kind: fileKind, staffOnly: !!staffOnly, at, sha256 };
+  // (`stage`: the bytes are kept, and its row is the caller's to write in the same step as what names it, as `insert`
+  // ({ sql ending in a WHERE, bind }: ./_board.js patchTogether); `drop` takes the bytes back should that step not land.
+  // ./_board-notes.js sendNotes, Board QA round 11)
+  if (stage) {
+    await stateReady(env.DB);
+    return { ...out, insert: { sql: 'INSERT INTO board_files (id, owner_type, owner_id, r2_key, name, type, size, kind, staff_only, at, by, slug, sha256, original_id) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE 1', bind: row }, drop: () => dropStaged(env, key) };
+  }
+  // (its row didn't go in: its bytes go back, never bytes nothing names. Board QA round 12. In, with its answer lost on
+  // the way back: in. The same page's id kept a moment ago by the same press sent twice at once: that one. Round 13)
+  try {
+    await env.DB.prepare('INSERT INTO board_files (id, owner_type, owner_id, r2_key, name, type, size, kind, staff_only, at, by, slug, sha256, original_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(...row).run();
+  } catch (err) {
+    const there = await env.DB.prepare('SELECT r2_key FROM board_files WHERE id = ?').bind(id).first().catch(() => null);
+    if (there?.r2_key === key) return out;
+    await dropStaged(env, key);
+    const kept = there && id === asked ? await keptUpload(env.DB, asked, same).catch(() => null) : null;
+    if (kept) return kept;
+    throw err;
+  }
+  return out;
 }
+/** A page's own id for a file it chose (../../public/admin/board-ui.js upload): "f_" and the page's random letters */
+const PAGE_FILE_ID = /^f_[a-z0-9]{8,32}$/;
+/**
+ * The file a page's id already names, as putFile answers (`again`: kept before), when it's the same upload: the same
+ * owner, sent by the same person, the same bytes. Anything else isn't this upload's (null)
+ */
+async function keptUpload(DB, id, { ownerType, ownerId, by, sha256 }) {
+  const r = await DB.prepare('SELECT * FROM board_files WHERE id = ?').bind(id).first();
+  if (!r || r.owner_type !== ownerType || r.owner_id !== ownerId || String(r.by || '').toLowerCase() !== String(by || '').toLowerCase() || (r.sha256 && r.sha256 !== sha256)) return null;
+  return { id: r.id, name: r.name, type: r.type, size: r.size, kind: r.kind, staffOnly: !!r.staff_only, at: r.at, sha256: r.sha256, again: true };
+}
+
+/**
+ * A file put on a meeting in one step with what names it (an agenda item): its bytes kept first (putFile's stage), then
+ * ONE write, `withRow(also, file)`: the meeting's own write over the copy it read, with `also` (the file's row) in the
+ * same step. Should that not land, the bytes go back and nothing was stored, so pressing again never keeps a second
+ * copy (Board QA round 12: the row went in, the item's write failed, and the press again kept the file twice). Board's
+ * meetings (attachToItem) and the Advisory Board's (./_advisory-meetings.js upload) → { file, ...withRow's answer }
+ */
+export async function putFileWith(env, opts, withRow) {
+  const { insert, drop, ...file } = await putFile(env, { ...opts, stage: true });
+  // (the page's id for it already kept: that file, on what names it, never a second copy. Board QA round 13)
+  if (file.again) return { file, ...(await withRow([], file)) };
+  try {
+    return { file, ...(await withRow([insert], file)) };
+  } catch (err) {
+    await drop();
+    // (the same page's id kept meanwhile, by the same press sent twice at once: that one)
+    const kept = file.id === opts.fileId && !err?.status ? await keptUpload(env.DB, file.id, { ownerType: opts.ownerType, ownerId: opts.ownerId, by: opts.by || '', sha256: file.sha256 }).catch(() => null) : null;
+    if (kept) return { file: kept, ...(await withRow([], kept)) };
+    throw err;
+  }
+}
+/** A meeting with a file on none of its agenda items */
+const offItems = (m, fileId) => ({ ...m, sections: m.sections.map((s) => ({ ...s, items: s.items.map((it) => ((it.docs || []).includes(fileId) ? { ...it, docs: it.docs.filter((d) => d !== fileId) } : it)) })) });
+const onAnItem = (m, fileId) => (m?.sections || []).some((s) => s.items.some((it) => (it.docs || []).includes(fileId)));
 
 export async function updateFile(DB, id, { kind, staffOnly, name } = {}) {
   await ensureSchema(DB);
@@ -1173,12 +2327,33 @@ export async function updateFile(DB, id, { kind, staffOnly, name } = {}) {
   return { id, kind: next.kind, staffOnly: !!next.staff, name: next.name };
 }
 
-export async function deleteFile(env, id) {
-  const row = await env.DB.prepare('SELECT r2_key FROM board_files WHERE id = ?').bind(id).first();
+/**
+ * A file deleted: its row (and approved minutes' record of it) and its places on its meeting's agenda in one step first,
+ * then its bytes (fileOff, bytesOff). A step that fails leaves the file as it was, on its items; bytes whose delete
+ * fails after it are the heartbeat's, never a row naming bytes that are gone, nor an item naming a file that is (Board
+ * QA round 12, Nov 23 2026: a press again said "That file is gone" of a file still on its item). A Board meeting's file
+ * comes off its items in the meeting's own write (patchTogether); `withMeeting(also, row)`: another meeting's write with
+ * `also` in the same step (the Advisory Board's, ./_advisory-meetings.js). → withMeeting's answer, or whether there was one
+ */
+export async function deleteFile(env, id, { withMeeting = null } = {}) {
+  const row = await fileRowOf(env.DB, id);
   if (!row) return false;
-  await boardFiles(env)?.delete(row.r2_key).catch(() => {});
-  await env.DB.prepare('DELETE FROM board_files WHERE id = ?').bind(id).run();
-  return true;
+  await stateReady(env.DB);
+  const also = fileOff(id, row);
+  let out = true;
+  // (its row gone: the step landed, its answer lost on the way back. Board QA round 13)
+  const gone = async () => !(await fileRowOf(env.DB, id));
+  if (withMeeting) out = await withMeeting(also, row);
+  else if (row.owner_type === 'meeting') {
+    await patchTogether(env.DB, [row.owner_id], ([cur]) => {
+      const off = takeFileOff(cur, id, row);
+      return { writes: off.next ? [[cur, off.next]] : [], also: off.also };
+    }, { landed: gone });
+  } else {
+    try { await env.DB.batch(also.map((s) => env.DB.prepare(s.sql).bind(...s.bind))); } catch (err) { if (!(await gone().catch(() => false))) throw err; }
+  }
+  await bytesOff(env, [row.r2_key]);
+  return out ?? true;
 }
 
 /**
@@ -1204,8 +2379,10 @@ export async function readFileAsAgenda(env, id) {
 }
 
 /**
- * The file's row if this person may open it: admins any; a member only a shared meeting's or document's, never
- * staff-only, and their own signed copy (`member`)
+ * The file's row if this person may open it: admins any; a member only a meeting's on the board page (boardCopy) or a
+ * shared document's, never staff-only, and their own signed copy (`member`). On a meeting ahead not shared yet, who
+ * presents in it opens their own items' documents, in the window they write their reports in (presentedBy), as their
+ * report and its documents are theirs to write and add to there; nothing else of it
  */
 export async function fileFor(DB, id, { admin = false, member = null } = {}) {
   await ensureSchema(DB);
@@ -1216,13 +2393,18 @@ export async function fileFor(DB, id, { admin = false, member = null } = {}) {
   if (row.owner_type === 'signed' || row.owner_type === 'record') {
     if (!member?.slug) return null;
     if (row.superseded_at) return null;
-    if (row.slug) return row.slug === member.slug ? row : null;
+    // (their own at the moment of their own rename too: sameMember)
+    if (row.slug) return await sameMember(DB, row.slug, member.slug) ? row : null;
     // (a copy from before files said whose: the signature it was added for, this year's or an earlier wording's)
     const sig = await DB.prepare('SELECT slug FROM board_signatures WHERE file_id = ?1 UNION SELECT slug FROM board_signatures_earlier WHERE file_id = ?1').bind(id).first();
-    return sig && sig.slug === member.slug ? row : null;
+    return sig && await sameMember(DB, sig.slug, member.slug) ? row : null;
   }
   if (row.staff_only) return null;
-  if (row.owner_type === 'meeting') return (await getMeeting(DB, row.owner_id))?.shared ? row : null;
+  if (row.owner_type === 'meeting') {
+    const m = await getMeeting(DB, row.owner_id);
+    if (boardCopy(m)?.files.some((f) => f.id === row.id)) return row;
+    return (await presentedBy(DB, m, member)).some((it) => it.docs.includes(row.id)) ? row : null;
+  }
   const doc = await DB.prepare('SELECT data FROM board_docs WHERE id = ?').bind(row.owner_id).first();
   return doc && cleanDoc(parse(doc.data)).shared ? row : null;
 }
@@ -1262,7 +2444,7 @@ export const AWAITING_FUNDING = 'Awaiting Funding';
 
 /**
  * Open makeovers by JobTread status, the building ones with their kid or
- * community project → { byStatus, building: [{ jobId, name, slug, status, url?, kind? }], waiting: [same, Awaiting
+ * community project → { byStatus, building: [{ jobId, name, slug, status, year, url?, kind? }], waiting: [same, Awaiting
  * Funding], open: { [jobId]: status } } (15-minute copy). A project carries kind 'community', and its url only
  * once its page is public. `open` is every open job's status ('' for none): the board's families find where their
  * makeover is by it (./_board-families.js stageOf).
@@ -1272,8 +2454,11 @@ export async function projectsNow(env, { fetchImpl = fetch, now = Date.now(), fr
   // (a copy from before `open` was kept is read again)
   if (!fresh && cached.at && now - Date.parse(cached.at) < 15 * 60 * 1000 && cached.value?.open) return cached.value;
   if (!env.JOBTREAD_GRANT_KEY) return cached.value || null;
+  let value;
   try {
-    const [jobs, kids, projects] = await Promise.all([fetchJobs(env.JOBTREAD_GRANT_KEY, fetchImpl), loadKids(env.DB).catch(() => []), loadProjects(env.DB, { drafts: true }).catch(() => [])]);
+    // (the kids' and projects' pages read whole or not at all: a failed read never names every makeover "a family".
+    // Board QA round 12)
+    const [jobs, kids, projects] = await Promise.all([fetchJobs(env.JOBTREAD_GRANT_KEY, fetchImpl), loadKids(env.DB), loadProjects(env.DB, { drafts: true })]);
     const byStatus = {};
     const building = [];
     // Families approved and waiting on the money to start: the board's first column
@@ -1288,23 +2473,29 @@ export async function projectsNow(env, { fetchImpl = fetch, now = Date.now(), fr
       const list = BUILDING_STATUSES.has(status) ? building : status === AWAITING_FUNDING ? waiting : null;
       if (!list) continue;
       const hit = matchProject(job.name, [...kids, ...projects], job.id);
+      // The year in the job's name ("… (2026)"), for its season on the board page before it has a page or a reveal
+      // (./_board-families.js makeoverSeason); only the year, never the name itself. QA round 7, Nov 21 2026
+      const year = parseJobName(job.name).year || null;
       if (isProject(hit)) {
         // An organization, by its name and photo on Community even before it's published (the board is SOARD's
         // own; a child's name and photo wait for their page). Linked once its page is public
-        list.push({ jobId: job.id || null, name: hit.name || null, slug: hit.page ? hit.slug : null, status, kind: 'community', url: hit.page || null, ...photoField(hit.heroImage) });
+        list.push({ jobId: job.id || null, name: hit.name || null, slug: hit.page ? hit.slug : null, status, year, kind: 'community', url: hit.page || null, ...photoField(hit.heroImage) });
         continue;
       }
       const kid = hit;
       // By name only with a published kid page: a job's own name in JobTread is internal ("Not Published Yet"). Its photo likewise
-      list.push({ jobId: job.id || null, name: kid?.name || null, slug: kid?.slug || null, status, ...photoField(kid?.name && kid.heroImage) });
+      list.push({ jobId: job.id || null, name: kid?.name || null, slug: kid?.slug || null, status, year, ...photoField(kid?.name && kid.heroImage) });
     }
-    const value = { byStatus, building, waiting, open };
-    await writeState(env.DB, 'projects', { at: new Date(now).toISOString(), value });
-    return value;
+    value = { byStatus, building, waiting, open };
   } catch (err) {
+    // (the last copy when there is one; with none, the read failed: thrown, never said as no makeovers)
     console.error('[board] projects', err.message);
-    return cached.value || null;
+    if (cached.value) return cached.value;
+    throw err;
   }
+  // (a copy not kept is read again next time: what was read stands)
+  await writeState(env.DB, 'projects', { at: new Date(now).toISOString(), value }).catch((err) => console.error('[board] keeping the projects copy', err?.message || err));
+  return value;
 }
 
 /**
@@ -1313,7 +2504,8 @@ export async function projectsNow(env, { fetchImpl = fetch, now = Date.now(), fr
  * yearly rates, families and clients, not one count of children (Nov 21 2026)
  */
 async function impact(DB) {
-  const read = async (table) => { try { return ((await DB.prepare(`SELECT slug, data FROM ${table}`).all()).results || []).map((r) => ({ slug: r.slug, ...parse(r.data) })).filter((d) => d.publishStatus !== 'draft'); } catch { return []; } };
+  // (a table not made yet is none; any other failure is thrown, never counted as no kids served: Board QA round 12)
+  const read = async (table) => { try { return ((await DB.prepare(`SELECT slug, data FROM ${table}`).all()).results || []).map((r) => ({ slug: r.slug, ...parse(r.data) })).filter((d) => d.publishStatus !== 'draft'); } catch (err) { if (/no such table/i.test(String(err?.message || err))) return []; throw err; } };
   const [all, community] = await Promise.all([read('kids'), read('community')]);
   const kids = all.filter((k) => (k.status || 'completed') === 'completed');
   return {
@@ -1350,7 +2542,8 @@ function byYear(kids) {
 /** Events from today on (and the last 120 days), soonest first */
 async function eventsList(DB, today = todayEastern()) {
   let rows = [];
-  try { rows = ((await DB.prepare('SELECT slug, data FROM events').all()).results || []).map((r) => ({ slug: r.slug, ...parse(r.data) })); } catch { return { upcoming: [], recent: [] }; }
+  // (no events table is none; a read that failed is thrown, never said as nothing on the calendar: Board QA round 12)
+  try { rows = ((await DB.prepare('SELECT slug, data FROM events').all()).results || []).map((r) => ({ slug: r.slug, ...parse(r.data) })); } catch (err) { if (/no such table/i.test(String(err?.message || err))) return { upcoming: [], recent: [] }; throw err; }
   const keep = rows.filter((e) => isDate(e.date) && e.publishStatus !== 'draft')
     .map((e) => ({ slug: e.slug, title: String(e.title || '').trim(), date: e.date, endDate: isDate(e.endDate) ? e.endDate : e.date, time: e.time || '', location: e.location || '', url: `/events/${e.slug}/` }));
   const cutoff = new Date(Date.parse(`${today}T12:00:00Z`) - 120 * 86_400_000).toISOString().slice(0, 10);
@@ -1380,34 +2573,47 @@ export async function boardFinanceNow(env, { now = Date.now(), fresh = false } =
   if (!financeSource || !env.DB) return null;
   const c = await readState(env.DB, 'finance');
   if (!fresh && c.at && now - Date.parse(c.at) < 15 * 60 * 1000) return c.value || null;
+  let value;
   try {
-    const value = (await financeSource(env, { now })) || null;
-    await writeState(env.DB, 'finance', { at: new Date(now).toISOString(), value });
-    return value;
+    value = (await financeSource(env, { now })) || null;
   } catch (err) {
+    // (the last copy when there is one; with none, the read failed: thrown, never said as no record. Board QA round 12)
     console.error('[board] finance', err.message);
-    return c.value || null;
+    if (c.value) return c.value;
+    throw err;
   }
+  // (a copy not kept is read again next time: what was read stands, never dropped for it. Board QA round 12: a failed
+  // write of the copy answered the board page with no money at all)
+  await writeState(env.DB, 'finance', { at: new Date(now).toISOString(), value }).catch((err) => console.error('[board] keeping the finance copy', err?.message || err));
+  return value;
 }
 
 /** Everything an agenda's live items show, as of now */
 export async function liveNumbers(env, { fetchImpl = fetch, now = Date.now() } = {}) {
   const today = todayEastern(now);
+  // A read that fails marks its part (`unread`), never a part drawn empty or as zero: the board page says that part
+  // couldn't load just now (public/admin/board/unread.js). The money is the cash, the books, Mercury's record, what
+  // makeovers cost and the operating balance it rests on; the makeovers are JobTread's projects and the reveals; the
+  // kids, those served; the events, the calendar's. Board QA round 12 (the privacy tester's sweep: each statement failing
+  // once in turn drew "0 kids served", no makeovers and no money as facts)
+  const unread = {};
+  const lost = (part, fallback = null) => (err) => { console.error(`[board] ${part}`, err?.message || err); unread[part] = true; return fallback; };
   const [cash, projects, reveals, events, meetings, kids, finance, pages, books, costs, settings] = await Promise.all([
-    cachedCash(env, { fetchImpl, now }),
-    projectsNow(env, { fetchImpl, now }),
-    cachedReveals(env, now).catch(() => ({ upcoming: [], past: [] })),
-    eventsList(env.DB, today),
-    listMeetings(env.DB),
-    impact(env.DB),
-    boardFinanceNow(env, { now }),
+    cachedCash(env, { fetchImpl, now }).catch(lost('money')),
+    projectsNow(env, { fetchImpl, now }).catch(lost('projects')),
+    cachedReveals(env, now).then((r) => { if (r?.unread) unread.projects = true; return r; }, lost('projects', { upcoming: [], past: [] })),
+    eventsList(env.DB, today).catch(lost('events', { upcoming: [], recent: [] })),
+    // (the meetings ahead and the year's, an item's live list: not read, its part says so, Board QA round 13)
+    listMeetings(env.DB).catch((e) => { if (e?.setup) throw e; return lost('meetings', [])(e); }),
+    impact(env.DB).catch(lost('kids')),
+    boardFinanceNow(env, { now }).catch(lost('money')),
     loadKids(env.DB).catch(() => []),
     // The year's revenue and expenses so far, as QuickBooks last answered (Settings → QuickBooks)
-    booksNow(env.DB, { now }).catch(() => null),
+    booksNow(env.DB, { now }).catch(lost('money')),
     // What finished makeovers cost, and the families waiting on the money (./_makeover-costs.js)
     // (the heartbeat's copy: a page never waits on JobTread for it)
-    makeoverCostsNow(env, { fetchImpl, now, maxAge: PAGE_MAX_AGE_MS }).catch((err) => { console.error('[board] costs', err.message); return null; }),
-    readSettings(env.DB).catch(() => ({})),
+    makeoverCostsNow(env, { fetchImpl, now, maxAge: PAGE_MAX_AGE_MS }).catch(lost('money')),
+    readSettings(env.DB).catch(lost('money', {})),
   ]);
   // Each reveal's kid by their published page's photo (a draft page's kid has none)
   const photos = Object.fromEntries(pages.map((k) => [k.slug, photoOf(k.heroImage)]).filter(([, p]) => p));
@@ -1426,12 +2632,15 @@ export async function liveNumbers(env, { fetchImpl = fetch, now = Date.now() } =
     pastReveals: (reveals.past || []).map((r) => revealRow({ ...r, confirmed: true }, photos)),
     events: events.upcoming,
     recentEvents: events.recent,
-    meetings: meetings.filter((m) => m.date >= today).sort((a, b) => a.date.localeCompare(b.date)).map((m) => ({ id: m.id, name: meetingName(m), date: m.date, start: m.start, shared: m.shared })),
-    // The year's board meetings, held and ahead (the screen's "2026 board meetings"), never another organization's
-    thisYear: meetings.filter((m) => isDate(m.date) && m.date.slice(0, 4) === today.slice(0, 4) && !m.notBoard).sort((a, b) => a.date.localeCompare(b.date)).map((m) => ({ id: m.id, name: meetingName(m), date: m.date, start: m.start, shared: m.shared })),
+    // The board meetings ahead the board can see (boardSees: shared, or on their calendars already), never one Board
+    // keeps off the board page
+    meetings: meetings.filter((m) => isDate(m.date) && m.date >= today && boardSees(m, today)).sort((a, b) => a.date.localeCompare(b.date)).map((m) => ({ id: m.id, name: meetingName(m), date: m.date, start: m.start, shared: m.shared })),
+    // The year's board meetings, held and ahead (the screen's "2026 board meetings"), the same ones
+    thisYear: meetings.filter((m) => isDate(m.date) && m.date.slice(0, 4) === today.slice(0, 4) && boardSees(m, today)).sort((a, b) => a.date.localeCompare(b.date)).map((m) => ({ id: m.id, name: meetingName(m), date: m.date, start: m.start, shared: m.shared })),
     impact: kids,
     costs,
     operating: { balance: Number(settings?.operatingBalance) > 0 ? Math.round(Number(settings.operatingBalance)) : OPERATING_BALANCE },
+    unread,
   };
 }
 
@@ -1445,29 +2654,65 @@ export async function saveCashNow(env, { fetchImpl = fetch, now = Date.now() } =
 async function cachedCash(env, { fetchImpl, now }) {
   const c = await readState(env.DB, 'cash');
   if (c.at && now - Date.parse(c.at) < 60 * 60 * 1000) return c.value || null;
+  let value;
   try {
-    return await saveCashNow(env, { fetchImpl, now });
+    value = await cashNow(env, { fetchImpl });
   } catch (err) {
+    // (the last copy when there is one; with none, the read failed: thrown, never said as no bank connected)
     console.error('[board] cash', err.message);
-    return c.value || null;
+    if (c.value) return c.value;
+    throw err;
   }
+  // (a copy not kept is read again next time: the banks' answer stands, never dropped for it. Board QA round 12)
+  await writeState(env.DB, 'cash', { at: new Date(now).toISOString(), value }).catch((err) => console.error('[board] keeping the cash copy', err?.message || err));
+  return value;
 }
 
-/** Lock today's numbers into a meeting's packet */
+/**
+ * A packet's locked numbers as the board sees them: its lists of meetings (the next ones, the year's) hold only board
+ * meetings the board can see (boardSees, whenever they are), so a snapshot locked before that rule never shows one kept
+ * off the board page. `meetings`: every meeting, when they're at hand
+ */
+export function snapshotFor(snapshot, meetings) {
+  if (!snapshot || typeof snapshot !== 'object') return snapshot || null;
+  const ok = new Set(meetings.filter((x) => boardSees(x, '')).map((x) => x.id));
+  const keep = (list) => (Array.isArray(list) ? list.filter((x) => ok.has(x?.id)) : list);
+  return { ...snapshot, meetings: keep(snapshot.meetings), thisYear: keep(snapshot.thisYear) };
+}
+/** The same, reading only the meetings it names (the live screen asks every few seconds) */
+async function boardSnapshot(DB, snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return null;
+  const ids = [...new Set([...(snapshot.meetings || []), ...(snapshot.thisYear || [])].map((x) => String(x?.id || '')).filter((x) => ID.test(x)))];
+  const rows = ids.length ? (await DB.prepare(`SELECT data FROM board_meetings WHERE id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all()).results || [] : [];
+  return snapshotFor(snapshot, rows.map((r) => cleanMeeting(parse(r.data))));
+}
+
+/**
+ * Lock today's numbers into a meeting's packet. Reading them takes a while (the banks, JobTread, QuickBooks), so the
+ * snapshot is put onto the meeting as it is then (patchMeeting): what was saved meanwhile stays
+ */
 export async function takeSnapshot(env, id, { by, fetchImpl = fetch, now = Date.now() } = {}) {
   const m = await getMeeting(env.DB, id);
   if (!m) throw Object.assign(new Error('That meeting is gone'), { status: 404 });
   const n = await liveNumbers(env, { fetchImpl, now });
+  // (the meetings not read just now: never a packet locked with none, Board QA round 13)
+  if (n.unread?.meetings) throw Object.assign(new Error('We couldn’t read the board’s meetings just now, so nothing was changed. Please try again in a moment.'), { status: 503 });
   const snapshot = { at: n.at, by: by || '', cash: n.cash, mercury: n.mercury, finance: n.finance, books: n.books, projects: n.projects, reveals: n.reveals, pastReveals: n.pastReveals, events: n.events, recentEvents: n.recentEvents, meetings: n.meetings.filter((x) => x.id !== id), thisYear: n.thisYear || [], impact: n.impact, costs: n.costs, operating: n.operating };
-  await writeMeeting(env.DB, { ...m, snapshot, updatedAt: nowIso(), updatedBy: by || m.updatedBy });
-  return getMeeting(env.DB, id);
+  // (the server's own field, from the numbers, never from the meeting: one write, never lost to an edit saved meanwhile)
+  const saved = await setOnMeeting(env.DB, id, { snapshot }, { by, was: m });
+  if (!saved) throw Object.assign(new Error('That meeting is gone'), { status: 404 });
+  return saved;
 }
 
 // ─── The packet email ───────────────────────────────────────────────
 
-/** Who gets the packet: the active board with an email on file */
+/**
+ * Who gets the packet (and the minutes notice, the reminder to answer the invite, the sign-in email): the active board
+ * with an email on file. A read that fails throws, said as nothing sent (never a send to fewer, nor "no email on file")
+ */
 export async function packetList(DB) {
-  return (await activeBoard(DB)).filter((p) => p.email).map((p) => ({ slug: p.slug, name: p.name, email: p.email }));
+  const board = await activeBoard(DB).catch((e) => { throw asSend(e); });
+  return board.filter((p) => p.email).map((p) => ({ slug: p.slug, name: p.name, email: p.email }));
 }
 
 const FOOTER = 'You’re getting this as a member of the Sunshine on a Ranney Day Board of Directors.';
@@ -1531,9 +2776,11 @@ export function agendaParts(m, people = []) {
   return (m.sections || []).flatMap((s) => {
     const items = s.items.filter(isFilled);
     const open = items.filter((it) => !it.confidential).map((it) => {
-      // Those picked by name, else the name as it was typed: "Dana Smith, CPA" and "A&M Partners" are one presenter
-      const picked = (it.who || []).map((slug) => people.find((p) => p.slug === slug)?.name).filter(Boolean);
-      return { title: it.title || LIVE_TITLES[it.live] || '', by: namesText(picked) || String(it.presenter || '').trim() };
+      // Those picked by name and the guests typed in beside them (presentersOf, as the board page names them), else
+      // the line as it was typed: "Dana Smith, CPA" and "A&M Partners" are one presenter
+      const named = presentersOf(it, people);
+      const picked = named.some((p) => p.slug && (it.who || []).includes(p.slug));
+      return { title: it.title || LIVE_TITLES[it.live] || '', by: picked ? namesText(named.map((p) => p.name)) : String(it.presenter || '').trim() || namesText(it.guests || []) };
     }).filter((it) => it.title || it.by);
     const hidden = items.filter((it) => it.confidential).length;
     const title = partName(s, m);
@@ -1671,13 +2918,17 @@ const sendEach = (env, items, { tags, replyTo }) => sendEmailItems(env, items, {
 /** Who approved each agenda and when, by meeting: on the chair's review, by a reply to it, or a Board admin (./_board-asks.js chairApprove) */
 export async function agendaApprovals(DB) {
   try {
-    const rows = (await DB.prepare("SELECT meeting_id, name, in_at FROM board_asks WHERE kind = 'chair' AND status = 'approved'").all()).results || [];
-    return Object.fromEntries(rows.map((r) => [r.meeting_id, { by: r.name || '', at: r.in_at || '' }]));
+    // (`email`: whose approval it is, so Board's page says "You approved it already" to the founder who did, in another
+    // tab, never their own name. Board QA round 12)
+    const rows = (await DB.prepare("SELECT meeting_id, name, email, in_at FROM board_asks WHERE kind = 'chair' AND status = 'approved'").all()).results || [];
+    return Object.fromEntries(rows.map((r) => [r.meeting_id, { by: r.name || '', at: r.in_at || '', email: normEmail(r.email || '') }]));
   } catch (err) {
     if (/no such table/i.test(err.message)) return {};
     throw err;
   }
 }
+/** Why a meeting ahead isn't on the board page yet: what the site says for every hold (holdUntilApproved, holdShare) */
+const NOT_APPROVED = 'The agenda goes to the board once it’s approved';
 /**
  * Nothing of a meeting still to be held reaches the board before its agenda is approved (Peter, Nov 5 2026: "no agenda
  * should go to the group until the agena is approved, and then the agenda can be sent out to the board"): not the board
@@ -1685,48 +2936,308 @@ export async function agendaApprovals(DB) {
  * back: it goes on the board page with its minutes. A practice meeting is the admins' alone. Throws a 409.
  */
 export async function holdUntilApproved(DB, m) {
-  if (m?.practice || m?.notBoard || !isDate(m?.date) || m.date < todayEastern() || m.live?.endedAt) return;
-  if (!(await agendaApprovals(DB))[m.id]) throw Object.assign(new Error('The agenda goes to the board once it’s approved'), { status: 409 });
+  // (board-shared.js waitsForApproval, the rule Board offers its sends by, so it never offers one this refuses; a save that
+  // shares is holdShare's)
+  if (!waitsForApproval(m)) return;
+  if (!(await agendaApprovals(DB))[m.id]) throw Object.assign(new Error(NOT_APPROVED), { status: 409 });
 }
-/** The same for a save that would put a meeting on the board page: one already there stays */
-export async function holdSharing(DB, raw) {
-  if (raw?.shared !== true) return;
-  const id = cleanMeeting(raw).id;
-  if (await getPractice(DB, id)) return;
-  const was = await getMeeting(DB, id);
-  if (!was?.shared) await holdUntilApproved(DB, was || raw);
+/**
+ * The same for a person's save that would put a meeting on the board page (saveMeeting), judged by what the save
+ * changes: `current` is the copy the editor's base names (a stale copy was told to merge before this), so a save that
+ * turns shared on is one this tab made, and a copy that only still says shared, as the site had it when the tab opened,
+ * never comes here as a change (it was merged first). One on the board page already stays, whatever its day and
+ * whatever it was before (one kept off the board page as "not a board meeting" that's shared stays shared:
+ * notBoardAfter). One coming onto it waits for its agenda's approval while it's still to be held (shareWaits: sharing
+ * one that isn't a board meeting makes it one, so it waits too; the editor offers Share by the same rule), by its day as
+ * stored and as saved: a day changed in the same save never takes it past the approval. Refused by name (`refused`),
+ * with the meeting as it is now (`meeting`), so the editor puts only that back, as the site has it, and saves the rest
+ * (public/admin/board-meeting.js). A practice meeting never comes here (savePractice)
+ */
+async function holdShare(DB, current, m) {
+  if (!m.shared || current.shared) return;
+  if (![current, m].some((x) => shareWaits({ ...x, practice: false }))) return;
+  if ((await agendaApprovals(DB))[m.id]) return;
+  throw Object.assign(new Error(NOT_APPROVED), { status: 409, extra: { refused: ['shared'], meeting: current } });
 }
 
-/** Email the board the link to the agenda and documents, what the documents are, and (to who hasn't answered it) the calendar invite to answer (test: only `to`) */
-export async function sendPacket(env, id, { by, to = null, replyTo = [] } = {}) {
-  const m = await getMeeting(env.DB, id);
+// ─── A board email, once ────────────────────────────────────────────
+
+/** A send that never finished lets the next one go after this */
+const SEND_HOLD_MS = 2 * 60 * 1000;
+/** Whoever had the email this recently isn't sent it again (a double press, a second tab, another admin) */
+const SEND_AGAIN_MS = 10 * 60 * 1000;
+/** Resend keeps an idempotency key a day: a send it never answered is asked for again with the same keys until then */
+const SEND_REPLAY_MS = 23 * 60 * 60 * 1000;
+const SEND_TO = { packet: 'the board', minutes: 'the board', remind: 'everyone who hasn’t answered' };
+/** The kinds whose words look ahead (come to it, read before it): never once the meeting is held (heldNoSend) */
+const SEND_AHEAD = new Set(['packet', 'remind']);
+/** No answer from Resend (a timeout, a dropped connection, a gateway's 502, 503 or 504): it may have gone */
+const noAnswer = (e) => !/^Resend \d+:/.test(String(e)) || /^Resend 50[234]:/.test(String(e));
+const agoWords = (ms) => { const n = Math.floor(ms / 60000); return n < 1 ? 'a moment ago' : n === 1 ? 'a minute ago' : `${n} minutes ago`; };
+/** When a send went, in words: "12 minutes ago" within the hour, else "on Nov 23 at 4:12 PM" (Eastern; its year when not this one's) */
+export function sentWhen(iso, now = Date.now()) {
+  const t = Date.parse(iso || '');
+  if (!Number.isFinite(t)) return '';
+  if (now - t < 60 * 60 * 1000) return agoWords(now - t);
+  const tz = 'America/New_York';
+  const year = (x) => new Date(x).toLocaleDateString('en-US', { year: 'numeric', timeZone: tz });
+  const day = new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(year(t) === year(now) ? {} : { year: 'numeric' }), timeZone: tz });
+  const clockAt = new Date(t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: tz }).replace(/\s+/g, ' ');
+  return `on ${day} at ${clockAt}`;
+}
+/** A meeting Board keeps off the board page (notBoard), shared or not: an email to the board about it would open nothing */
+const OFF_PAGE = 'This meeting is kept off the board page (it isn’t a board meeting), so an email about it would open nothing for the board.';
+/** What an admin is told when Resend didn't answer a send to the board */
+export const UNSURE_SEND = 'Resend didn’t answer, so these emails may have gone. Press it again: Resend sends each one only if it hasn’t already.';
+/** What an admin is told when the emails went and the site's record of them couldn't be written: shown once the site has it */
+export const NOTED_LATER = 'The site couldn’t note it just now; it does by itself within a few minutes, and this page shows it then. It won’t go to them again.';
+
+/** The admin who sent it, by first name ('' for none, or the agenda's approval: `by` 'Board') */
+async function senderFirst(DB, by) {
+  if (!by || by === 'Board') return '';
+  return firstName(staffFor(await roster(DB), by)?.name || '') || String(by).split('@')[0];
+}
+
+/** What a send of each kind keeps on its meeting once it has gone (the page's "Board emailed …"), from its own record */
+const SEND_NOTES = {
+  packet: ({ at, reached }) => ({ packetSentAt: at, packetSentTo: reached }),
+  minutes: ({ at }) => ({ minutesSentAt: at }),
+  // (who was reminded is the send's record itself: remindedOf)
+  remind: null,
+};
+/** The meeting's own time of a send, as SEND_NOTES keeps it ('' for none) */
+const notedAt = (kind, m) => (kind === 'packet' ? m?.packetSentAt : kind === 'minutes' ? m?.minutesSentAt : '') || '';
+/** The last time a send's record has anyone having it, and how many of `emails` (all of them: none given) have */
+const lastHad = (had, emails = null) => {
+  const list = Object.entries(had || {}).filter(([e, t]) => (!emails || emails.has(e)) && Number.isFinite(Date.parse(t)));
+  return { at: list.map(([, t]) => String(t)).sort().at(-1) || '', n: list.length };
+};
+
+/**
+ * The send's record, and what it keeps on its meeting (SEND_NOTES), written together in one step: both land or neither.
+ * Tried three times (a database that didn't answer for a moment); → whether it was written. Never throws: by now the
+ * emails have gone, or Resend said no
+ */
+async function noteSend(DB, { key, record, id, fields }) {
+  const stmts = [DB.prepare('INSERT OR REPLACE INTO board_state (key, data, updated_at) VALUES (?, ?, ?)').bind(key, JSON.stringify(record), nowIso())];
+  if (fields) {
+    const now = nowIso();
+    await saveHistoryOf(DB, id, { now });
+    stmts.push(onMeetingStmt(DB, id, fields, { now }));
+  }
+  for (let i = 0; i < 3; i++) {
+    try {
+      await DB.batch(stmts);
+      return true;
+    } catch (err) {
+      console.error('[board] noting a send', key, err?.message || err);
+      if (i < 2) await new Promise((r) => setTimeout(r, 40 * (i + 1)));
+    }
+  }
+  return false;
+}
+
+/**
+ * A board email (the packet, the minutes notice, the reminder: `kind`) to `people` ([{ email, name, slug }]), each
+ * their own (`itemFor(person)` → { to, subject, html, text }), sent once whatever presses it:
+ *   - one send at a time per meeting and kind: another (a double press, a second tab, the other admin, the agenda's
+ *     approval) is told it's going out (409), and a send that never finished lets the next go after two minutes
+ *   - who it goes to, and under which number, kept before Resend is asked (board_state `board-send:<kind>:<meeting>`):
+ *     a send cut off midway counts as gone. Once Resend has answered, that record and what the send keeps on its
+ *     meeting (packetSentAt, packetSentTo, minutesSentAt: SEND_NOTES) are written together in one step, tried three
+ *     times; when even that can't be written, the emails went and the answer says so (`unrecorded`), and the record
+ *     kept before they went still says who has it, so nobody gets it again; the heartbeat puts it on the meeting
+ *     (settleSends). Board QA round 12, Nov 23 2026: the emails went, the meeting's "emailed" write failed once, the
+ *     founder was told they "may have gone", the page kept offering the send, and ten minutes on the board had it twice
+ *   - a member who has had it gets it again only when the press knew they had (`seen`: the time of the last send the
+ *     page showed, as its "Email again" or "Ask again" says), and never within ten minutes of the last; a press that
+ *     didn't know (a tab that never heard it went, the agenda's approval, a request made again) sends it only to who
+ *     has never had it, at any time after, and is told when it went (409 `already`)
+ *   - each send has its own number, and its Resend calls carry it as their idempotency key; a send Resend never
+ *     answered, or one cut off after its record was kept, is asked for again with the same number (to the same
+ *     people) within the day, so Resend sends each only if it didn't
+ * → { sent, failed, errors, unsure, reached: how many of `people` have had it, skipped: [names had it], unrecorded? }
+ */
+async function sendOnce(env, { kind, m, by = '', people, itemFor, tags, replyTo, seen = '', now = Date.now() }) {
+  const DB = env.DB;
+  // (one that looks ahead, the packet and the reminder, never once the meeting is held, from the read made at the press:
+  // board-shared.js heldNoSend, the one check every such send makes. Board QA round 12)
+  const held = SEND_AHEAD.has(kind) ? heldNoSend(m, now) : '';
+  if (held) throw Object.assign(new Error(held), { status: 409, extra: { held: true } });
+  const key = `board-send:${kind}:${m.id}`;
+  const hold = `${key}:sending`;
+  await readState(DB, key); // (makes the table)
+  const at = new Date(now).toISOString();
+  const claimed = await DB.prepare('INSERT INTO board_state (key, data, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at WHERE board_state.updated_at < ?')
+    .bind(hold, JSON.stringify({ by }), at, new Date(now - SEND_HOLD_MS).toISOString()).run();
+  // (whoever pressed it, by name: "you" when it's the one pressing now, in another tab. QA round 6, Nov 21 2026: Jane
+  // was told "(Jane sent it)" as if someone else had)
+  const mine = (e) => !!by && !!e && e !== 'Board' && normEmail(e) === normEmail(by);
+  if (!claimed?.meta?.changes) {
+    // (the hold and the send's record from one moment: a send that finished and whose hold didn't come off is said as
+    // gone, never as going out. Board QA round 12)
+    const rows = (await DB.prepare('SELECT key, data, updated_at FROM board_state WHERE key IN (?, ?)').bind(hold, key).all()).results || [];
+    const held = rows.find((x) => x.key === hold);
+    const rec = parse(rows.find((x) => x.key === key)?.data, {});
+    const other = parse(held?.data, {}).by;
+    const name = await senderFirst(DB, other);
+    const last = lastHad(rec.had).at;
+    if (!rec.sending && last && held && last >= String(held.updated_at || '')) {
+      if (mine(other)) throw Object.assign(new Error(`You sent this email to ${SEND_TO[kind]} ${agoWords(now - Date.parse(last))}, maybe in another tab, so it didn’t go again. It can go again 10 minutes after the last one.`), { status: 409, extra: { already: true } });
+      throw Object.assign(new Error(`This email went to ${SEND_TO[kind]} ${agoWords(now - Date.parse(last))}${other === 'Board' ? ' when its agenda was approved' : name ? ` (${name} sent it)` : ''}, so it didn’t go again. It can go again 10 minutes after the last one.`), { status: 409, extra: { already: true } });
+    }
+    // (`lookAgain`: what it keeps on its meeting is written once it has gone, so the page looks again by itself until it
+    // shows it sent, with its "again" press. Board QA round 12: that tab said "Not yet" for good)
+    const going = { sending: true, ...(SEND_NOTES[kind] ? { lookAgain: true } : {}) };
+    if (mine(other)) throw Object.assign(new Error(`You’re sending this email to ${SEND_TO[kind]} right now, maybe in another tab. It goes once, so there’s nothing to press.`), { status: 409, extra: going });
+    const who = other === 'Board' ? ': the agenda’s approval is sending it' : name ? ` (${name} is sending it)` : '';
+    throw Object.assign(new Error(`This email is going out to ${SEND_TO[kind]} right now${who}. It goes once, so there’s nothing to press.`), { status: 409, extra: going });
+  }
+  try {
+    const was = await readState(DB, key);
+    // Who has had it, and when: kept for good (never "had it two days ago, so it goes again")
+    const had = Object.fromEntries(Object.entries(was.had || {}).map(([e, t]) => [normEmail(e), String(t || '')]).filter(([e, t]) => isEmail(e) && Number.isFinite(Date.parse(t))));
+    const byEmail = new Map(people.filter((p) => isEmail(p.email)).map((p) => [normEmail(p.email), p]));
+    const note = SEND_NOTES[kind];
+    // A send Resend never answered, or one cut off after its record was kept, asked for again: the same people under the
+    // same number (Resend sends each only if it didn't)
+    const again = (was.unsure || was.sending) && Number(was.n) > 0 && now - Date.parse(was.at) < SEND_REPLAY_MS ? (was.to || []).map((e) => byEmail.get(normEmail(e))).filter(Boolean) : [];
+    const replay = again.length > 0;
+    let recipients = again;
+    let skipped = [];
+    if (!replay) {
+      const knew = String(seen || '');
+      // (had it, and the press didn't know: the page that pressed never showed this one)
+      const unknown = (e) => !!had[e] && !(knew && had[e] <= knew);
+      const recent = (e) => !!had[e] && now - Date.parse(had[e]) < SEND_AGAIN_MS;
+      const kept = [...byEmail.entries()].filter(([e]) => unknown(e) || recent(e));
+      recipients = [...byEmail.entries()].filter(([e]) => !unknown(e) && !recent(e)).map(([, p]) => p);
+      skipped = kept.map(([, p]) => p.name);
+      if (!recipients.length && kept.length) {
+        const last = lastHad(had, new Set(kept.map(([e]) => e)));
+        // Gone, and the meeting doesn't say so yet (its own write didn't land when it went): it does now, from this
+        // record, so the page shows it (never in the way of the answer)
+        if (note && notedAt(kind, m) < last.at) await noteSend(DB, { key, record: was, id: m.id, fields: note({ at: last.at, reached: lastHad(had, new Set(byEmail.keys())).n }) });
+        const name = await senderFirst(DB, was.by);
+        const soon = kept.every(([e]) => recent(e));
+        const lastMs = Date.parse(last.at);
+        if (soon) {
+          if (mine(was.by)) throw Object.assign(new Error(`You sent this email to ${SEND_TO[kind]} ${agoWords(now - lastMs)}, maybe in another tab, so it didn’t go again. It can go again 10 minutes after the last one.`), { status: 409, extra: { already: true } });
+          const who = was.by === 'Board' ? ' when its agenda was approved' : name ? ` (${name} sent it)` : '';
+          throw Object.assign(new Error(`This email went to ${SEND_TO[kind]} ${agoWords(now - lastMs)}${who}, so it didn’t go again. It can go again 10 minutes after the last one.`), { status: 409, extra: { already: true } });
+        }
+        // (a press that didn't know it went: never a second copy, at any time after. Board QA round 12)
+        const when = sentWhen(last.at, now);
+        const verb = kind === 'remind' ? 'asked' : 'emailed';
+        const what = kind === 'remind' ? SEND_TO[kind] : `${SEND_TO[kind]} this`;
+        if (mine(was.by)) throw Object.assign(new Error(`You ${verb} ${what} ${when}. It goes once, so there’s nothing to press.`), { status: 409, extra: { already: true, sentAt: last.at } });
+        const who = was.by === 'Board' ? `${kind === 'remind' ? 'Board' : 'The agenda’s approval'} ${verb}` : name ? `${name} ${verb}` : `Someone ${verb}`;
+        throw Object.assign(new Error(`${who} ${what} ${when}. It goes once, so there’s nothing to press.`), { status: 409, extra: { already: true, sentAt: last.at } });
+      }
+    }
+    if (!recipients.length) return { sent: 0, failed: 0, errors: [], reached: 0, skipped };
+    const n = replay ? Number(was.n) : (Number(was.n) || 0) + 1;
+    const emails = recipients.map((p) => normEmail(p.email));
+    // (every email made before anything is kept: one that can't be made sends nothing, and keeps nothing)
+    const items = recipients.map(itemFor);
+    // Kept before it goes: a send cut off midway (the page closed, the Worker stopped, no answer) counts as gone, and is
+    // asked for again under its number (`sending`: Resend's answer not noted yet)
+    const record = { n, at, by, to: emails, sending: true, had: { ...had, ...Object.fromEntries(emails.map((e) => [e, replay ? had[e] || at : at])) } };
+    await writeState(DB, key, record);
+    try {
+      const r = await sendEmailItems(env, items, { from: fromBoard(), tags, replyTo, idempotencyKey: `board-${kind}:${m.id}:${n}` });
+      const unsure = r.failed > 0 && r.errors.some(noAnswer);
+      const refused = new Set((r.refused || []).map(normEmail));
+      // Resend's own no: nobody in that call has it. (Asked again under the same key, Resend would have answered with the
+      // first try's success had that gone: its no means the first try didn't either.) They're as they were before it
+      const after = { ...record.had };
+      for (const e of refused) { if (!replay && had[e]) after[e] = had[e]; else delete after[e]; }
+      const sent = r.sent + (r.already || 0);
+      const reached = [...byEmail.keys()].filter((e) => after[e]).length;
+      // The record, and the send's time on its meeting, in one step (SEND_NOTES): the page shows what Resend took
+      const settled = { ...record, sending: undefined, had: after, unsure: unsure || undefined };
+      const noted = await noteSend(DB, { key, record: settled, id: m.id, fields: note && sent ? note({ at, reached }) : null });
+      return { sent, failed: r.failed, errors: r.errors, unsure: unsure || undefined, reached, skipped, ...(noted ? {} : { unrecorded: true }), ...(replay ? { replayed: String(was.at) } : {}) };
+    } catch (err) {
+      // (anything that stops it from here on may come after the emails went: never taken for nothing sent)
+      throw mayHaveGone(err);
+    }
+  } finally {
+    // (a hold that won't come off stops the next send for two minutes at most, never this one's answer)
+    await DB.prepare('DELETE FROM board_state WHERE key = ?').bind(hold).run().catch((err) => console.error('[board] send hold', err.message));
+  }
+}
+/** An error after a board email may have gone (`went`): whatever would send it again leaves it to the send's own record */
+const mayHaveGone = (err) => Object.assign(err instanceof Error ? err : new Error(String(err)), { went: true });
+
+/**
+ * A board email whose Resend answer was never noted (its record still `sending` two minutes on: the Worker stopped, or
+ * the database didn't answer when it went): what it keeps on its meeting written from the record kept before it went,
+ * so the page shows it, as a send cut off midway counts as gone. Never sends anything (a press asks Resend again under
+ * the same number). Never throws
+ */
+export async function settleSends(env, { now = Date.now() } = {}) {
+  try {
+    const rows = (await env.DB.prepare("SELECT key, data FROM board_state WHERE key LIKE 'board-send:%' AND key NOT LIKE '%:sending'").all()).results || [];
+    for (const row of rows) {
+      const [, kind, id] = String(row.key).split(':');
+      const rec = parse(row.data, {});
+      if (!SEND_NOTES[kind] || !rec.sending || !ID.test(String(id || '')) || now - Date.parse(rec.at) < SEND_HOLD_MS) continue;
+      const m = await getMeeting(env.DB, id);
+      const last = lastHad(rec.had);
+      if (!m || !last.at || notedAt(kind, m) >= last.at) continue;
+      await noteSend(env.DB, { key: row.key, record: rec, id, fields: SEND_NOTES[kind]({ at: last.at, reached: last.n }) });
+    }
+  } catch (err) {
+    if (!/no such table/i.test(err?.message || '')) console.error('[board] settling sends', err?.message || err);
+  }
+}
+
+/**
+ * Email the board the link to the agenda and documents, what the documents are, and (to who hasn't answered it) the
+ * calendar invite to answer (test: only `to`), once (sendOnce). What it keeps on the meeting is its own two fields,
+ * written with the send's own record in one step (sendOnce, SEND_NOTES), onto the meeting as it is now: a report or an
+ * edit saved while it was going out stays. `seen`: the last send the page showed (its Email again)
+ */
+export async function sendPacket(env, id, { by, to = null, replyTo = [], reads = null, seen = '' } = {}) {
+  // (`reads.meeting`: the agenda's approval sending it, everything read before its approval was written: agendaReads)
+  const m = reads?.meeting || await getMeeting(env.DB, id);
   if (!m) throw Object.assign(new Error('That meeting is gone'), { status: 404 });
   if (!emailConfigured(env)) throw Object.assign(new Error('Email isn’t set up (RESEND_API_KEY)'), { status: 503 });
   const test = Array.isArray(to);
-  if (!test) await holdUntilApproved(env.DB, m);
+  // (held: nothing asking the board to read ahead goes, checked before anything else is read. Board QA round 12)
+  if (!test && heldNoSend(m)) throw Object.assign(new Error(heldNoSend(m)), { status: 409, extra: { held: true } });
+  if (!test && !reads?.meeting) await holdUntilApproved(env.DB, m);
+  if (!test && m.notBoard) throw Object.assign(new Error(OFF_PAGE), { status: 409 });
   if (!test && !m.shared) throw Object.assign(new Error('Share the meeting with the board first, so the button has something to open'), { status: 409 });
-  const people = test ? to.map((email) => ({ email, name: '' })) : await packetList(env.DB);
+  // (`reads`: who gets it and who it's from, read before the approval that sends it: agendaReads)
+  const people = test ? to.map((email) => ({ email, name: '' })) : reads?.people || await packetList(env.DB);
   if (!people.length) throw Object.assign(new Error('No board member has an email on file (People → Board)'), { status: 409 });
   const docs = packetDocs(m);
   // An email saying "read the agenda" with no agenda helps no one (Send me the email still shows how it would look).
   // The same test Board's Approve goes by, so an agenda that can be approved can always be sent
   if (!test && !agendaItems(m).length && !agendaParts(m).length && !docs.names.length && !docs.hidden) throw Object.assign(new Error('The agenda is empty: add to it before emailing the board'), { status: 409 });
   // Only someone on the invite who hasn't answered it is asked to
-  const open = test ? [] : (await notAnswered(env, m)).map((p) => p.slug);
-  const from = inviteFrom(m, await roster(env.DB), await getSettings(env.DB));
+  const open = test ? [] : (reads ? reads.people.filter((p) => repliesOf(m)[p.slug] === 'invited') : await notAnswered(env, m)).map((p) => p.slug);
+  const team = reads?.team || await roster(env.DB);
+  const from = inviteFrom(m, team, reads?.settings || await getSettings(env.DB));
   // Each presenter's own copy asks for their report (a preview shows none: it's for no one in particular); the agenda names them
-  const everyone = await roster(env.DB).then((r) => [...r.board, ...r.staff]);
+  const everyone = [...team.board, ...team.staff];
   // …and each member's, the papers they haven't signed this year (a preview shows them all)
-  const signable = signablePapers(await listDocs(env.DB));
+  const signable = signablePapers(reads?.docs || await listDocs(env.DB));
   const year = signYear(m, test);
   const toSign = (p) => signable.filter((d) => !(p.slug && (d.signed[p.slug] || d.declined?.[p.slug])))
     .map((d) => ({ title: d.title, id: d.id, written: !!d.body, due: dueOn(d, year), changed: !!(p.slug && d.earlier?.includes(p.slug)) }));
-  const minutes = minutesToRead(m, await listMeetings(env.DB));
-  const items = people.map((p) => ({ to: p.email, ...packetEmail(m, { test, files: docs.names, private: docs.hidden, name: p.name, from, ask: test || open.includes(p.slug), reports: reportsFor(m, p.slug, everyone), toSign: toSign(p), minutes, people: everyone }) }));
+  const minutes = minutesToRead(m, reads?.meetings || await listMeetings(env.DB));
+  const itemFor = (p) => ({ to: p.email, ...packetEmail(m, { test, files: docs.names, private: docs.hidden, name: p.name, from, ask: test || open.includes(p.slug), reports: reportsFor(m, p.slug, everyone), toSign: toSign(p), minutes, people: everyone }) });
   const tags = [{ name: 'kind', value: test ? 'board-packet-preview' : 'board-packet' }];
-  const r = await sendEach(env, items, { tags, replyTo });
-  if (!test && r.sent) await writeMeeting(env.DB, { ...m, packetSentAt: nowIso(), packetSentTo: r.sent, updatedAt: m.updatedAt, updatedBy: m.updatedBy });
-  return { sent: r.sent, failed: r.failed, errors: r.errors, to: test ? to : undefined, documents: docs.names.length + docs.hidden };
+  if (test) {
+    const r = await sendEach(env, people.map(itemFor), { tags, replyTo });
+    return { sent: r.sent, failed: r.failed, errors: r.errors, to, documents: docs.names.length + docs.hidden };
+  }
+  // (its record, and the time it went on the meeting as it is now, in one step: sendOnce)
+  const r = await sendOnce(env, { kind: 'packet', m, by, people, itemFor, tags, replyTo, seen });
+  return { sent: r.sent, failed: r.failed, errors: r.errors, unsure: r.unsure, ...(r.skipped.length ? { skipped: r.skipped } : {}), ...(r.unrecorded ? { unrecorded: true } : {}), ...(r.replayed ? { replayed: r.replayed } : {}), documents: docs.names.length + docs.hidden };
 }
 
 /**
@@ -1758,23 +3269,54 @@ export async function boardTold(DB) {
   return usable.length > 0 && usable.every((p) => seen.has(p.slug) || welcomeHad(w, p, board.map((x) => x.slug)));
 }
 
-export async function sendApprovedAgenda(env, id, { now = Date.now() } = {}) {
-  const m = await getMeeting(env.DB, id);
-  if (!m || m.practice || m.notBoard || m.packetSentAt || !isDate(m.date) || m.date < todayEastern(now) || !emailConfigured(env)) return null;
-  if (!(await boardTold(env.DB))) return { waiting: 'sign-in' };
-  // Once, even when the approval and the heartbeat reach it together
-  const key = `agenda-email:${m.id}`;
+/**
+ * Everything that decides who gets an approved agenda's email, and when, and what it says, read for certain
+ * (./_board-asks.js chairApprove reads it before the approval is written, so People not answering refuses the approval
+ * with nothing saved, never "approved, but its email didn't go": Board QA round 11, Nov 23 2026; and the papers and
+ * meetings the email names too, so a read that fails refuses the approval, never leaves it approved and its email for
+ * later: round 12). → { told, people, team, settings, docs, meetings }
+ */
+export async function agendaReads(env) {
+  const [told, people, team, settings, docs, meetings] = await Promise.all([boardTold(env.DB), packetList(env.DB), roster(env.DB), getSettings(env.DB), listDocs(env.DB), listMeetings(env.DB)]);
+  return { told, people, team, settings, docs, meetings };
+}
+/** An approved agenda's email claimed for one send (the approval's, or the heartbeat's): one a send left behind ten minutes on is taken again */
+export const AGENDA_CLAIM_MS = 10 * 60 * 1000;
+export const agendaClaimKey = (id) => `agenda-email:${id}`;
+/** Whether an approved agenda goes to the board now (the approval sends it), as sendApprovedAgenda decides it */
+export const agendaGoesNow = (m, told, now = Date.now()) => !!m && !m.practice && !m.notBoard && !m.packetSentAt && isDate(m.date) && !heldNoSend(m, now) && !!told;
+
+export async function sendApprovedAgenda(env, id, { now = Date.now(), reads = null, meeting = null, claimed = false } = {}) {
+  // (`meeting`: as the approval read it a moment ago, so whether it goes now or waits is decided on what was read before
+  // the approval was written)
+  const m = meeting || await getMeeting(env.DB, id);
+  // (held, today's included: its agenda never goes. Board QA round 12)
+  if (!m || m.practice || m.notBoard || m.packetSentAt || !isDate(m.date) || heldNoSend(m, now) || !emailConfigured(env)) return null;
+  // (`reads`: agendaReads, made before the approval: nothing here reads People again)
+  if (!(reads ? reads.told : await boardTold(env.DB))) return { waiting: 'sign-in' };
+  // Once, even when the approval and the heartbeat reach it together (`claimed`: the approval took it with its own
+  // write, and put the meeting on the board page with it). One a send left behind is taken again ten minutes on: the
+  // send's own record (sendOnce) says who has it, so it never goes twice
+  const key = agendaClaimKey(m.id);
   const at = new Date(now).toISOString();
-  const claim = await env.DB.prepare('INSERT INTO board_state (key, data, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO NOTHING').bind(key, JSON.stringify({ at }), at).run();
-  if (!claim?.meta?.changes) return null;
+  if (!claimed) {
+    const claim = await env.DB.prepare('INSERT INTO board_state (key, data, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at WHERE board_state.updated_at < ?')
+      .bind(key, JSON.stringify({ at }), at, new Date(now - AGENDA_CLAIM_MS).toISOString()).run();
+    if (!claim?.meta?.changes) return null;
+  }
   try {
-    if (!m.shared) await patchMeeting(env.DB, m.id, (cur) => ({ ...cur, shared: true }), { by: 'Board' });
-    const r = await sendPacket(env, m.id, { by: 'Board', replyTo: await boardAdmins(env.DB) });
-    if (!r.sent) throw Object.assign(new Error(r.errors?.[0] || 'No email went'), { status: 502 });
+    if (!m.shared) await setOnMeeting(env.DB, m.id, { shared: true }, { by: 'Board', was: m });
+    const r = await sendPacket(env, m.id, { by: 'Board', replyTo: reads ? reads.settings.admins : await boardAdmins(env.DB), reads: reads && reads.docs ? { ...reads, meeting: { ...m, shared: true } } : reads });
+    // (none went: Resend said no to every one, or didn't answer, when asking again sends each only if it hasn't gone)
+    if (!r.sent) throw Object.assign(new Error(r.errors?.[0] || 'No email went'), { status: 502, result: r });
     return r;
   } catch (err) {
-    // Not sent: the heartbeat tries again
-    await env.DB.prepare('DELETE FROM board_state WHERE key = ?').bind(key).run();
+    // Not sent: the heartbeat tries again (it finds the agenda emailed, when an admin's send of it is what was going out).
+    // Never when it may have gone (an error after its emails: `went`) or the board had it a moment ago (an admin's send):
+    // the claim stays, so the agenda never goes twice. (A claim that won't come off is taken again ten minutes on)
+    if (!err.went && !err.extra?.already) await env.DB.prepare('DELETE FROM board_state WHERE key = ?').bind(key).run().catch((e) => console.error('[board] approved agenda claim', e?.message || e));
+    // An admin's Email the board going out this moment, or gone a moment ago: the board has it, or is getting it
+    if (err.status === 409 && (err.extra?.sending || err.extra?.already)) return { sent: 0, going: true };
     throw err;
   }
 }
@@ -1791,11 +3333,52 @@ export async function maybeSendApprovedAgendas(env, { now = Date.now() } = {}) {
   }
 }
 
-/** The board approved a meeting's minutes (at a later meeting, on its date) */
-export async function approveMinutes(env, id, { on, by }) {
-  const m = await getMeeting(env.DB, id);
-  if (!m) throw Object.assign(new Error('That meeting is gone'), { status: 404 });
-  return saveMeeting(env.DB, { ...m, minutes: 'approved', approvedOn: isDate(on) ? on : todayEastern() }, { by });
+/**
+ * Why a meeting's minutes can't be approved, or the board told they're up, yet ('' when they can): the meeting has to
+ * have been held (its day come, or the chair started it), with its minutes in Board. The same as Board's After the
+ * meeting goes by (public/admin/board-meeting.js), for a tab left open or a request made by hand
+ */
+export function minutesNotReady(m, today = todayEastern()) {
+  if (!m) return 'That meeting is gone';
+  if (!isDate(m.date) || (m.date > today && !m.live?.startedAt)) return 'This meeting hasn’t happened yet, so it has no minutes to approve or send.';
+  if (!minutesIn(m)) return 'This meeting’s minutes aren’t in Board yet. Drop them in first.';
+  return '';
+}
+
+/**
+ * The board approved a meeting's minutes (at a later meeting, on its date): only those two, on the meeting as it is.
+ * `press`: a person asked (Board's approve-minutes), so only minutes there are, of a meeting held (minutesNotReady)
+ */
+export async function approveMinutes(env, id, opts) {
+  // (a person's press stopped before its one step landed: nothing was approved, said in words, the same as Mark them
+  // approved's and the approving send's. Board QA round 13)
+  return approving(env, id, opts).catch((err) => { throw opts?.press && !err?.status ? readDown(MINUTES_NOT_APPROVED, err) : err; });
+}
+async function approving(env, id, { on, by, press = false }) {
+  const gone = () => Object.assign(new Error('That meeting is gone'), { status: 404 });
+  const { freshMinutesFile, AGAIN } = await import('./_board-notes.js');
+  for (let tries = 1; ; tries++) {
+    const was = await getMeeting(env.DB, String(id || ''));
+    if (!was) throw gone();
+    // Typed minutes are approved as a Word file that says what they say: their kept file brought up first, in the same
+    // step, from the copy it approves (Board QA round 12, Nov 23 2026: approved as a file that kept words corrected since)
+    const fresh = await freshMinutesFile(env, was);
+    try {
+      const r = await patchTogether(env.DB, [was.id], ([cur]) => {
+        if (!cur) throw gone();
+        const why = press ? minutesNotReady(cur) : '';
+        if (why) throw Object.assign(new Error(why), { status: 409 });
+        if (fresh && (cur.updatedAt || '') !== (was.updatedAt || '')) throw AGAIN;
+        return { writes: [[cur, { ...cur, minutes: 'approved', approvedOn: isDate(on) ? on : todayEastern() }]], also: fresh?.also || [] };
+      }, { by });
+      await fresh?.done();
+      return r.meetings[was.id];
+    } catch (err) {
+      await fresh?.drop();
+      if (err === AGAIN && tries < 3) continue;
+      throw err === AGAIN ? new Error(KEPT_CHANGING) : err;
+    }
+  }
 }
 
 /** Board members on the meeting's calendar invite who haven't answered it (yes, no or maybe) */
@@ -1834,13 +3417,16 @@ export function reminderEmail(m, { test = false, name: who = '', from = '' } = {
 }
 
 /**
- * Ask the board members on the invite who haven't answered it, each by name (test: only `to`). Who isn't on the
- * invite can't answer it: they come back by name (`notOnInvite`), for the invite to add them
+ * Ask the board members on the invite who haven't answered it, each by name (test: only `to`), once (sendOnce). Who
+ * isn't on the invite can't answer it: they come back by name (`notOnInvite`), for the invite to add them
  */
-export async function remindRsvp(env, id, { to = null, replyTo = [] } = {}) {
+export async function remindRsvp(env, id, { to = null, replyTo = [], by = '', seen = '' } = {}) {
   const m = await getMeeting(env.DB, id);
+  if (m?.notBoard) throw Object.assign(new Error(OFF_PAGE), { status: 409 });
   if (!m?.shared) throw Object.assign(new Error('Share the meeting with the board first, so the button has something to open'), { status: 409 });
   const test = Array.isArray(to);
+  // (held: nobody is asked whether they'll come. Board QA round 12)
+  if (!test && heldNoSend(m)) throw Object.assign(new Error(heldNoSend(m)), { status: 409, extra: { held: true } });
   if (!test && !inviteOut(m)) throw Object.assign(new Error('The calendar invite hasn’t gone out yet: Send the invite first, then they can answer it'), { status: 409 });
   const [team, settings] = await Promise.all([roster(env.DB), getSettings(env.DB)]);
   const missing = test ? [] : (await notOnInvite(env, m)).map((p) => p.name);
@@ -1850,9 +3436,13 @@ export async function remindRsvp(env, id, { to = null, replyTo = [] } = {}) {
   const adds = owner && !settings.admins.includes(owner) ? `ask ${staffFor(team, owner)?.name.split(/\s+/)[0] || owner.split('@')[0]} to add ${missing.length === 1 ? 'them' : 'them all'}` : `Send the invite adds ${missing.length === 1 ? 'them' : 'them all'}`;
   if (!people.length) throw Object.assign(new Error(missing.length ? `Everyone on the invite has answered. ${missing.join(', ')} ${missing.length === 1 ? 'isn’t' : 'aren’t'} on it: ${adds}.` : 'Everyone has answered the invite'), { status: 409 });
   const from = inviteFrom(m, team, settings);
-  const items = people.map((p) => ({ to: p.email, ...reminderEmail(m, { test, name: p.name, from }) }));
-  const r = await sendEach(env, items, { tags: [{ name: 'kind', value: test ? 'board-reminder-preview' : 'board-reminder' }], replyTo });
-  return { sent: r.sent, failed: r.failed, errors: r.errors, to: test ? to : undefined, notOnInvite: missing };
+  const itemFor = (p) => ({ to: p.email, ...reminderEmail(m, { test, name: p.name, from }) });
+  const tags = [{ name: 'kind', value: test ? 'board-reminder-preview' : 'board-reminder' }];
+  const r = test ? await sendEach(env, people.map(itemFor), { tags, replyTo }) : await sendOnce(env, { kind: 'remind', m, by, people, itemFor, tags, replyTo, seen });
+  // (the meeting as the site has it now, with who was asked when: remindedOf, for the page's card. A read that fails once
+  // they've gone is the page's to make again, `reread`, never an answer that says nothing went: Board QA round 11)
+  const now = test ? null : await getMeeting(env.DB, id).catch((err) => { console.error('[board] reminder, reading the meeting back', err?.message || err); return undefined; });
+  return { sent: r.sent, failed: r.failed, errors: r.errors, unsure: r.unsure, ...(r.skipped?.length ? { skipped: r.skipped } : {}), ...(r.unrecorded ? { unrecorded: true } : {}), ...(r.replayed ? { replayed: r.replayed } : {}), to: test ? to : undefined, notOnInvite: missing, ...(test ? {} : now === undefined ? { reread: true } : { meeting: now }) };
 }
 
 /** The minutes notice: which meeting, and (a draft) when the board votes on them */
@@ -1878,17 +3468,33 @@ export function minutesEmail(m, { test = false, next = null } = {}) {
   };
 }
 
-/** Tell the board the minutes are on the board page (test: only `to`) */
-export async function sendMinutesNotice(env, id, { to = null, replyTo = [] } = {}) {
+/**
+ * Tell the board the minutes are on the board page (test: only `to`), once (sendOnce); its sent time is written with the
+ * send's own record in one step, onto the meeting as it is now, never over what was saved while it went. `seen`: the
+ * last send the page showed
+ */
+export async function sendMinutesNotice(env, id, { to = null, replyTo = [], by = '', seen = '' } = {}) {
   const m = await getMeeting(env.DB, id);
-  if (!m?.shared) throw Object.assign(new Error('Share the minutes with the board first'), { status: 409 });
-  const list = Array.isArray(to) ? to : (await packetList(env.DB)).map((p) => p.email);
-  if (!list.length) throw Object.assign(new Error('No board member has an email on file (People → Board)'), { status: 409 });
-  const next = (await listMeetings(env.DB)).filter((x) => x.date > m.date).sort((a, b) => a.date.localeCompare(b.date))[0] || null;
-  const mail = minutesEmail(m, { test: Array.isArray(to), next });
-  const r = await sendEmails(env, { to: list, ...mail, from: fromBoard(), tags: [{ name: 'kind', value: Array.isArray(to) ? 'board-minutes-preview' : 'board-minutes' }], replyTo });
-  if (!Array.isArray(to) && r.sent) await writeMeeting(env.DB, { ...m, minutesSentAt: nowIso(), updatedAt: m.updatedAt, updatedBy: m.updatedBy });
-  return { sent: r.sent, failed: r.failed, errors: r.errors, to: Array.isArray(to) ? to : undefined };
+  if (!m) throw Object.assign(new Error('That meeting is gone'), { status: 404 });
+  // (never "the minutes are up" before there are any, from a tab left open or a request made by hand)
+  const why = minutesNotReady(m);
+  if (why) throw Object.assign(new Error(why), { status: 409 });
+  if (m.notBoard) throw Object.assign(new Error(OFF_PAGE), { status: 409 });
+  if (!m.shared) throw Object.assign(new Error('Share the minutes with the board first'), { status: 409 });
+  const test = Array.isArray(to);
+  const people = test ? to.map((email) => ({ email, name: '' })) : await packetList(env.DB);
+  if (!people.length) throw Object.assign(new Error('No board member has an email on file (People → Board)'), { status: 409 });
+  // The next meeting the board can see (never one kept off the board page)
+  const next = (await listMeetings(env.DB)).filter((x) => x.date > m.date && boardSees(x)).sort((a, b) => a.date.localeCompare(b.date))[0] || null;
+  const mail = minutesEmail(m, { test, next });
+  const itemFor = (p) => ({ to: p.email, ...mail });
+  const tags = [{ name: 'kind', value: test ? 'board-minutes-preview' : 'board-minutes' }];
+  if (test) {
+    const r = await sendEach(env, people.map(itemFor), { tags, replyTo });
+    return { sent: r.sent, failed: r.failed, errors: r.errors, to };
+  }
+  const r = await sendOnce(env, { kind: 'minutes', m, by, people, itemFor, tags, replyTo, seen });
+  return { sent: r.sent, failed: r.failed, errors: r.errors, unsure: r.unsure, ...(r.skipped.length ? { skipped: r.skipped } : {}), ...(r.unrecorded ? { unrecorded: true } : {}), ...(r.replayed ? { replayed: r.replayed } : {}) };
 }
 
 // Plain text: Google copies an invite's notes into its .ics as they are, and
@@ -2028,6 +3634,58 @@ export function welcomeEmail({ name = '', email = '', test = false, inviter = nu
   };
 }
 
+/**
+ * After a sign-in email send, its marks settled at the members it went to, wherever their record is now: a People rename
+ * while it went moves their marks (./rename-content.js, in its own batch), so each is found by this send's own moment AND
+ * the address it went to (members[k] = at, addresses[k] = their email), their own web address first, never by the web
+ * address the send started with (Board QA round 7: unconfirmed stayed on the old address for good, and the row's send
+ * went again). went: Resend took it, so it's no longer unconfirmed; else a sure no, so their marks go back as they were
+ * before this send. Written only over the record as read, read again on a clash
+ */
+async function settleWelcomeMarks(DB, { at, recipients, was, went }) {
+  await readState(DB, 'welcome');
+  for (let i = 0; i < 5; i++) {
+    const row = await DB.prepare("SELECT data FROM board_state WHERE key = 'welcome'").first();
+    const cur = parse(row?.data, {}) || {};
+    const members = { ...(cur.members || {}) };
+    const addresses = { ...(cur.addresses || {}) };
+    let unconfirmed = [...(cur.unconfirmed || [])];
+    const used = new Set();
+    for (const p of recipients) {
+      const ours = Object.keys(members).filter((k) => !used.has(k) && members[k] === at && addresses[k] === p.email);
+      const k = ours.includes(p.slug) ? p.slug : ours[0];
+      if (!k) continue; // (nothing of this send's under any address now: a send since, or they're gone)
+      used.add(k);
+      if (went) { unconfirmed = unconfirmed.filter((x) => x !== k); continue; }
+      if (was.members?.[p.slug] !== undefined) members[k] = was.members[p.slug]; else delete members[k];
+      if (was.addresses?.[p.slug] !== undefined) addresses[k] = was.addresses[p.slug]; else delete addresses[k];
+      if (!(was.unconfirmed || []).includes(p.slug)) unconfirmed = unconfirmed.filter((x) => x !== k);
+    }
+    // (put back as it was: an empty list where there was none before this send is none again)
+    const kept = (obj, had) => (Object.keys(obj).length || had !== undefined ? obj : undefined);
+    const next = { ...cur, members: kept(members, went ? cur.members : was.members), addresses: kept(addresses, went ? cur.addresses : was.addresses), unconfirmed: unconfirmed.length ? unconfirmed : undefined,
+      // (a sure no: the board's told-or-not as it was before this send, too)
+      ...(went ? {} : { sentAt: was.sentAt, sent: was.sent, lastClick: was.lastClick, lastTo: was.lastTo }) };
+    const json = JSON.stringify(next);
+    const r = row
+      ? await DB.prepare("UPDATE board_state SET data = ?, updated_at = ? WHERE key = 'welcome' AND data = ?").bind(json, nowIso(), row.data).run()
+      : await DB.prepare("INSERT OR IGNORE INTO board_state (key, data, updated_at) VALUES ('welcome', ?, ?)").bind(json, nowIso()).run();
+    if ((r?.meta?.changes ?? 0) > 0) return;
+  }
+  console.error('[board] a sign-in email send’s marks weren’t settled: the record kept changing');
+}
+
+/**
+ * Whether the sign-in email holding its claim has finished: everyone on the claim has it marked at or after the claim,
+ * and confirmed (Resend said it took it). A read that fails says no (it's said as going out, for two minutes at most)
+ */
+async function welcomeFinished(DB) {
+  const rows = (await DB.prepare("SELECT key, data, updated_at FROM board_state WHERE key IN ('welcome', 'welcome-sending')").all().catch(() => null))?.results || [];
+  const claim = rows.find((r) => r.key === 'welcome-sending');
+  const to = parse(claim?.data, {}).to || [];
+  const w = parse(rows.find((r) => r.key === 'welcome')?.data, {});
+  return !!claim && to.length > 0 && to.every((slug) => String(w.members?.[slug] || '') >= String(claim.updated_at) && !(w.unconfirmed || []).includes(slug));
+}
 /** Email each active board member (on their own) how to sign in, from the admin sending it (`by`); test: only `to` */
 export async function sendWelcome(env, opts = {}) {
   if (Array.isArray(opts.to)) return sendWelcomeNow(env, opts);
@@ -2037,12 +3695,18 @@ export async function sendWelcome(env, opts = {}) {
   const now = nowIso();
   const got = await env.DB.prepare("INSERT INTO board_state (key, data, updated_at) VALUES ('welcome-sending', '{}', ?) ON CONFLICT(key) DO UPDATE SET data = '{}', updated_at = excluded.updated_at WHERE board_state.updated_at < ?")
     .bind(now, new Date(Date.parse(now) - 2 * 60 * 1000).toISOString()).run();
-  if (!got?.meta?.changes) throw Object.assign(new Error('Another sign-in email was going out at the same moment, so this one wasn’t sent. Board access shows who has it now.'), { status: 409 });
+  if (!got?.meta?.changes) {
+    // (a send that finished, whose claim didn't come off: said as gone, never as going out. Board QA round 12)
+    if (await welcomeFinished(env.DB)) throw Object.assign(new Error('The sign-in email went a moment ago, so it didn’t go again. Board access shows who has it now.'), { status: 409, extra: { already: true } });
+    throw Object.assign(new Error('Another sign-in email was going out at the same moment, so this one wasn’t sent. Board access shows who has it now.'), { status: 409 });
+  }
   try {
     if (opts.check) await opts.check();
     return await sendWelcomeNow(env, opts);
   } finally {
-    await env.DB.prepare("DELETE FROM board_state WHERE key = 'welcome-sending'").run();
+    // (a claim that won't come off holds the next send two minutes at most, never this one's answer: by now its emails
+    // may have gone. Board QA round 12)
+    await env.DB.prepare("DELETE FROM board_state WHERE key = 'welcome-sending'").run().catch((err) => console.error('[board] sign-in email claim', err?.message || err));
   }
 }
 
@@ -2087,11 +3751,14 @@ async function sendWelcomeNow(env, { to = null, slugs = null, due = false, again
   const helpers = [...new Set(replyTo.map((e) => firstName(staffFor(people, e)?.name)).filter(Boolean))];
   const signable = signablePapers(docs);
   const items = recipients.filter((p, i) => recipients.findIndex((x) => x.email === p.email) === i).map((p) => ({ to: p.email, ...welcomeEmail({ name: p.name, email: p.email, test, inviter, next, helpers, toSign: signable.filter((d) => !(p.slug && d.signed[p.slug])).map((d) => d.title) }) }));
+  // (this send's own moment: its marks are found again by it and the address each went to, settleWelcomeMarks)
+  let marked = '';
   if (!test) {
     // Recorded before it goes: a send cut off midway (the page closed, the Worker stopped) counts as sent, so it never
     // doubles. Each member's own time (their row on Board → Members) and the address it went to (a corrected one is due
     // again); the board counts as told (sentAt) by the whole board's send, or once a pick has reached everyone
     const at = nowIso();
+    marked = at;
     const members = { ...(was.members || {}), ...Object.fromEntries(recipients.map((p) => [p.slug, at])) };
     const addresses = { ...(was.addresses || {}), ...Object.fromEntries(recipients.map((p) => [p.slug, p.email])) };
     // (one who has signed in already knows how)
@@ -2109,15 +3776,22 @@ async function sendWelcomeNow(env, { to = null, slugs = null, due = false, again
   // (a gateway's 502, 503 or 504 in front of Resend is no answer too). Resend's own error status is a sure no: nobody got
   // it, so the record goes back as it was
   const unsure = !test && r.failed > 0 && r.errors.some((e) => !/^Resend \d+:/.test(String(e)) || /^Resend 50[234]:/.test(String(e)));
-  if (!test && !r.sent && !unsure) await writeState(env.DB, 'welcome', was);
-  // Resend confirmed it: these are no longer unconfirmed
-  else if (!test && !unsure) {
-    const now = await readState(env.DB, 'welcome');
-    const sentTo = new Set(recipients.map((p) => p.slug));
-    const unconfirmed = (now.unconfirmed || []).filter((k) => !sentTo.has(k));
-    await writeState(env.DB, 'welcome', { ...now, unconfirmed: unconfirmed.length ? unconfirmed : undefined });
+  // Resend confirmed it: these are no longer unconfirmed; a sure no: their marks go back as they were. Either way at the
+  // members it went to, wherever their record is now (a People rename while it went moved their marks). Tried three
+  // times; when even that can't be written, the emails went (or surely didn't) and the answer says so, never "Something
+  // went wrong … then try again": the marks kept before they went still say who has it, so nobody gets it again, and
+  // Members shows it as sent, not confirmed (Board QA round 12, Nov 23 2026)
+  let unrecorded = false;
+  if (!test && !unsure) {
+    for (let i = 0; ; i++) {
+      try { await settleWelcomeMarks(env.DB, { at: marked, recipients, was, went: !!r.sent }); break; } catch (err) {
+        console.error('[board] a sign-in email send’s marks', err?.message || err);
+        if (i >= 2) { unrecorded = true; break; }
+        await new Promise((res) => setTimeout(res, 40 * (i + 1)));
+      }
+    }
   }
-  return { sent: r.sent, ...(!test && r.sent && recipients.length !== items.length ? { reached: recipients.length } : {}), failed: r.failed, errors: r.errors, unsure: unsure || undefined, ...(unusable.length ? { unusable } : {}), ...(signedIn.length ? { signedIn } : {}), to: test ? to : undefined };
+  return { sent: r.sent, ...(!test && r.sent && recipients.length !== items.length ? { reached: recipients.length } : {}), failed: r.failed, errors: r.errors, unsure: unsure || undefined, ...(unrecorded && r.sent ? { unrecorded: true } : {}), ...(unusable.length ? { unusable } : {}), ...(signedIn.length ? { signedIn } : {}), to: test ? to : undefined };
 }
 
 // ─── Asking a member to sign ────────────────────────────────────────
@@ -2180,6 +3854,8 @@ export function signAskEmail({ name = '', email = '', papers = [], from = '', fi
 export async function noteOpened(DB, docId, member, evidence = {}) {
   await ensureSchema(DB);
   const doc = (await listDocs(DB)).find((d) => d.id === docId);
+  // (a paper not on the board page isn't there for them, whether it exists or not)
+  if (member?.slug && !doc?.shared) throw Object.assign(new Error('That paper isn’t on the board page'), { status: 404 });
   if (!doc?.sign || !doc.shared || !member?.slug) return false;
   const year = thisYear();
   return appendEvents(DB, async () => {
@@ -2204,11 +3880,38 @@ export async function signAsks(DB, year = thisYear()) {
 export async function askToSign(env, { slugs = null, by = '', replyTo = [], to = null } = {}) {
   if (!emailConfigured(env)) throw Object.assign(new Error('Email isn’t set up (RESEND_API_KEY)'), { status: 503 });
   await ensureSchema(env.DB);
+  if (Array.isArray(to)) return askToSignNow(env, { slugs, by, replyTo, to });
+  // One ask at a time, whoever presses (two tabs, both founders, the whole board and one member's own ask), as the
+  // board's other emails go (sendOnce): a second is told it's going out, and once it has, who had it in the last ten
+  // minutes isn't asked again. Board QA round 11, Nov 23 2026: two tabs a moment apart emailed each member twice
+  const at = new Date().toISOString();
+  await readState(env.DB, SIGN_ASK_HOLD); // (makes the table)
+  const claimed = await env.DB.prepare('INSERT INTO board_state (key, data, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at WHERE board_state.updated_at < ?')
+    .bind(SIGN_ASK_HOLD, JSON.stringify({ by }), at, new Date(Date.parse(at) - SEND_HOLD_MS).toISOString()).run();
+  if (!claimed?.meta?.changes) {
+    const other = (await readState(env.DB, SIGN_ASK_HOLD)).by;
+    // (`lookAgain`: who was asked is written once it has gone, so Members looks again by itself until it shows. Round 12)
+    if (other && normEmail(other) === normEmail(by)) throw Object.assign(new Error('You’re asking the board to sign right now, maybe in another tab. It goes once, so there’s nothing to press.'), { status: 409, extra: { sending: true, lookAgain: true } });
+    const name = await senderFirst(env.DB, other);
+    throw Object.assign(new Error(`The email asking the board to sign is going out right now${name ? ` (${name} is sending it)` : ''}. It goes once, so there’s nothing to press.`), { status: 409, extra: { sending: true, lookAgain: true } });
+  }
+  try {
+    return await askToSignNow(env, { slugs, by, replyTo, to: null });
+  } finally {
+    // (a hold that won't come off stops the next ask for two minutes at most, never this one's answer)
+    await env.DB.prepare('DELETE FROM board_state WHERE key = ?').bind(SIGN_ASK_HOLD).run().catch((err) => console.error('[board] ask to sign, its hold', err?.message || err));
+  }
+}
+/** The ask to sign that's going out now (askToSign's hold), and who had it when, kept before it goes (a send cut off counts) */
+const SIGN_ASK_HOLD = 'board-send:sign-ask:sending';
+const SIGN_ASK_HAD = 'board-send:sign-ask';
+async function askToSignNow(env, { slugs, by, replyTo, to }) {
   const test = Array.isArray(to);
   const year = thisYear();
-  const [board, people, settings, docs, asks, seen] = await Promise.all([
+  const [board, people, settings, docs, asks, seen, was] = await Promise.all([
     activeBoard(env.DB), roster(env.DB), getSettings(env.DB), listDocs(env.DB), signAsks(env.DB, year),
     env.DB.prepare('SELECT slug FROM board_seen').all().then((r) => new Set((r.results || []).map((x) => x.slug))),
+    test ? {} : readState(env.DB, SIGN_ASK_HAD),
   ]);
   const signable = signablePapers(docs);
   if (!signable.length) throw Object.assign(new Error('There’s nothing for the board to sign: tick Required on a paper in Documents, with its words or its file'), { status: 409 });
@@ -2225,21 +3928,38 @@ export async function askToSign(env, { slugs = null, by = '', replyTo = [], to =
   if (!picked.length) throw Object.assign(new Error('They aren’t on People → Board now'), { status: 409 });
   const left = picked.filter((p) => papersOf(p.slug).length);
   const noEmail = left.filter((p) => !isEmail(p.email)).map((p) => p.name);
-  const recent = left.filter((p) => isEmail(p.email) && asks[p.slug] && Date.now() - Date.parse(asks[p.slug].at) < 10 * 60 * 1000);
+  // Asked in the last ten minutes: by the ask's own record (Members' "asked"), or by what the last one kept before it went
+  const now = Date.now();
+  const had = Object.fromEntries(Object.entries(was.had || {}).filter(([, t]) => now - Date.parse(t) < SEND_AGAIN_MS));
+  const lately = (p) => (asks[p.slug] && now - Date.parse(asks[p.slug].at) < SEND_AGAIN_MS) || !!had[normEmail(p.email)];
+  const recent = left.filter((p) => isEmail(p.email) && lately(p));
   const recipients = left.filter((p) => isEmail(p.email) && !recent.includes(p));
   const base = { signed: picked.length - left.length, recent: recent.map((p) => p.name), noEmail };
   if (!recipients.length) return { sent: 0, failed: 0, errors: [], ...base };
+  // Kept before it goes: one cut off midway (the page closed, the Worker stopped, no answer) counts as gone for ten minutes
+  const at = new Date(now).toISOString();
+  const keep = { at, by, had: { ...had, ...Object.fromEntries(recipients.map((p) => [normEmail(p.email), at])) } };
+  await writeState(env.DB, SIGN_ASK_HAD, keep);
   const items = recipients.map((p) => ({ to: p.email, ...signAskEmail({ name: p.name, email: p.email, papers: papersOf(p.slug), from: sender?.name || '', firstTime: !seen.has(p.slug) }) }));
   const r = await sendEmailItems(env, items, { from: items[0].from, tags: [{ name: 'kind', value: 'board-sign-ask' }], replyTo });
   // Asked, once Resend took it, or when it may have (no answer is no sure no); Resend's own error is a sure no
   const unsure = r.failed > 0 && r.errors.some((e) => !/^Resend \d+:/.test(String(e)) || /^Resend 50[234]:/.test(String(e)));
+  // (Resend's own no to all of them: nobody has it, and the record says so)
+  if (!r.sent && !unsure) await writeState(env.DB, SIGN_ASK_HAD, { ...keep, had }).catch((err) => console.error('[board] ask to sign, putting its record back', err?.message || err));
   if (r.sent || unsure) {
-    const at = nowIso();
     // (each ask in the chain too: about every paper they have to sign, so no one paper's)
-    await appendEvents(env.DB, async () => ({
-      stmts: recipients.map((p) => env.DB.prepare('INSERT INTO board_sign_asks (slug, year, at, by, n) VALUES (?, ?, ?, ?, 1) ON CONFLICT(slug, year) DO UPDATE SET at = excluded.at, by = excluded.by, n = board_sign_asks.n + 1').bind(p.slug, year, at, String(by || '').slice(0, 200))),
-      events: recipients.map((p) => ({ kind: 'asked', docId: null, slug: p.slug, year, at, by, detail: { to: p.email, papers: papersOf(p.slug).map((x) => x.id), unsure: unsure || undefined } })),
-    }));
+    try {
+      await appendEvents(env.DB, async () => ({
+        stmts: recipients.map((p) => env.DB.prepare('INSERT INTO board_sign_asks (slug, year, at, by, n) VALUES (?, ?, ?, ?, 1) ON CONFLICT(slug, year) DO UPDATE SET at = excluded.at, by = excluded.by, n = board_sign_asks.n + 1').bind(p.slug, year, at, String(by || '').slice(0, 200))),
+        events: recipients.map((p) => ({ kind: 'asked', docId: null, slug: p.slug, year, at, by, detail: { to: p.email, papers: papersOf(p.slug).map((x) => x.id), unsure: unsure || undefined } })),
+      }));
+    } catch (err) {
+      // The emails went and Members' record of them didn't (the database didn't answer): said as that, never "nothing
+      // was sent" nor "try again". What was kept before they went stops them going again for ten minutes (Board QA round 11)
+      console.error('[board] asked to sign, its record', err?.message || err);
+      const n = r.sent || recipients.length;
+      throw Object.assign(new Error(`The email went to ${plural(n, 'board member')}, but the site couldn’t note it on Members just now, so it doesn’t show them as asked. It won’t go to them again for ten minutes.`), { went: true, extra: { sent: r.sent, failed: r.failed, unrecorded: true } });
+    }
   }
   return { sent: r.sent, failed: r.failed, errors: r.errors, unsure: unsure || undefined, ...base };
 }
@@ -2304,7 +4024,8 @@ export async function advisoryBits(env, { now = Date.now() } = {}) {
 // ─── The board page ─────────────────────────────────────────────────
 
 async function siteDoc(DB, key) {
-  try { return parse((await DB.prepare('SELECT data FROM site_config WHERE key = ?').bind(key).first())?.data, null); } catch { return null; }
+  // (no site_config table is no document; a read that failed is thrown, for its caller to say so: Board QA round 12)
+  try { return parse((await DB.prepare('SELECT data FROM site_config WHERE key = ?').bind(key).first())?.data, null); } catch (err) { if (/no such table/i.test(String(err?.message || err))) return null; throw err; }
 }
 /** SOARD's public tax returns and audits (Site → Financials), through the site's own /files/ route so the page's viewer opens them */
 export const filingsOf = (doc) => (doc?.documents || []).map((d) => ({ title: d.title, year: d.year, type: d.type, url: String(d.url || '').replace(/^https:\/\/files\.sunshineonaranneyday\.com\/financials\//, '/files/financials/') }))
@@ -2317,41 +4038,90 @@ export const filingsOf = (doc) => (doc?.documents || []).map((d) => ({ title: d.
  */
 export async function portalWords(env, { member = null } = {}) {
   await ensureSchema(env.DB);
-  const [meetings, docs, financials] = await Promise.all([listMeetings(env.DB), listDocs(env.DB), siteDoc(env.DB, 'financials')]);
+  const [meetings, docs, financials] = await Promise.all([listMeetings(env.DB), listDocs(env.DB), siteDoc(env.DB, 'financials').catch(() => null)]);
   const ids = [
-    ...meetings.map(forBoard).filter(Boolean).flatMap((m) => m.files.map((f) => f.id)),
+    ...meetings.map(boardCopy).filter(Boolean).flatMap((m) => m.files.map((f) => f.id)),
     ...docs.filter((d) => (d.shared || !member) && d.file && !d.file.staffOnly).map((d) => d.file.id),
   ];
   const { wordsFor, filingWordsFor, stillToRead } = await import('./_board-file-words.js');
   return { files: await wordsFor(env.DB, ids), filings: await filingWordsFor(env.DB, filingsOf(financials).map((f) => f.url)), reading: await stillToRead(env.DB) };
 }
 
-/** Everything the board page shows, for a member (`member`) or an admin looking (`admin`) */
-export async function portalData(env, { member = null, admin = false, adminEmail = '', now = Date.now() } = {}) {
+/**
+ * A member on the board page at `t` (ms): the page read (portalData), or something they did on it (./_board-activity.js:
+ * a look the page's tracker reports, an answer, a meeting followed live, a file opened). A visit lasts while they're
+ * there, each of these keeping it going, and ends once VISIT_GAP_MS goes by with none (../../public/admin/board-shared.js:
+ * the same sittings Board → Members counts). The first after that starts the next, and this one becomes the one before
+ * (in one statement, so two at once agree; each column set from the row as it was). One older than the visit's last (a
+ * report sent again late) changes nothing
+ */
+export async function keepVisit(DB, who, t = Date.now()) {
+  await ensureSchema(DB);
+  await stateReady(DB);
+  const at = new Date(t).toISOString();
+  const gap = new Date(t - VISIT_GAP_MS).toISOString();
+  // (only at the address that's theirs this moment, never one a rename is moving or has moved: ./_member-write.js ownRow)
+  const [own, mine] = await ownRow(DB, who);
+  await DB.prepare(`INSERT INTO board_seen (slug, at, prev, last) SELECT me.s, ?, NULL, ? ${own} ON CONFLICT(slug) DO UPDATE SET
+      prev = CASE WHEN COALESCE(board_seen.last, board_seen.at, '') < ? THEN board_seen.at ELSE board_seen.prev END,
+      at = CASE WHEN COALESCE(board_seen.last, board_seen.at, '') < ? THEN excluded.at ELSE board_seen.at END,
+      last = MAX(COALESCE(board_seen.last, ''), excluded.last)`)
+    .bind(at, at, ...mine, gap, gap).run();
+}
+/**
+ * Everything the board page shows, for a member (`member`) or an admin looking (`admin`). Every part of its read is its
+ * own part: one that fails is marked in `unread` and the rest of the page opens (Board QA round 13: one failed read of
+ * the month-end balances, the papers' words, the member's own files, the minutes' corrections or the signed minutes
+ * answered the whole page with a 500). The meetings, the papers, the settings, the month-end balances, which files are
+ * the member's own, the papers' words, their adopted mark and their signed copies each say so in their place
+ * (../../public/admin/board/unread.js). `meetingsRead`: the meetings' read when the caller has one under way (./board-
+ * portal.js reads them once for the page and what's beside it)
+ */
+export async function portalData(env, { member = null, admin = false, adminEmail = '', now = Date.now(), meetingsRead = null } = {}) {
   await ensureSchema(env.DB);
   const today = todayEastern(now);
-  const [meetings, docs, numbers, history, people, filings, snapshot, settings, gifts] = await Promise.all([
-    listMeetings(env.DB), listDocs(env.DB), liveNumbers(env, { now }), cashHistory(env.DB), roster(env.DB, { withEmails: true }),
-    siteDoc(env.DB, 'financials'), siteDoc(env.DB, 'financial-snapshot'), getSettings(env.DB), giftsNow(env.DB, { now }).catch(() => null),
+  const unreadHere = {};
+  // (Board's tables not set up is no part: the page's 503 in words, as every route says it, ./SETUP_DOWN)
+  const lostHere = (part, also = null) => (err) => { if (err?.setup) throw err; console.error(`[board] ${part}`, err?.message || err); unreadHere[part] = true; return also; };
+  const [meetingsNow, docsNow, numbers, history, people, filings, snapshot, settingsNow, gifts] = await Promise.all([
+    (meetingsRead || listMeetings(env.DB)).catch(lostHere('meetings')), listDocs(env.DB).catch(lostHere('docs')), liveNumbers(env, { now }), cashHistory(env.DB).catch(lostHere('history')), roster(env.DB, { withEmails: true }),
+    // (the tax returns and the tax return's year, and the year's major gifts: a read that failed marks its part, as
+    // liveNumbers' do, never an empty list: Board QA round 12)
+    siteDoc(env.DB, 'financials').catch(lostHere('sources')), siteDoc(env.DB, 'financial-snapshot').catch(lostHere('sources')), getSettings(env.DB).catch(lostHere('settings')), giftsNow(env.DB, { now }).catch(lostHere('gifts')),
   ]);
-  let seen = null;
+  const meetings = meetingsNow || [];
+  const docs = docsNow || [];
+  // (the settings not read: no admins named, no quorum, no one the invites come from, never a default said as SOARD's)
+  const settings = settingsNow || { quorum: null, admins: [], invitesFrom: '' };
+  // (the month-end balances only matter without QuickBooks' own months: the cash a year back, Cash over time)
+  if (unreadHere.history && numbers.books?.months?.length > 1) delete unreadHere.history;
+  // The visit before this one, for what's new since: the same for the whole visit, every reload, tab and device. This
+  // read is a look too (a reload, a tab coming back, the page reading itself again), and so is everything they do on
+  // the page while it's open (./keepVisit)
+  let lastSeen = null;
   if (member) {
-    seen = await env.DB.prepare('SELECT at FROM board_seen WHERE slug = ?').bind(member.slug).first();
-    if (!seen || now - Date.parse(seen.at) > 10 * 60 * 1000) await env.DB.prepare('INSERT OR REPLACE INTO board_seen (slug, at) VALUES (?, ?)').bind(member.slug, new Date(now).toISOString()).run();
+    // (a visit not kept, or the last one not read, is a line missed: the page opens either way. Round 9's rule; Board QA
+    // round 11, Nov 23 2026: a failed write of the visit answered the whole page with a 500)
+    await keepVisit(env.DB, member, now).catch((err) => console.error('[board] keeping the visit', err?.message || err));
+    lastSeen = (await env.DB.prepare('SELECT prev FROM board_seen WHERE slug = ?').bind(member.slug).first().catch((err) => { console.error('[board] the last visit', err?.message || err); return null; }))?.prev || null;
   }
-  // A member's own documents (put with an item they present) are marked, so they can take them off again
-  const own = member?.email ? new Set(((await env.DB.prepare('SELECT id FROM board_files WHERE lower(by) = ?').bind(String(member.email).toLowerCase()).all()).results || []).map((r) => r.id)) : new Set();
-  const shared = meetings.map(forBoard).filter(Boolean).map((m) => (own.size ? { ...m, files: m.files.map((f) => (own.has(f.id) ? { ...f, mine: true } : f)) } : m));
+  // A member's own documents (put with an item they present) are marked, so they can take them off again (not read: none
+  // marked, and the page says which are theirs couldn't load)
+  const own = member?.email ? new Set(((await env.DB.prepare('SELECT id FROM board_files WHERE lower(by) = ?').bind(String(member.email).toLowerCase()).all().catch(lostHere('ownFiles', { results: [] }))).results || []).map((r) => r.id)) : new Set();
+  const shared = meetings.map(boardCopy).filter(Boolean).map((m) => (own.size ? { ...m, files: m.files.map((f) => (own.has(f.id) ? { ...f, mine: true } : f)) } : m))
+    .map((m) => (m.snapshot ? { ...m, snapshot: snapshotFor(m.snapshot, meetings) } : m));
   // Their adopted signature and initials (from the last time they signed), and whether they've agreed to sign electronically
-  const marked = member?.slug ? await env.DB.prepare('SELECT mark, initials, consent_at FROM board_member_marks WHERE slug = ?').bind(member.slug).first().catch(() => null) : null;
+  // (either not read is marked, never said as no mark adopted or no copy kept)
+  const marked = member?.slug ? await env.DB.prepare('SELECT mark, initials, consent_at FROM board_member_marks WHERE slug = ?').bind(member.slug).first().catch(lostHere('mark')) : null;
   const myMark = marked ? { ...parse(marked.mark, {}), initials: marked.initials || '', consented: !!marked.consent_at } : null;
   // Their signed copies, every year's (this year's and earlier wordings' too): each to open again
-  const myCopies = member?.slug ? ((await env.DB.prepare('SELECT doc_id, year, version, record_id, at FROM board_signatures WHERE slug = ?1 AND record_id IS NOT NULL UNION ALL SELECT doc_id, year, version, record_id, at FROM board_signatures_earlier WHERE slug = ?1 AND record_id IS NOT NULL ORDER BY year DESC, at DESC').bind(member.slug).all().catch(() => ({ results: [] }))).results || []) : [];
+  const myCopies = member?.slug ? ((await env.DB.prepare('SELECT doc_id, year, version, record_id, at FROM board_signatures WHERE slug = ?1 AND record_id IS NOT NULL UNION ALL SELECT doc_id, year, version, record_id, at FROM board_signatures_earlier WHERE slug = ?1 AND record_id IS NOT NULL ORDER BY year DESC, at DESC').bind(member.slug).all().catch(lostHere('copies', { results: [] }))).results || []) : [];
   const mine = member?.slug || null;
   // A paper read as its PDF: its words, as read, to find it by them
   const fileWords = {};
   const pdfIds = docs.filter((d) => d.shared && !d.body && d.file).map((d) => d.file.id);
-  if (pdfIds.length) for (const r of ((await env.DB.prepare(`SELECT id, COALESCE(NULLIF(words, ''), words_part) AS words FROM board_files WHERE id IN (${pdfIds.map(() => '?').join(',')})`).bind(...pdfIds).all()).results || [])) if (r.words) fileWords[r.id] = r.words.slice(0, 60000);
+  // (not read: search finds those papers by their names alone, and says so)
+  if (pdfIds.length) for (const r of ((await env.DB.prepare(`SELECT id, COALESCE(NULLIF(words, ''), words_part) AS words FROM board_files WHERE id IN (${pdfIds.map(() => '?').join(',')})`).bind(...pdfIds).all().catch(lostHere('paperWords', { results: [] }))).results || [])) if (r.words) fileWords[r.id] = r.words.slice(0, 60000);
   // The words a member signed, for each paper they're asked to sign again: what changed, shown beside the new (from the
   // last version their signature counted on: a typo kept since isn't a change to them)
   const signedBodies = {};
@@ -2360,7 +4130,8 @@ export async function portalData(env, { member = null, admin = false, adminEmail
     const last = mine && d.prior?.[mine];
     const v = mine && d.body && !d.signed[mine] && (d.before?.[mine] ? Math.max(d.before[mine].version, d.signFrom - 1) : last && last.version && last.version < d.version ? last.version : 0);
     if (!v) continue;
-    const row = await env.DB.prepare('SELECT body FROM board_doc_versions WHERE doc_id = ? AND version = ?').bind(d.id, v).first();
+    // (not read: the paper says what they signed before couldn't load, never that nothing changed)
+    const row = await env.DB.prepare('SELECT body FROM board_doc_versions WHERE doc_id = ? AND version = ?').bind(d.id, v).first().catch(lostHere('signedBodies'));
     if (row?.body) signedBodies[d.id] = row.body;
   }
   // The Board area's admins by their names on People; who to ask is the one the invites come from
@@ -2374,7 +4145,7 @@ export async function portalData(env, { member = null, admin = false, adminEmail
   const pending = ahead && !(sharedNext && sharedNext.date <= ahead.date) ? ahead : null;
   const pendingInvite = pending && mine ? repliesOf(pending)[mine] || '' : '';
   // An admin looking at the board page: today's practice meeting, if they've started one (members never see it)
-  const practice = admin && !member ? await todayPractice(env.DB, now) : null;
+  const practice = admin && !member ? await todayPractice(env.DB, now).catch(lostHere('practice')) : null;
   const staffSlug = admin && !member ? people.staff.find((p) => String(adminEmail).toLowerCase().startsWith(`${String(p.name).split(/\s+/)[0].toLowerCase()}@`))?.slug || null : null;
   return {
     ...(admin && !member ? {
@@ -2391,9 +4162,9 @@ export async function portalData(env, { member = null, admin = false, adminEmail
       location: pending.location, address: pending.address, video: pending.video || pending.invite?.meet || '',
       onCalendar: !!pendingInvite, myInvite: pendingInvite, inviteOut: inviteOut(pending), inviteBy: inviteFrom(pending, people, settings),
     } : null,
-    // lastSeen: the visit before this one (a visit lasts 10 minutes), for what's new since
+    // lastSeen: when the visit before this one began (above), for what's new since
     // An admin looking: who they are on People (`as`), so the item they present asks them for its report too
-    me: member ? { name: member.name, slug: member.slug, title: member.title, email: member.email, admin, lastSeen: seen?.at || null, ...(myMark ? { mark: myMark } : {}) }
+    me: member ? { name: member.name, slug: member.slug, title: member.title, email: member.email, admin, lastSeen, ...(myMark ? { mark: myMark } : {}) }
       : { name: null, slug: null, admin, as: people.staff.find((p) => String(adminEmail).toLowerCase().startsWith(`${String(p.name).split(/\s+/)[0].toLowerCase()}@`))?.slug || null },
     today,
     // Their own answer here, else how they answered the calendar invite (which also means it's on their calendar)
@@ -2422,9 +4193,16 @@ export async function portalData(env, { member = null, admin = false, adminEmail
       ...(!d.body && d.file && fileWords[d.file.id] ? { fileWords: fileWords[d.file.id] } : {}),
       signedCount: people.board.filter((p) => signed[p.slug]).length,
     })),
-    numbers,
+    // (the month-end balances not read are today's numbers' part too: a meeting's money goes by those flags)
+    numbers: unreadHere.history ? { ...numbers, unread: { ...(numbers.unread || {}), history: true } } : numbers,
+    // Each part whose read failed just now (the money, the makeovers, the kids served, the gifts, the tax returns, the
+    // events, and round 13's: the meetings, the papers, the settings, the month-end balances, which files are theirs,
+    // the papers' words, their mark, their signed copies): the page says so in its place and leaves it out of search
+    // (public/admin/board/unread.js)
+    // (the givers' names among them: Keep anonymous not read, every name kept hidden and said so, ./_board-gifts.js)
+    unread: { ...(numbers.unread || {}), ...unreadHere, ...(gifts?.namesUnread ? { givers: true } : {}) },
     // Cash at each month's end: QuickBooks' own month-ends once it's connected (13 of them, the books'), else the banks' history
-    cashHistory: numbers.books?.months?.length > 1 ? [...numbers.books.months].reverse().map((r) => ({ month: r.month, total: r.total, at: r.end })) : history,
+    cashHistory: numbers.books?.months?.length > 1 ? [...numbers.books.months].reverse().map((r) => ({ month: r.month, total: r.total, at: r.end })) : history || [],
     // The public copies, through the site's own /files/ route so the page's viewer can open them
     filings: filingsOf(filings),
     snapshot: snapshot || null,
@@ -2450,6 +4228,34 @@ const isoOf = (ms) => new Date(ms).toISOString();
 const HOW = ['present', 'remote'];
 const VOTE_CHOICES = ['for', 'against', 'abstain'];
 const err = (message, status) => Object.assign(new Error(message), { status });
+/**
+ * What a page is told of an error the code never meant to say (a program's own, the database's): plain words, and the
+ * real one in the log. Anything Board says on purpose is said as it is
+ */
+export function sayable(e) {
+  const raw = e instanceof TypeError || e instanceof ReferenceError || e instanceof RangeError || e instanceof SyntaxError || /D1_ERROR|SQLITE|constraint failed|no such (table|column)|Cannot read propert/i.test(String(e?.message || e));
+  if (!raw) return String(e?.message || e || '');
+  console.error('[board]', e?.stack || e);
+  return 'Something went wrong on the site’s side. Reload the page to see what was saved, then try again.';
+}
+
+// ─── A press that changed nothing, said so ──────────────────────────
+// Board QA round 13 (Nov 24 2026): every press on the board page answered the database not answering, before anything
+// changed, with "Something went wrong … Reload the page to see what was saved", and the meeting page's own save said
+// to reload with its change not saved. Each press below reads first and lands in one write (or a send it can tell went),
+// so the database failing in it changed nothing: said in its words, a 503 the page offers Try again for. Only a
+// program's own error is "Something went wrong"
+
+/**
+ * The answer for an error, the same for the board page and Board (board-portal.js, board-admin.js): Board's tables not
+ * set up, and anything said on purpose (a 4xx, or a 503 in words), as it is; anything else is the program's own, said
+ * in sayable's words (500). `current`: a 409's copy of what's there now, for Board's merge (never the board page's)
+ */
+export function errorAnswer(err, { current = false } = {}) {
+  if (err?.setup) return Response.json({ ok: false, error: err.message }, { status: 503 });
+  if (err?.status && (err.status < 500 || (err.status === 503 && err.unread))) return Response.json({ ok: false, error: err.message, ...(current && err.current ? { current: err.current } : {}), ...(err.extra || {}) }, { status: err.status });
+  return Response.json({ ok: false, error: sayable(err) }, { status: 500 });
+}
 
 /**
  * A practice meeting's simulated board members, worked out from the clock (never stored, the same on every
@@ -2497,7 +4303,7 @@ async function liveMeeting(DB, id, { member = null, admin = false } = {}) {
   const m = await getMeeting(DB, id);
   if (m) {
     // An admin previews it on the screen before it's shared (as the board will see it), acting in nothing
-    if (!m.shared && !(admin && !member)) throw err('That meeting isn’t on the board page', 404);
+    if (!boardCopy(m) && !(admin && !member)) throw err('That meeting isn’t on the board page', 404);
     return { m, canAct: !!member };
   }
   const p = admin && !member ? await getPractice(DB, id) : null;
@@ -2551,14 +4357,14 @@ export async function liveView(env, id, { member = null, admin = false, adminEma
   const seen = m.practice ? m : forBoard({ ...m, shared: true });
   const sections = seen.sections.map((sec) => ({
     id: sec.id, title: sec.title, minutes: sec.minutes || 0,
-    items: sec.items.filter(isFilled).map((it) => ({ id: it.id, title: it.title, motion: it.motion || '', presenter: it.presenter, who: it.who, notes: it.notes, confidential: it.confidential, live: it.live, also: it.also, about: it.about, docs: it.docs,
+    items: sec.items.filter(isFilled).map((it) => ({ id: it.id, title: it.title, motion: it.motion || '', presenter: it.presenter, who: it.who, guests: it.guests || [], notes: it.notes, confidential: it.confidential, live: it.live, also: it.also, about: it.about, docs: it.docs,
       report: it.report, reportBy: it.reportBy, reportAt: it.reportAt, reportLook: it.reportLook || '', slideOrder: it.slideOrder || [] })),
   }));
   // The last meeting's minutes, for an item that asks the board to approve them (only from a meeting the board can see)
   const prior = [];
   for (const id of new Set(seen.sections.flatMap((sec) => sec.items.filter((it) => it.live === 'minutes' && it.about).map((it) => it.about)))) {
     const prev = await getMeeting(env.DB, id);
-    if (!prev?.shared) continue;
+    if (!boardCopy(prev)) continue;
     const f = minutesFileOf(prev);
     // Its date and name for the screen's "since we last met"; its minutes for the item that approves them
     prior.push({ id: prev.id, date: prev.date, name: meetingName(prev), files: f ? [f] : [] });
@@ -2575,7 +4381,7 @@ export async function liveView(env, id, { member = null, admin = false, adminEma
     // What the screen shows: the board's files (never a staff-only one), the last meeting's minutes, the locked numbers
     files: seen.files.map((f) => ({ id: f.id, name: f.name, type: f.type, size: f.size, kind: f.kind, at: f.at })),
     prior,
-    snapshot: m.snapshot || null,
+    snapshot: m.practice ? m.snapshot || null : await boardSnapshot(env.DB, m.snapshot),
     here: { board: here.size, of: board.length, quorum: q, met: q ? here.size >= q : null, remote: [...here.values()].filter((h) => h === 'remote').length },
     // The roll call on the screen: the board on the meeting's list, each one here (in the room or by video) or not yet
     roll: board.map((p) => ({ slug: p.slug || '', name: p.name, how: here.get(p.slug || p.key) || '' })),
@@ -2700,7 +4506,7 @@ export async function createPractice(env, { by = '', now = Date.now(), fresh = f
     }
     if (prev) docsFrom = prev.date;
   }
-  await writeMeeting(env.DB, { ...m, borrowed, docsFrom });
+  if (!(await writeOver(env.DB, { ...m, borrowed, docsFrom }, null))) throw new Error('A practice meeting with that id is already there; try again');
   return getPractice(env.DB, m.id);
 }
 
@@ -2762,6 +4568,28 @@ export async function maybeLockNumbers(env, { fetchImpl = fetch, now = Date.now(
 }
 
 /**
+ * Each meeting still ahead keeps the board as People → Board has it written down (the list withState shows), each
+ * heartbeat it differs: so the day it's held, the record it keeps is the board of that day, never the board from when it
+ * was made. People reading empty is taken for a bad read and nothing is written. Never throws. → ids written
+ */
+export async function maybeKeepRolls(env, { now = Date.now() } = {}) {
+  const kept = [];
+  try {
+    const today = todayEastern(now);
+    const rows = (await env.DB.prepare('SELECT data FROM board_meetings WHERE date >= ?').bind(today).all()).results || [];
+    const ahead = rows.map((r) => cleanMeeting(parse(r.data))).filter((m) => stillAhead(m, now));
+    const board = ahead.length ? await activeBoard(env.DB) : [];
+    if (!board.length) return kept;
+    const { followRoll } = await import('./_board-invite.js');
+    // (written from the meeting as it's read now, which has the board as it is: patchMeeting writes it over only that copy)
+    for (const m of ahead) if (followRoll(m.attendance, board) && (await patchMeeting(env.DB, m.id, (cur) => cur, { by: 'Board' }))) kept.push(m.id);
+  } catch (err) {
+    console.error('[board] keeping the board on meetings ahead', err.message);
+  }
+  return kept;
+}
+
+/**
  * Each meeting ahead that nobody has written an agenda for is on the template (templateAgenda): one drafted from the
  * last agenda goes back to it, a changed template reaches it, and when a meeting is added or moved before it, its
  * minutes item follows. A person's change makes the agenda theirs and it's left alone. Every ten minutes at most, or
@@ -2776,13 +4604,14 @@ export async function maybeTemplateAgendas(env, { now = Date.now(), force = fals
     const today = todayEastern(now);
     const changed = [];
     const real = meetings.filter((x) => !x.notBoard);
-    for (const m of real.filter((x) => x.date >= today && agendaIsDraft(x, settings.template))) {
+    // (never approved minutes' meeting, held earlier today: its parts carry what they state. minutesKept, round 15)
+    for (const m of real.filter((x) => x.date >= today && agendaIsDraft(x, settings.template) && !minutesKept(x))) {
       const prev = previousMeeting(m, real);
       const name = prev ? draftName(prev) : '';
-      const fresh = keepDocs(m.sections, templateAgenda(prev, { template: settings.template }));
+      const fresh = keepDocs(m.sections, templateAgenda(prev, { template: settings.template, date: m.date }));
       if (m.agendaFrom?.kind === 'template' && m.agendaFrom.name === name && agendaSkeleton({ sections: fresh }) === agendaSkeleton(m)) continue;
-      const done = await patchMeeting(env.DB, m.id, (cur) => (agendaIsDraft(cur, settings.template)
-        ? { ...cur, sections: keepDocs(cur.sections, templateAgenda(prev, { template: settings.template })), agendaFrom: { kind: 'template', name, at: new Date(now).toISOString() } }
+      const done = await patchMeeting(env.DB, m.id, (cur) => (agendaIsDraft(cur, settings.template) && !minutesKept(cur)
+        ? { ...cur, sections: keepDocs(cur.sections, templateAgenda(prev, { template: settings.template, date: cur.date })), agendaFrom: { kind: 'template', name, at: new Date(now).toISOString() } }
         : cur));
       if (done) changed.push(m.id);
     }
@@ -2805,11 +4634,16 @@ export async function maybeRereadEmailAgendas(env, { now = Date.now() } = {}) {
     for (const m of (await listMeetings(env.DB)).filter((x) => x.agendaFrom?.kind === 'email' && readAgain(x) && !x.minutesFrom?.typed)) {
       const f = m.files.find((x) => x.name === m.agendaFrom.name);
       let parsed = null;
-      if (f) { try { parsed = await readFileAsAgenda(env, f.id); } catch (err) { console.error('[board] reading again', f.name, err.message); } }
-      const better = !!parsed?.sections.some((s) => s.items.length);
-      await patchMeeting(env.DB, m.id, (cur) => (cur.agendaFrom?.kind === 'email' && readAgain(cur) && !cur.minutesFrom?.typed
-        ? { ...cur, ...(better ? { sections: parsed.sections } : {}), agendaFrom: { ...cur.agendaFrom, ...(better ? { at: new Date(now).toISOString() } : {}), v: AGENDA_READER } }
-        : cur));
+      // (People not answering: nothing is marked read again, and the next heartbeat reads it: never an agenda read
+      // against nobody, nor one that's done with for want of a read. Round 10. Approved minutes' meeting is never read
+      // again: its parts carry what they state, minutesKept, round 15. It's marked read all the same)
+      if (f && !minutesKept(m)) { try { parsed = await readFileAsAgenda(env, f.id); } catch (err) { if (err?.unread) throw err; console.error('[board] reading again', f.name, err.message); } }
+      let better = false;
+      await patchMeeting(env.DB, m.id, (cur) => {
+        if (!(cur.agendaFrom?.kind === 'email' && readAgain(cur) && !cur.minutesFrom?.typed)) return cur;
+        better = !!parsed?.sections.some((s) => s.items.length) && !minutesKept(cur);
+        return { ...cur, ...(better ? { sections: parsed.sections } : {}), agendaFrom: { ...cur.agendaFrom, ...(better ? { at: new Date(now).toISOString() } : {}), v: AGENDA_READER } };
+      });
       if (better) done.push(m.id);
     }
   } catch (err) {
@@ -2853,11 +4687,18 @@ export async function maybeRunBoard(env, { fetchImpl = fetch, now = Date.now() }
     await maybeSyncBoardAccess(env, { fetchImpl, now });
     await (await import('./_board-group.js')).maybeSyncBoardGroup(env, { fetchImpl, now });
     await maybeSyncBoardCalendar(env, { fetchImpl, now });
+    // A People rename whose board and Advisory Board page records didn't all follow it: finished (./_rename-finish.js);
+    // one that can't be finished as it stands is said to the staff once, in Needs attention, as Board's alerts are
+    const renames = await import('./_rename-finish.js');
+    await renames.maybeFinishRenames(env.DB, { now, ...renames.alertsFor(env) }).catch((e) => console.error('[board] renames', e?.message));
     const invites = await import('./_board-invite.js');
     await invites.maybeRefreshInvites(env, { fetchImpl, now });
     await invites.maybeFollowBoard(env, { fetchImpl, now });
+    await maybeKeepRolls(env, { now });
     await (await import('./_board-schedule.js')).maybeScheduleAhead(env, { fetchImpl, now });
     await invites.maybeCheckInvites(env, { fetchImpl, now });
+    // A board email whose noting didn't land when it went: on its meeting now, from its own record (never sent again)
+    await settleSends(env, { now });
     await maybeSendApprovedAgendas(env, { now });
     await maybeRereadEmailAgendas(env, { now });
     await maybeTemplateAgendas(env, { now });
@@ -2868,6 +4709,11 @@ export async function maybeRunBoard(env, { fetchImpl = fetch, now = Date.now() }
     try { await (await import('./_board-actions.js')).maybeRemindActions(env, { now }); } catch (err) { console.error('[board] action reminders', err?.message || err); }
     // A signed copy of the minutes that didn't get made as it was signed
     try { await (await import('./_board-minutes-sign.js')).maybeFinishSignedMinutes(env, { now }); } catch (err) { console.error('[board] signed minutes', err?.message || err); }
+    // A typed minutes' Word file behind what the minutes say (anything that wrote them without it): brought up now, so the
+    // board page's "The minutes as written" never keeps words the minutes don't have (./_board-notes.js, Board QA round 13)
+    try { await (await import('./_board-notes.js')).maybeBringUpMinutesFiles(env, { now }); } catch (err) { console.error('[board] minutes files', err?.message || err); }
+    // Bytes of files taken off whose delete didn't go just after (bytesOff): deleted now
+    try { await finishBytesOff(env); } catch (err) { console.error('[board] file bytes', err?.message || err); }
     // Last: board mail (it reads for seconds while it has a backlog), then minutes read without Workers AI (it ran out
     // of time): their motions and action items, one meeting at a time
     await maybeReadBoardMail(env, { fetchImpl, now });
@@ -2913,7 +4759,7 @@ export async function boardFacts(env) {
     env.DB.prepare('SELECT data FROM board_meetings').all().then((r) => (r.results || []).map((x) => parse(x.data))),
     calendarStatus(env.DB),
     mailStatus(env.DB),
-    readState(env.DB, 'invite-pending'),
+    import('./_board-invite.js').then((x) => x.pendingInvites(env.DB)),
     inviteCheck(env.DB),
     bankFacts(env),
     booksFacts(env),
@@ -2946,7 +4792,7 @@ export async function boardFacts(env) {
       read: stored.filter((m) => m.fromMeet?.status === 'ok').length, needsSetup: stored.filter((m) => m.fromMeet?.status === 'needs-setup').length,
       failing: stored.filter((m) => m.fromMeet?.status === 'error').length, lastAt: stored.map((m) => m.fromMeet?.at).filter(Boolean).sort().at(-1) || null,
     },
-    calendar: { configured: Boolean(env.GOOGLE_CALENDAR_KEY), ok: !!cal.ok, checkedAt: cal.checkedAt || null, invites: cal.invites || 0, gone: cal.gone || 0, failing: (cal.errors || []).length },
+    calendar: { configured: Boolean(env.GOOGLE_CALENDAR_KEY), ok: !!cal.ok, checkedAt: cal.checkedAt || null, invites: cal.invites || 0, gone: cal.gone || 0, failing: (cal.errors || []).length, unread: cal.unread && !cal.ok ? cal.failingSince || null : null },
     mail: {
       configured: Boolean(env.GOOGLE_CALENDAR_KEY), ok: !!mail.ok, needsScope: !!mail.needsScope, checkedAt: mail.checkedAt || null, waiting: mail.backlog ?? mail.waiting ?? 0, failing: (mail.errors || []).length,
       meetings: mail.totals?.meetings || 0, files: mail.totals?.files || 0, skipped: mail.totals?.skipped || 0,
