@@ -25,7 +25,8 @@ function fakeGoogle() {
   const json = (obj, status = 200, type = 'application/json') => new Response(JSON.stringify(obj), { status, headers: { 'content-type': type } });
   const err = (status, reason, message = reason) => json({ error: { code: status, message, errors: [{ reason }] } }, status);
   const item = (b) => ({ id: b.id, snippet: { ...b.snippet, actualStartTime: b.startedAt || undefined, actualEndTime: b.endedAt || undefined }, status: { lifeCycleStatus: b.life, privacyStatus: b.privacy, selfDeclaredMadeForKids: b.mfk }, contentDetails: { ...b.contentDetails, boundStreamId: b.bound || undefined } });
-  // YouTube's Auto-start: a broadcast waiting on a stream that turns active goes live by itself
+  // YouTube's Auto-start: a broadcast waiting on a stream that turns active goes live by itself (only then: one tied to
+  // a stream that is already active waits, as real YouTube did on Nov 28 2026)
   g.phoneOn = () => { g.streamActive = true; if (g.autoStarts) for (const b of g.broadcasts.values()) if (b.life === 'ready' && b.bound === 'S-site' && b.contentDetails.enableAutoStart) { b.life = 'live'; b.startedAt = new Date().toISOString(); } };
   g.phoneOff = () => { g.streamActive = false; };
   g.fetch = async (input, init = {}) => {
@@ -57,6 +58,14 @@ function fakeGoogle() {
       if (q.broadcastStatus === 'upcoming') return json({ items: [...g.broadcasts.values()].filter((b) => ['created', 'ready'].includes(b.life)).map(item) });
       return json({ items: [...g.broadcasts.values()].map(item) });
     }
+    if (p === 'liveBroadcasts' && method === 'PUT' && q.part === 'contentDetails') {
+      const b = g.broadcasts.get(body.id);
+      if (!b) return err(404, 'liveBroadcastNotFound');
+      assert.ok(body.contentDetails.monitorStream, 'YouTube requires monitorStream when contentDetails change');
+      if (b.bound && body.contentDetails.enableAutoStart !== b.contentDetails.enableAutoStart) return err(403, 'enableAutoStartModificationNotAllowed');
+      Object.assign(b.contentDetails, body.contentDetails);
+      return json(item(b));
+    }
     if (p === 'liveBroadcasts' && method === 'PUT') {
       const b = g.broadcasts.get(body.id);
       if (!b) return err(404, 'liveBroadcastNotFound');
@@ -71,8 +80,8 @@ function fakeGoogle() {
     }
     if (p === 'liveBroadcasts/bind') {
       const b = g.broadcasts.get(q.id);
-      Object.assign(b, { bound: q.streamId, life: b.life === 'created' ? 'ready' : b.life });
-      if (g.streamActive && g.autoStarts && b.life === 'ready') { b.life = 'live'; b.startedAt = new Date().toISOString(); }
+      if (!q.streamId) Object.assign(b, { bound: null, life: b.life === 'ready' ? 'created' : b.life }); // untied
+      else Object.assign(b, { bound: q.streamId, life: b.life === 'created' ? 'ready' : b.life });
       return json(item(b));
     }
     if (p === 'liveBroadcasts/transition') {
@@ -81,6 +90,7 @@ function fakeGoogle() {
       if (q.broadcastStatus === 'live') {
         if (!g.streamActive) return err(403, 'errorStreamInactive');
         if (b.life === 'live') return err(403, 'redundantTransition');
+        if (b.contentDetails.enableAutoStart) return err(403, 'invalidTransition', 'Invalid transition');
         Object.assign(b, { life: 'live', startedAt: new Date().toISOString() });
       }
       if (q.broadcastStatus === 'complete') {
@@ -249,8 +259,13 @@ test('YouTube still waiting 45 s into the reveal with video arriving: the site s
   assert.equal(b.life, 'ready', 'not before 45 s: Auto-start gets its chance');
   const work = [];
   await sync(g, live, at + 50e3, { work });
+  assert.ok(work.includes('youtube-autostart-off'), 'untied, Auto-start off, tied again (YouTube refuses it while tied)');
+  assert.equal(b.contentDetails.enableAutoStart, false);
+  assert.equal(b.bound, 'S-site');
+  await sync(g, live, at + 58e3, { work });
   assert.equal(b.life, 'live');
   assert.ok(work.includes('youtube-live-started'));
+  assert.equal(g.broadcasts.size, 1, 'the same live: its Notify me and link stay');
 });
 
 test('a framing check: that live is ended and made private, and a fresh one waits for the reveal', async () => {
@@ -276,7 +291,6 @@ test('a framing check: that live is ended and made private, and a fresh one wait
 test('picked up again after its live ended: a "continued" live, started on the spot', async () => {
   await reset();
   const g = fakeGoogle();
-  g.autoStarts = false;
   await sync(g, colin(), T0);
   const [first] = g.broadcasts.values();
   g.phoneOn();
@@ -294,8 +308,26 @@ test('picked up again after its live ended: a "continued" live, started on the s
   const second = [...g.broadcasts.values()].find((x) => x.id !== first.id);
   assert.equal(second.snippet.title, "Colin's Room Reveal (continued) | Sunshine on a Ranney Day");
   assert.equal(second.bound, 'S-site');
-  await sync(g, back, at + 16 * 60e3 + 50e3);
-  assert.equal(second.life, 'live');
+  assert.equal(second.contentDetails.enableAutoStart, false, 'the video is already arriving: Auto-start would never fire, and would block starting it');
+  assert.equal(second.life, 'ready', 'not in the same look as the binding');
+  const work = [];
+  await sync(g, back, at + 16 * 60e3 + 8e3, { work });
+  assert.equal(second.life, 'live', 'started at the next look, not 45 s later');
+  assert.ok(work.includes('youtube-live-started'));
+});
+
+test('a stream nobody planned: a live made on the spot and started by the site', async () => {
+  await reset();
+  const g = fakeGoogle();
+  g.phoneOn();
+  const at = T0 + 5 * H;
+  const live = { phase: 'live', source: 'stream', broadcastId: 'live-9', kidSlug: null, kidName: null, title: 'Live room reveal', liveAt: new Date(at).toISOString(), segmentAt: new Date(at).toISOString() };
+  await sync(g, live, at + 5e3);
+  const [b] = g.broadcasts.values();
+  assert.equal(b.snippet.title, 'Live Room Reveal | Sunshine on a Ranney Day');
+  assert.equal(b.life, 'ready');
+  await sync(g, live, at + 13e3);
+  assert.equal(b.life, 'live');
 });
 
 test('cancelled in JobTread: its live is deleted; replaced by another reveal: the new kid gets one', async () => {
