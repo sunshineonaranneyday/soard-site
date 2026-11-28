@@ -16,14 +16,19 @@
  *   - a new time or title in JobTread or the admin: the same live, changed. A
  *     cancelled or replaced reveal: its live is deleted (never one that ran).
  *   - the phone connects: YouTube starts it by itself; if it hasn't 45 s into
- *     the reveal with the video arriving, the site starts it.
+ *     the reveal with the video arriving, the site starts it (Auto-start off
+ *     first: YouTube refuses to start one by hand while it's on).
  *   - the reveal ends (the site's own end: 45 s grace, the crew's Y): the site
  *     ends the live. Auto-stop stays off, because YouTube's own stops 12 s
  *     after the video does (measured in the test), so a phone drop ended it.
  *   - a framing check (the phone on and off before the start): that live is
  *     ended and made private, and a fresh one waits for the reveal.
  *   - a reveal picked up again after its end, or a stream nobody planned: a
- *     live made on the spot and started.
+ *     live made on the spot without Auto-start (it only fires when the video
+ *     starts arriving) and started by the site at the next look, about 20 s.
+ *   All of it was run on real YouTube with real video through Stream, Nov 27
+ *   and 28 2026 (the relay, the start, a 45 s drop, the end, a pick-up, an
+ *   unplanned stream, a late tie).
  * Tests on the main feed (Stream's outputs are paused) and rehearsals (TEST
  * jobs) never touch YouTube.
  *
@@ -42,6 +47,12 @@ const SITE = 'https://sunshineonaranneyday.com';
 const CATEGORY = '29'; // Nonprofits & Activism
 const CARD_BG = '%23fffcf5'; // the live card's own cream, so the padding to 16:9 doesn't show
 const START_AFTER_MS = 45_000; // live on the site this long, YouTube still waiting: the site starts it
+// YouTube's Auto-start fires only when the video starts arriving: a live tied to the key once the video already is (a
+// reveal picked up again, a stream nobody planned) waits forever, and while Auto-start is on YouTube refuses to start
+// it by hand (invalidTransition). Measured on real YouTube, Nov 28 2026: with Auto-start off, ready → live by hand
+// is on air about 9 s later. So a live made on the spot has Auto-start off and is started by the site at once, and
+// one made ahead that is still waiting 45 s in has its Auto-start switched off first.
+const contentDetails = (autoStart) => ({ enableAutoStart: autoStart, enableAutoStop: false, enableDvr: true, enableEmbed: true, recordFromStart: true, latencyPreference: 'low', monitorStream: { enableMonitorStream: false, broadcastStreamDelayMs: 0 } });
 const KEEP_DAYS = 30;
 
 const ACTIVE = new Set(['created', 'ready', 'testStarting', 'testing', 'liveStarting', 'live']);
@@ -136,7 +147,7 @@ function quickSig(state, config) {
 function nextLook(want, cur, { now, error }) {
   if (error) return now + (want?.kind === 'live' ? 60e3 : 10 * 60e3);
   if (!want) return null;
-  if (want.kind === 'live') return now + (cur && ON_AIR.has(cur.status) ? 10 * 60e3 : 20e3);
+  if (want.kind === 'live') return now + (cur && ON_AIR.has(cur.status) ? 10 * 60e3 : cur?.autoStart === false ? 8e3 : 20e3);
   const until = Date.parse(want.scheduledAt) - now;
   if (until <= 2 * 3600e3) return now + 5 * 60e3;
   if (until <= 24 * 3600e3) return now + 30 * 60e3;
@@ -191,11 +202,11 @@ async function findStream(api, mask) {
   return s ? { id: s.id, title: s.snippet?.title || null } : null;
 }
 
-const broadcastBody = ({ title, description, scheduledStartTime }) => ({
+const broadcastBody = ({ title, description, scheduledStartTime, autoStart = true }) => ({
   snippet: { title, description, scheduledStartTime },
   // Public, and not made for kids: made-for-kids lives notify no subscribers and have no chat
   status: { privacyStatus: 'public', selfDeclaredMadeForKids: false },
-  contentDetails: { enableAutoStart: true, enableAutoStop: false, enableDvr: true, enableEmbed: true, recordFromStart: true, latencyPreference: 'low', monitorStream: { enableMonitorStream: false } },
+  contentDetails: contentDetails(autoStart),
 });
 
 async function endLive(api, live, work) {
@@ -294,8 +305,9 @@ export async function syncYouTubeLive(env, config, state, work = [], { now = Dat
         // On the spot (a stream nobody planned, a reveal picked up after its live ended) or ahead of the reveal
         const again = rec.lives.some((l) => l.for === want.broadcastId && l.aired && !l.framingCheck);
         const t = again ? continued(title) : title;
-        const b = await api('POST', 'liveBroadcasts', { part: 'id,snippet,status,contentDetails' }, broadcastBody({ title: t, description, scheduledStartTime: at }));
-        cur = { id: b.id, for: want.broadcastId, kid: state.kidSlug || null, kind: want.kind, status: b.status?.lifeCycleStatus || 'created', title: t, scheduledAt: want.scheduledAt, words, made: nowIso(now), bound: null, card: null };
+        const autoStart = want.kind === 'upcoming';
+        const b = await api('POST', 'liveBroadcasts', { part: 'id,snippet,status,contentDetails' }, broadcastBody({ title: t, description, scheduledStartTime: at, autoStart }));
+        cur = { id: b.id, for: want.broadcastId, kid: state.kidSlug || null, kind: want.kind, status: b.status?.lifeCycleStatus || 'created', title: t, scheduledAt: want.scheduledAt, words, made: nowIso(now), bound: null, card: null, autoStart };
         rec.lives.push(cur);
         work.push('youtube-live-made');
         // Its video's category and language (a broadcast can't carry them)
@@ -311,7 +323,9 @@ export async function syncYouTubeLive(env, config, state, work = [], { now = Dat
         work.push('youtube-live-changed');
       }
 
+      let boundNow = false;
       if (cur.bound !== rec.streamId && !ON_AIR.has(cur.status)) {
+        boundNow = true;
         const d = await api('POST', 'liveBroadcasts/bind', { id: cur.id, part: 'id,contentDetails', streamId: rec.streamId });
         cur.bound = d.contentDetails?.boundStreamId || rec.streamId;
         if (cur.status === 'created') cur.status = 'ready';
@@ -330,13 +344,26 @@ export async function syncYouTubeLive(env, config, state, work = [], { now = Dat
         }
       }
 
-      // On the site this long with the video arriving, and YouTube still waiting: start it
-      if (want.kind === 'live' && cur.status === 'ready' && now - Date.parse(state.segmentAt || state.liveAt || nowIso(now)) >= START_AFTER_MS) {
+      // Started by the site: a live made on the spot, at the next look (YouTube takes a moment over the binding), or
+      // one made ahead still waiting 45 s into the reveal. Only with the video arriving
+      const late = now - Date.parse(state.segmentAt || state.liveAt || nowIso(now)) >= START_AFTER_MS;
+      if (want.kind === 'live' && cur.status === 'ready' && !boundNow && (cur.autoStart === false || late)) {
         const s = await api('GET', 'liveStreams', { part: 'id,status', id: rec.streamId });
-        if (s.items?.[0]?.status?.streamStatus === 'active') {
+        if (s.items?.[0]?.status?.streamStatus !== 'active') {
+          // nothing to start it on yet
+        } else if (cur.autoStart !== false) {
+          // YouTube won't change Auto-start on a live tied to a key (enableAutoStartModificationNotAllowed): untied,
+          // changed, tied again (the same live, so its Notify me and link stay), and started at the next look
+          await api('POST', 'liveBroadcasts/bind', { id: cur.id, part: 'id,contentDetails' });
+          await api('PUT', 'liveBroadcasts', { part: 'contentDetails' }, { id: cur.id, contentDetails: contentDetails(false) });
+          await api('POST', 'liveBroadcasts/bind', { id: cur.id, part: 'id,contentDetails', streamId: rec.streamId });
+          cur.autoStart = false;
+          work.push('youtube-autostart-off');
+        } else {
           try {
             await api('POST', 'liveBroadcasts/transition', { broadcastStatus: 'live', id: cur.id, part: 'status' });
             cur.status = 'liveStarting';
+            cur.aired = true;
             work.push('youtube-live-started');
           } catch (e) {
             if (e.reason !== 'redundantTransition') throw e;
