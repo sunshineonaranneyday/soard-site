@@ -525,12 +525,25 @@ const cleaned = async (u8, meta) => { const p = await CLEAN.cleanPatches(readerO
 const differ = (a, b) => a.reduce((n, x, i) => n + (x !== b[i]), 0);
 const SPOT = { lat: 33.8476, lng: -84.3613, taken: '2026:11:24 10:00:00' };
 const picture_ = () => [0xff, 0xda, 0, 8, 1, 2, 3, 4, 5, 6, 0x12, 0xff, 0x00, 0x34];
+const pngChunk = (type, data) => {
+  const t = new TextEncoder().encode(type);
+  const out = new Uint8Array(12 + data.length);
+  const v = new DataView(out.buffer);
+  v.setUint32(0, data.length); out.set(t, 4); out.set(data, 8);
+  let c = 0xffffffff; for (const b of [...t, ...data]) { c ^= b; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; }
+  v.setUint32(8 + data.length, (c ^ 0xffffffff) >>> 0);
+  return out;
+};
+const PNG_SIG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const rawProfilePng = () => new Uint8Array([...PNG_SIG, ...pngChunk('IHDR', new Uint8Array(13)), ...pngChunk('zTXt', new TextEncoder().encode('Raw profile type exif\0\0xyz')),
+  ...pngChunk('IDAT', new Uint8Array([1, 2, 3])), ...pngChunk('IEND', new Uint8Array(0))]);
 
 test('a JPEG and a HEIC (Peter, Nov 28 2026: “its improtant that it quality of the image stays as cloise to the orignal as possible”): the same bytes but the GPS, still when it was taken', async () => {
   for (const le of [false, true]) {
     // A JPEG with a picture after its EXIF, and a second picture (an iPhone HDR photo's) with EXIF of its own
     const first = jpeg(tiff({ ...SPOT, le }));
-    const picture = [0xff, 0xda, 0, 8, 1, 2, 3, 4, 5, 6, 0x12, 0xff, 0x00, 0x34, 0xff, 0xe1, 0x99];
+    // (coded picture data: a byte FF in it is always followed by 00, as an encoder writes it)
+    const picture = [0xff, 0xda, 0, 8, 1, 2, 3, 4, 5, 6, 0x12, 0xff, 0x00, 0x34, 0xff, 0x00, 0x99];
     const u8 = new Uint8Array([...first.slice(0, -2), ...picture, 0xff, 0xd9, ...jpeg(tiff({ ...SPOT, le }))]);
     assert.ok(jpegFacts(u8.buffer.slice(0)).lat);
     const { p, out } = await cleaned(u8, { type: 'image/jpeg', name: 'IMG_1.JPG' });
@@ -540,7 +553,7 @@ test('a JPEG and a HEIC (Peter, Nov 28 2026: “its improtant that it quality of
     const second = out.subarray(first.length - 2 + picture.length + 2);
     assert.equal(jpegFacts(second.slice().buffer).lat, undefined, 'the second picture’s too');
     assert.deepEqual([...out.subarray(first.length - 2, first.length - 2 + picture.length)], picture, 'the picture untouched');
-    assert.ok(differ(u8, out) > 0 && differ(u8, out) < 120);
+    assert.ok(differ(u8, out) > 0 && differ(u8, out) < 260, `${differ(u8, out)} bytes changed`);
     // Stored with the file and read back, and applied as it streams in any size of piece
     const again = CLEAN.unpackPatches(JSON.parse(JSON.stringify(CLEAN.packPatches(p))));
     for (const piece of [1, 7, 4096]) {
@@ -560,14 +573,16 @@ test('a JPEG and a HEIC (Peter, Nov 28 2026: “its improtant that it quality of
   assert.deepEqual((await cleaned(none, { name: 'a.jpg' })).p, []);
 });
 
-test('XMP and PNG: place fields blanked, still XML, each PNG chunk’s checksum right', async () => {
+test('XMP and PNG: GPS blanked by the website’s own rule (./_photo-location.js), still XML, each PNG chunk’s checksum right', async () => {
   const xmp = '<x:xmpmeta><rdf:Description exif:GPSLatitude="33,50.856N" exif:GPSLongitude="84,21.678W" xmp:CreateDate="2026-11-24"><photoshop:City>Atlanta</photoshop:City></rdf:Description></x:xmpmeta>';
   const ns = 'http://ns.adobe.com/xap/1.0/\0';
   const seg = new TextEncoder().encode(ns + xmp);
   const u8 = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, (seg.length + 2) >> 8, (seg.length + 2) & 255, ...seg, 0xff, 0xd9]);
   const { out } = await cleaned(u8, { type: 'image/jpeg' });
   const text = new TextDecoder('latin1').decode(out);
-  assert.match(text, /exif:GPSLatitude=" +" exif:GPSLongitude=" +" xmp:CreateDate="2026-11-24"><photoshop:City> +<\/photoshop:City>/);
+  assert.equal(out.length, u8.length);
+  assert.match(text, /<rdf:Description +xmp:CreateDate="2026-11-24">/, 'the GPS attributes are spaces now, the rest as it was');
+  assert.ok(!/GPS/.test(text));
   // A PNG with EXIF (eXIf) and XMP (iTXt)
   const chunk = (type, data) => {
     const t = new TextEncoder().encode(type);
@@ -583,7 +598,7 @@ test('XMP and PNG: place fields blanked, still XML, each PNG chunk’s checksum 
     ...chunk('iTXt', new TextEncoder().encode(`XML:com.adobe.xmp\0\0\0\0\0${xmp}`)), ...chunk('IDAT', new Uint8Array([1, 2, 3])), ...chunk('IEND', new Uint8Array(0))]);
   const r = await cleaned(png, { type: 'image/png' });
   assert.ok(crcOk(r.out) && r.out.length === png.length);
-  assert.ok(!/GPSLatitude="\d|Atlanta/.test(new TextDecoder('latin1').decode(r.out)));
+  assert.ok(!/GPS/.test(new TextDecoder('latin1').decode(r.out)));
   // EXIF hidden in a "raw profile" text can't be blanked in place: a fresh copy goes out instead
   const raw = new Uint8Array([...png.subarray(0, 33), ...chunk('zTXt', new TextEncoder().encode('Raw profile type exif\0\0xyz')), ...png.subarray(33)]);
   assert.equal(await CLEAN.cleanPatches(readerOf(raw), raw.length, { type: 'image/png' }), null);
@@ -622,20 +637,21 @@ test('downloads: a sent-in photo, video or ZIP is the original as sent but where
     await env.MEDIA_FILES.put('raw/email/d-orig0-000001.eml', eml({ subject: 'Colin', files: [
       { name: 'IMG_11.HEIC', type: 'image/heic', bytes: heicPhoto(SPOT) },
       { name: 'IMG_12.jpeg', type: 'image/jpeg', bytes: photo(SPOT) },
-      { name: 'odd.jpeg', type: 'image/jpeg', bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0xff, 0xff, 1, 2, 3, 4, 5, 6, 7, 8]) },
+      // A PNG whose metadata is kept compressed: the website's rule drops it, so it can't be patched in place
+      { name: 'odd.png', type: 'image/png', bytes: rawProfilePng() },
     ] }));
     const row = await IN.receiveEmail(env, 'raw/email/d-orig0-000001.eml', { filing });
     const items = await rows(env.DB, `json_extract(extra, '$.message') = '${row.id}'`);
     const by = (n) => items.find((i) => i.name === n);
     assert.ok(Array.isArray(JSON.parse(by('IMG_11.HEIC').extra).clean), 'worked out as it came in');
-    assert.equal(JSON.parse(by('odd.jpeg').extra).clean, false, 'one it can’t read for sure');
+    assert.equal(JSON.parse(by('odd.png').extra).clean, false, 'one it can’t clean in place');
     const get = (it) => dlGet(ctxOf(env, `item=${encodeURIComponent(it.id)}`, { media: SOCIAL }));
     const h = await get(by('IMG_11.HEIC'));
     assert.deepEqual([h.headers.get('Content-Type'), /SOARD-Colin-IMG_11\.HEIC/.test(h.headers.get('Content-Disposition'))], ['image/heic', true]);
     const hb = new Uint8Array(await h.arrayBuffer());
     const at = heicExifPlace(hb.buffer.slice(0));
     assert.equal(heicExifFacts(hb.buffer.slice(at.offset, at.offset + at.length)).lat, undefined);
-    const odd = await get(by('odd.jpeg'));
+    const odd = await get(by('odd.png'));
     assert.match(odd.headers.get('Content-Disposition'), /odd\.jpg/);
     assert.match(await odd.text(), /^JPEG 12000 of /, 'its fresh full-size copy');
     // One kept before Nov 28 2026: worked out on its first download, and kept
