@@ -51,7 +51,7 @@ import { generateSha } from './_collections.js';
 import { slugOf, PLAIN, ADVISORY_TITLE, normalizeLinkedIn, photoUrl } from '../../public/admin/team-shared.js';
 import { personStatus, personName } from './_team.js';
 import { isGroupInbox, isStaffEmail, signInWhy, memberSignIn } from './_board-roles.js';
-import { readName, greetName, ALSO_A_NAME, AFTER_NAME } from './_advisory-form.js';
+import { readName, greetName, ALSO_A_NAME, AFTER_NAME, rankKey } from './_advisory-form.js';
 import { getSettings as advisorySettings } from './_advisory.js';
 import { queueWelcome } from './_advisory-mail.js';
 
@@ -142,7 +142,9 @@ function mightBe(a, b) {
   return nameWays(a).some((x) => nameWays(b).some((y) => !(x.part && y.part) && mightBeWords(x, y)));
 }
 // (a word, as matching keeps it, that may be letters after a name: a degree, a credential, a generation)
-const mayBeLetters = (w) => ALSO_A_NAME.test(w) || AFTER_NAME.test(w);
+// (round 28, finding 4: or a rank, one that's a name too kept for matching as such letters are, "Jordan Ames GEN": two
+// names that end alike only in it are never one person, "Jordan Ames GEN" and "Jordan Smith GEN")
+const mayBeLetters = (w) => ALSO_A_NAME.test(w) || AFTER_NAME.test(w) || rankKey(w);
 function mightBeWords(x, y) {
   if (!x.length || !y.length) return false;
   // (the same letters with or without a space: "山田太郎" and "山田 太郎")
