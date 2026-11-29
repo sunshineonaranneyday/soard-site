@@ -810,8 +810,12 @@ const asWritten = (cur, next) => {
  * meanwhile is in it, under the time it has now
  */
 const fromRow = (row, beside) => asWritten(beside, { ...parse(row.data), updatedAt: row.updated_at || parse(row.data).updatedAt || '' });
-/** The meeting read back after its guarded write, or (that read failing) as it was written: asWritten */
-const readBack = (DB, id, cur, next) => getMeeting(DB, id).catch((err) => {
+/**
+ * The meeting read back after its guarded write, or (that read failing, or the meeting deleted just after the write) as
+ * it was written: asWritten. Never null over a write that landed (Board QA round 16: minutes read in a moment before
+ * the meeting was deleted went on with no meeting, and answered 500)
+ */
+const readBack = (DB, id, cur, next) => getMeeting(DB, id).then((m) => m || asWritten(cur, next)).catch((err) => {
   console.error('[board] reading a meeting back after its write', id, err?.message || err);
   return asWritten(cur, next);
 });
@@ -912,9 +916,13 @@ async function keepSave(DB, record, { at, was, by, data, prev }) {
     // (the same person's save right after their last one, nothing kept between: one run, kept as one)
     const last = was ? await DB.prepare('SELECT at, was, by, data FROM board_saves WHERE record = ? ORDER BY at DESC LIMIT 1').bind(record).first() : null;
     const run = !!last && String(last.at) === String(was) && sameSaver(last.by, by);
+    // (a meeting's, only while it's there: one deleted just after its write keeps no history of its words, as Delete
+    // this meeting takes what it had. Board QA round 16)
+    const [, table, id] = String(record).match(/^(board_meetings|board_practice):(.+)$/) || [];
+    const there = table ? { sql: `EXISTS (SELECT 1 FROM ${table} WHERE id = ?)`, bind: [id] } : { sql: '1', bind: [] };
     await DB.batch([
       ...(run ? [DB.prepare('DELETE FROM board_saves WHERE record = ? AND at = ?').bind(record, last.at)] : []),
-      DB.prepare('INSERT OR REPLACE INTO board_saves (record, at, was, by, data) VALUES (?, ?, ?, ?, ?)').bind(record, at, run ? last.was || '' : was || '', by || '', run && kept == null ? last.data : kept),
+      DB.prepare(`INSERT OR REPLACE INTO board_saves (record, at, was, by, data) SELECT ?, ?, ?, ?, ? WHERE ${there.sql}`).bind(record, at, run ? last.was || '' : was || '', by || '', run && kept == null ? last.data : kept, ...there.bind),
       DB.prepare('DELETE FROM board_saves WHERE record = ? AND at < (SELECT at FROM board_saves WHERE record = ? ORDER BY at DESC LIMIT 1 OFFSET ?)').bind(record, record, SAVES_KEPT - 1),
       DB.prepare('DELETE FROM board_saves WHERE at < ?').bind(new Date(Date.now() - 31 * 86400000).toISOString()),
     ]);
@@ -997,11 +1005,24 @@ export async function todayPractice(DB, now = Date.now()) {
  * meeting as it's stored now, so a save made while Google was answering is
  * kept: written only if no one saved in between, else read again and redone.
  * A newer updatedAt, so a copy open in an editor merges (`by`: the person, when one made the change). → the meeting
+ * The meeting gone (deleted since the press read it, or never there): nothing is written, and the press is refused in
+ * words (MEETING_GONE_NOW, 404) before any step after it, so none of its later steps runs on a write that never landed.
+ * Board QA round 16, Nov 29 2026: reading minutes into a meeting as it was deleted went on to file its kind, delete its
+ * earlier files and approve the last meeting's minutes, then answered 500. `orNull`: a step that goes on to the next
+ * meeting (a heartbeat, a rename across every meeting) gets null instead, and says what it means by it
  */
-export async function patchMeeting(DB, id, fn, { by = '', also = [], takesBack = false, follows = null } = {}) {
+export const MEETING_GONE_NOW = 'That meeting was deleted a moment ago.';
+export const meetingGoneNow = () => Object.assign(new Error(MEETING_GONE_NOW), { status: 404, extra: { gone: true } });
+/**
+ * A row kept beside a meeting (BESIDE_MEETING) is written only while its meeting is there, as a statement's condition:
+ * one written as the meeting was deleted would stay behind it for good, the delete's one write having gone already (Board
+ * QA round 16, Nov 29 2026: a member's line note, written at the moment its meeting was deleted, stayed with no meeting)
+ */
+export const meetingThere = (id) => ({ sql: 'EXISTS (SELECT 1 FROM board_meetings WHERE id = ?)', bind: [id] });
+export async function patchMeeting(DB, id, fn, { by = '', also = [], takesBack = false, follows = null, orNull = false } = {}) {
   for (let i = 0; i < 5; i++) {
     const cur = await getMeeting(DB, id);
-    if (!cur) return null;
+    if (!cur) { if (orNull) return null; throw meetingGoneNow(); }
     const out = fn(cur);
     // (which file approved minutes are: the server's, never the function's copy. Board QA round 10)
     const next = { ...out, id, practice: false, approvedFile: approvedFileAfter(cur, out), updatedAt: stampAfter(cur.updatedAt), updatedBy: by || cur.updatedBy || '' };
@@ -1418,37 +1439,62 @@ export async function importMeeting(env, parsed, { by }) {
 
 /** Where a deleted meeting's invite waits for its cancel (./_board-invite.js cancelOwed), written by its delete */
 export const INVITE_CANCEL = (id) => `invite-cancel:${id}`;
-/** Tables kept beside a meeting by its id, each gone with it */
-const BESIDE_MEETING = ['board_rsvps', 'board_rsvp_links', 'board_minutes_notes', 'board_minutes_corrections', 'board_minutes_signed', 'board_checkins', 'board_votes'];
+/** Where the minutes read into a meeting keep the meeting as it was before them, for Undo (./_board-minutes.js), gone with the meeting */
+export const MINUTES_UNDO = (id) => `minutes-undo:${id}`;
+/**
+ * Every table kept beside a meeting by its id (a meeting_id column), each gone with it: its RSVPs and old answer links,
+ * the secretary's notes and her signature on its minutes, the board's corrections, check-ins and votes, members' notes on
+ * its lines, the chair's notes, the questions sent back on its reports and the asks for them. One list, so nothing named
+ * by a meeting is left when it goes (tests/board-round16-privacy.test.mjs finds every table with a meeting_id column and
+ * fails on one this leaves). Board QA round 16, Nov 29 2026: a member's line notes stayed behind a deleted meeting
+ */
+const BESIDE_MEETING = ['board_rsvps', 'board_rsvp_links', 'board_minutes_notes', 'board_minutes_corrections', 'board_minutes_signed', 'board_checkins', 'board_votes', 'board_line_notes', 'board_chair_notes', 'board_ask_questions', 'board_asks'];
+/**
+ * board_state rows kept beside a meeting by its id, gone with it: a change still waiting for its invite (./_board-invite.js
+ * pendingKey), the minutes' Undo record (the whole meeting as it was before its minutes were read in: Board QA round 16
+ * found it left behind), the approved agenda's email claim. Left on purpose: the invite's cancel this write owes
+ * (INVITE_CANCEL, gone once Google has it), the delete's own mark and a send's claim (each let go by its press), and the
+ * staff's "couldn't reach its invite" (read just after, to tell them the meeting went: sayChangeReached)
+ */
+const besideMeetingState = (id) => [`invite-pending:${id}`, MINUTES_UNDO(id), agendaClaimKey(id)];
 /**
  * A meeting and everything kept beside it, gone in ONE write: its files' rows (their bytes marked to go, deleted once
- * it lands: bytesOff), its RSVPs and old answer links, the secretary's notes and her signature on its minutes, the
- * board's corrections, check-ins and votes, a change still waiting for its invite, and (when it has an invite) that
- * invite's cancel owed, from the meeting as the write finds it (INVITE_CANCEL: the meeting as it went, so an invite
- * recorded a moment before comes off too; ./_board-invite.js deleteWithInvite sends it once, after). All of it lands, or
- * none of it: never files, answers or notes left behind a meeting that's gone, and one left by a delete that stopped
- * partway before (Board QA round 15, Nov 26 2026) goes on the next press. Its answer lost: deleted if the meeting isn't
- * there (`was`: the meeting as read before, for the answer). → the meeting as it was when it went, or null when there
- * was none
+ * it lands: bytesOff), every table kept beside it (BESIDE_MEETING) and its board_state rows (besideMeetingState), its
+ * saves' history (the agenda's words, save by save), and (when it has an invite) that invite's cancel owed, from the
+ * meeting as the write finds it (INVITE_CANCEL: the meeting as it went, so an invite recorded a moment before comes off
+ * too; ./_board-invite.js deleteWithInvite sends it once, after). All of it lands, or none of it: never files, answers
+ * or notes left behind a meeting that's gone, and one left by a delete that stopped partway before (Board QA round 15,
+ * Nov 26 2026) goes on the next press. Its answer lost: deleted if the meeting isn't there (`was`: the meeting as read
+ * before, for the answer). `owes` ({}): told what the write itself owes its invite (`cancel`: the owed row, from the
+ * write's own RETURNING, or null when the meeting had no invite; undefined when the write's answer was lost), so words
+ * about an invite come only when there is one (Board QA round 16). → the meeting as it was when it went, or null when
+ * there was none
  */
-export async function deleteMeeting(env, id, { was = null } = {}) {
+export async function deleteMeeting(env, id, { was = null, owes = null } = {}) {
   const DB = env.DB;
   await ensureSchema(DB);
   await stateReady(DB);
+  // (the asks' tables, for their rows to go with it)
+  await (await import('./_board-asks.js')).ensureAsks(DB);
   const at = nowIso();
+  const state = besideMeetingState(id);
   const stmts = [
     // (first, from the meeting as this write finds it)
-    DB.prepare("INSERT OR REPLACE INTO board_state (key, data, updated_at) SELECT ?, json_object('at', ?, 'meeting', json(data)), ? FROM board_meetings WHERE id = ? AND json_valid(data) AND json_extract(data, '$.invite.eventId') IS NOT NULL").bind(INVITE_CANCEL(id), at, at, id),
+    DB.prepare("INSERT OR REPLACE INTO board_state (key, data, updated_at) SELECT ?, json_object('at', ?, 'meeting', json(data)), ? FROM board_meetings WHERE id = ? AND json_valid(data) AND json_extract(data, '$.invite.eventId') IS NOT NULL RETURNING data").bind(INVITE_CANCEL(id), at, at, id),
     DB.prepare("INSERT OR REPLACE INTO board_state (key, data, updated_at) SELECT ? || r2_key, json_object('key', r2_key), ? FROM board_files WHERE owner_type = 'meeting' AND owner_id = ?").bind(BYTES_OFF, at, id),
     DB.prepare("DELETE FROM board_files WHERE owner_type = 'meeting' AND owner_id = ? RETURNING r2_key").bind(id),
     ...BESIDE_MEETING.map((t) => DB.prepare(`DELETE FROM ${t} WHERE meeting_id = ?`).bind(id)),
-    // (./_board-invite.js pendingKey: nothing left for it to go onto)
-    DB.prepare('DELETE FROM board_state WHERE key = ?').bind(`invite-pending:${id}`),
+    DB.prepare(`DELETE FROM board_state WHERE key IN (${state.map(() => '?').join(', ')})`).bind(...state),
+    DB.prepare('DELETE FROM board_saves WHERE record = ?').bind(`board_meetings:${id}`),
     DB.prepare('DELETE FROM board_meetings WHERE id = ? RETURNING data').bind(id),
   ];
   const r = await landedOr(() => DB.batch(stmts), async () => !(await DB.prepare('SELECT 1 AS x FROM board_meetings WHERE id = ?').bind(id).first()));
   pressDone();
-  if (r?.lost) return was ? cleanMeeting(was) : null;
+  if (r?.lost) {
+    if (owes) owes.cancel = undefined;
+    return was ? cleanMeeting(was) : null;
+  }
+  if (owes) owes.cancel = r[0]?.results?.[0] || null;
   await bytesOff(env, (r[2]?.results || []).map((x) => x.r2_key).filter(Boolean));
   const row = r.at(-1)?.results?.[0];
   return row ? cleanMeeting(parse(row.data)) : null;
@@ -1913,7 +1959,9 @@ async function savingDoc(DB, raw, { by = '', askAgain = null, base = null, fromF
         throw Object.assign(new Error('These words changed while you had them open'), { status: 409, extra: { conflict: { version: was.version, by: was.wordsBy, at: was.wordsAt, body: was.body } } });
       }
       // Every paper as it is now, read before the write: who signed it (for the question), and the answer should the
-      // read after the write not come
+      // read after the write not come. Where its signatures stood first, so the write goes only while none has landed
+      // since who signed was read (signaturesAsRead: one landing in between, it reads again and asks. Board QA round 16)
+      const sigsAt = row ? await signaturesNow(DB, d.id) : null;
       const reads = await docsRead(DB);
       // (a new file coming with this save is its file)
       if (was && d.sign && !body && !newFile && !(reads.files[d.id] || []).length) throw Object.assign(new Error('A paper every member signs needs its words or its file: write them, add the file, or untick Required'), { status: 400 });
@@ -1959,10 +2007,11 @@ async function savingDoc(DB, raw, { by = '', askAgain = null, base = null, fromF
         // later file)
         wording = { version: next.version, body: '', note: `Its file: ${String(newFile).slice(0, 200)}`, hash: null, fileId: staged.id };
       }
-      // One write, each statement only while the paper is as it was read (a new one: while there's none), the paper's
-      // own last: all of it lands, or none of it (Board QA round 15)
+      // One write, each statement only while the paper is as it was read, its signatures too (a new one: while there's
+      // none), the paper's own last: all of it lands, or none of it (Board QA rounds 15 and 16)
+      const asRead = row ? signaturesAsRead(d.id, sigsAt) : null;
       const pre = row
-        ? { sql: "EXISTS (SELECT 1 FROM board_docs WHERE id = ? AND COALESCE(updated_at, '') = ?)", bind: [d.id, row.updated_at || ''] }
+        ? { sql: `EXISTS (SELECT 1 FROM board_docs WHERE id = ? AND COALESCE(updated_at, '') = ?) AND ${asRead.sql}`, bind: [d.id, row.updated_at || '', ...asRead.bind] }
         : { sql: 'NOT EXISTS (SELECT 1 FROM board_docs WHERE id = ?)', bind: [d.id] };
       const data = JSON.stringify(next);
       const stmts = [
@@ -1972,7 +2021,7 @@ async function savingDoc(DB, raw, { by = '', askAgain = null, base = null, fromF
         // (a paper the board now signs, hides or reads here is off the Advisory Board's papers in the same step)
         ...(next.sign || next.shared === false || body ? [advisoryOffStmt(DB, d.id, pre, at)] : []),
         row
-          ? DB.prepare("UPDATE board_docs SET data = ?, updated_at = ? WHERE id = ? AND COALESCE(updated_at, '') = ?").bind(data, at, d.id, row.updated_at || '')
+          ? DB.prepare(`UPDATE board_docs SET data = ?, updated_at = ? WHERE id = ? AND COALESCE(updated_at, '') = ? AND ${asRead.sql}`).bind(data, at, d.id, row.updated_at || '', ...asRead.bind)
           : DB.prepare('INSERT INTO board_docs (id, data, updated_at) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM board_docs WHERE id = ?)').bind(d.id, data, at, d.id),
       ];
       // (its answer lost: written if the paper there is exactly this write)
@@ -2097,9 +2146,10 @@ async function deletingDoc(env, id) {
 // Why a paper can't be signed now: taken off the board page, gone, or no longer asking (the page reloads it)
 const noSignature = (doc) => Object.assign(new Error(!doc || !doc.shared ? 'That paper isn’t on the board page anymore' : 'That paper doesn’t ask for a signature anymore'), { status: 404, extra: { gone: true } });
 /** The words they read aren't the paper's words anymore: they read the new ones first */
+const changedSince = () => Object.assign(new Error('It changed while you had it open. Read it again, then sign.'), { status: 409, extra: { changed: true } });
 const notWhatTheyRead = (doc, version) => {
   if (version == null || version === '' || Number(version) >= doc.readFrom) return null;
-  return Object.assign(new Error('It changed while you had it open. Read it again, then sign.'), { status: 409, extra: { changed: true } });
+  return changedSince();
 };
 /** The version a signature is on: the one they read (a small change since doesn't need it read again), else the paper's */
 const signedOn = (doc, version) => (version == null || version === '' ? doc.version : Math.min(doc.version, Math.max(Number(version), doc.readFrom)));
@@ -2160,13 +2210,18 @@ export async function fileOfVersion(DB, docId, version) {
  * still needs (`need`: an agreement the record doesn't have yet), never skipping it. Board QA round 13, Nov 24 2026:
  * the agreement was a second and third write after the signature, and one failing left a signature without it for good
  */
-async function writeSignature(DB, sig, { keep = false, same = null, with: also = null, only = null } = {}) {
+async function writeSignature(DB, sig, { keep = false, same = null, with: also = null, only: given } = {}) {
   const { docId, slug, year } = sig;
   const e = sig.evidence || {};
-  // `only` ({ sql, bind }: its paper still there, paperThere): every statement and event of the write goes only while it
-  // holds, so a signature never lands for a paper deleted between its read and its write; `{ written: false, gone }`
-  // when it didn't hold (Board QA round 15)
-  const guarded = (plan) => (only && (plan.stmts?.length || plan.events?.length) ? { ...plan, guard: only, after: (res) => ((res?.[0]?.meta?.changes ?? 0) > 0 ? plan.result : { written: false, gone: true }) } : plan);
+  // `only` ({ sql, bind }): every statement and event of the write goes only while it holds; by default signable, its
+  // paper there and still taking a signature on the wording it's on, so a signature never lands for a paper deleted, or
+  // given a new wording to read, between its read and its write (Board QA rounds 15 and 16). `{ written: false, refused }`
+  // when it didn't hold, `refused` the paper as that same write found it (its last statement: notSignable says why)
+  const only = given !== undefined ? given : signable(docId, sig.version || 0, { member: sig.how !== 'staff' });
+  const guarded = (plan) => (only && (plan.stmts?.length || plan.events?.length) ? {
+    ...plan, guard: only, last: () => [signableNow(DB, docId)],
+    after: (res) => ((res?.[0]?.meta?.changes ?? 0) > 0 ? plan.result : { written: false, refused: { row: res?.at(-1)?.results?.[0] || null } }),
+  } : plan);
   return appendEvents(DB, async () => {
     const was = await DB.prepare('SELECT * FROM board_signatures WHERE doc_id = ? AND slug = ? AND year = ?').bind(docId, slug, year).first();
     if (was && keep) return { result: { written: false, was } };
@@ -2206,8 +2261,45 @@ async function writeSignature(DB, sig, { keep = false, same = null, with: also =
     return guarded({ stmts: [...stmts, ...(more?.stmts || [])], events: [...events, ...(more?.events || [])], result: { written: true, row, was } });
   });
 }
-/** A paper still there, as the condition a signature's write goes under (writeSignature's `only`) */
-const paperThere = (docId) => ({ sql: 'EXISTS (SELECT 1 FROM board_docs WHERE id = ?)', bind: [docId] });
+/**
+ * A paper's wording and its signatures can't both change unseen: each write goes only over what it read (Board QA round
+ * 16, Nov 29 2026: Jane saved new words on a paper nobody had signed at the moment Sam signed the old ones; both answered
+ * 200, nobody was asked "Do they sign the new version?", and his signature on words he never saw counted on the new ones).
+ * The two conditions, here together so a new write of either kind takes its own:
+ *   - a signature (signable: writeSignature's `only`, and with it the agreement to sign electronically, a signed copy's
+ *     rows and the notice it owes) goes only while its paper is there, still asks for signatures (on the board page, for a
+ *     member's own) and still takes one on the wording it is on (`on`) as it is when the write goes: no wording a page must
+ *     read first (readFrom) landed since. A paper read as its file gets a new wording with each new file it's read as
+ *     (savingDoc), and `on`'s fingerprint is that wording's own (versionHash), so its file is covered by its wording.
+ *     Refused, it's said from that same write (signableNow, notSignable): deleted, off the page, or "It changed while you
+ *     had it open", as one press after the other already is
+ *   - a save of the paper (signaturesAsRead: savingDoc's condition, with the paper's own updated_at) goes only while no
+ *     signature landed, was replaced or was taken off since it read who had signed it (its signing chain, every signature
+ *     write's own event, and how many it has): one landing in between, the save reads again and asks its question
+ */
+const SIGNATURE_KINDS = "('signed', 'superseded', 'taken-off')";
+const signable = (docId, on, { member = true } = {}) => ({
+  sql: `EXISTS (SELECT 1 FROM board_docs WHERE id = ? AND json_valid(data) AND json_type(data, '$.sign') = 'true'${member ? " AND COALESCE(json_type(data, '$.shared'), '') <> 'false'" : ''} AND COALESCE(CAST(json_extract(data, '$.readFrom') AS INTEGER), 0) <= ?)`,
+  bind: [docId, Math.max(0, Math.round(Number(on) || 0))],
+});
+/** The paper as a signature's write found it, read in that same write (its last statement): why it didn't go, when it didn't */
+const signableNow = (DB, docId) => DB.prepare('SELECT data FROM board_docs WHERE id = ?').bind(docId);
+/** Why a signature's write didn't go, from the paper as that write found it (`row`: { data } or none), in the words a press after it gets */
+function notSignable(row, { member = true } = {}) {
+  if (!row) return paperDeleted();
+  const doc = cleanDoc(parse(row.data));
+  if (!doc.sign || (member && !doc.shared)) return noSignature(doc);
+  return changedSince();
+}
+/** Where a paper's signatures stand as a save reads them, before it reads who signed: its signing chain's last signature event, and how many it has */
+async function signaturesNow(DB, docId) {
+  const r = await DB.prepare(`SELECT (SELECT COALESCE(MAX(seq), 0) FROM board_sign_events WHERE doc_id = ?1 AND kind IN ${SIGNATURE_KINDS}) AS seq, (SELECT COUNT(*) FROM board_signatures WHERE doc_id = ?1) AS n`).bind(docId).first();
+  return { seq: Number(r?.seq) || 0, n: Number(r?.n) || 0 };
+}
+const signaturesAsRead = (docId, { seq, n }) => ({
+  sql: `NOT EXISTS (SELECT 1 FROM board_sign_events WHERE doc_id = ? AND seq > ? AND kind IN ${SIGNATURE_KINDS}) AND (SELECT COUNT(*) FROM board_signatures WHERE doc_id = ?) = ?`,
+  bind: [docId, seq, docId, n],
+});
 /** Said when the paper was deleted between a member's page and their signature's write: nothing was signed */
 export const PAPER_DELETED = 'That paper was deleted a moment ago, so there’s nothing to sign.';
 const paperDeleted = () => Object.assign(new Error(PAPER_DELETED), { status: 404, extra: { gone: true } });
@@ -2294,17 +2386,19 @@ async function signing(DB, docId, member, name, { version = null, evidence = {},
   const markKept = mark ? { type: mark.type, style: mark.style, text: typed, initials: mark.initials, ...(mark.path ? { path: mark.path } : {}) } : null;
   // The signature, its event, their adopted mark and (when the record hasn't got it) their agreement and its event: one
   // write, so a signature is never kept without the agreement it was given with (Board QA round 13, Nov 24 2026)
+  // (only while the paper is there and still takes a signature on the wording they read: deleted, or given a new wording
+  // since this read it, nothing is signed, said so. Board QA rounds 15 and 16)
+  const only = signable(docId, on);
   const r = await writeSignature(DB, {
     docId, slug: member.slug, year, name: typed, how, by: member.email || '', at, version: on, signFrom: doc.signFrom, evidence, hash,
     fields: fields.length ? fields : null, mark: markKept, consentHash, processV: mark ? PROCESS_V : null,
     detail: mark ? { mark: { type: mark.type, style: mark.style }, fields: fields.map((f) => ({ n: f.n, kind: f.kind, value: f.value })), consentHash } : undefined,
   }, {
     same: (was) => (onPage(was.how) && (Number(was.version) || 0) === on ? was : null),
-    with: mark ? () => markPlan(DB, member, { mark, typed, at, evidence, consentHash, docId, year, version: on, only: paperThere(docId) }) : null,
-    // (only while the paper is there: deleted since this read it, nothing is signed, said so. Board QA round 15)
-    only: paperThere(docId),
+    with: mark ? () => markPlan(DB, member, { mark, typed, at, evidence, consentHash, docId, year, version: on, only }) : null,
+    only,
   });
-  if (r?.gone) throw paperDeleted();
+  if (r?.refused) throw notSignable(r.refused.row);
   // (Sign pressed twice, or from two devices: the first one is the signature; an agreement the record didn't have with
   // it was written above, never skipped)
   if (r?.same) return { docId, year, name: r.same.name, at: r.same.at, how: r.same.how, version: on, copy: null, drive: null };
@@ -2353,11 +2447,12 @@ async function signingWithCopy(env, docId, file, { member = null, slug = '', by 
     kept = original && typeof original.arrayBuffer === 'function' ? await stage({ ownerType: 'signed', ownerId: docId, file: original, staffOnly: true, by: by || who.email || '', slug: who.slug }) : null;
     copy = await stage({ ownerType: 'signed', ownerId: docId, file, staffOnly: true, by: by || who.email || '', slug: who.slug, originalId: kept?.id || null });
   } catch (err) { await dropAll(); throw err; }
-  // (each only while the paper is there, as the signature: a copy never lands for a paper deleted meanwhile. Round 15)
-  const there = paperThere(docId);
+  const on = member ? signedOn(doc, version) : doc.version;
+  // (each only while the paper is there and still takes a signature on that wording, as the signature: a copy never
+  // lands for a paper deleted, or given a new wording to read, meanwhile. Board QA rounds 15 and 16)
+  const there = signable(docId, on, { member: !!member });
   const rows = staged.map((f) => env.DB.prepare(`${f.insert.sql} AND ${there.sql}`).bind(...f.insert.bind, ...there.bind));
   const at = nowIso();
-  const on = member ? signedOn(doc, version) : doc.version;
   const hash = await versionHash(storeOf(env), doc, on);
   // (the copy it replaces is marked superseded inside writeSignature: kept, never deleted)
   // One they gave themselves (typed, drawn, their own copy), replaced by a copy SOARD added (`tell`): they're told, as a
@@ -2375,7 +2470,7 @@ async function signingWithCopy(env, docId, file, { member = null, slug = '', by 
   let w;
   try {
     w = await writeSignature(env.DB, { docId, slug: who.slug, year, name: who.name, how: member ? 'copy' : 'staff', fileId: copy.id, by: by || who.email || '', at, version: on, signFrom: doc.signFrom, evidence, hash, detail: { copySha256: copy.sha256, original: kept ? { id: kept.id, sha256: kept.sha256 } : null } }, { with: withIt, only: there });
-    if (w?.gone) throw paperDeleted();
+    if (w?.refused) throw notSignable(w.refused.row, { member: !!member });
   } catch (err) {
     // (not written: its bytes go back. One the site can't tell yet keeps them: its rows may name them)
     if (!err?.extra?.unsure) await dropAll();
@@ -2392,7 +2487,8 @@ async function signingWithCopy(env, docId, file, { member = null, slug = '', by 
  */
 export async function signFromDrive(DB, { docId, slug, year, name, driveId, driveName, at, by = 'Google Drive', version = 0 }, { replace = false } = {}) {
   await ensureSchema(DB);
-  await writeSignature(DB, { docId, slug, year, name, how: 'drive', driveId, driveName, by, at: at || nowIso(), version, detail: { driveName } }, { keep: !replace });
+  // (Drive's own record of a copy signed before, written as it was: no page read a wording for it, so no condition)
+  await writeSignature(DB, { docId, slug, year, name, how: 'drive', driveId, driveName, by, at: at || nowIso(), version, detail: { driveName } }, { keep: !replace, only: null });
 }
 
 const DB_doc = async (DB, id) => { const r = await DB.prepare('SELECT data FROM board_docs WHERE id = ?').bind(id).first(); return r ? cleanDoc(parse(r.data)) : null; };
@@ -5162,7 +5258,7 @@ export async function maybeKeepRolls(env, { now = Date.now() } = {}) {
     if (!board.length) return kept;
     const { followRoll } = await import('./_board-invite.js');
     // (written from the meeting as it's read now, which has the board as it is: patchMeeting writes it over only that copy)
-    for (const m of ahead) if (followRoll(m.attendance, board) && (await patchMeeting(env.DB, m.id, (cur) => cur, { by: 'Board' }))) kept.push(m.id);
+    for (const m of ahead) if (followRoll(m.attendance, board) && (await patchMeeting(env.DB, m.id, (cur) => cur, { by: 'Board', orNull: true }))) kept.push(m.id);
   } catch (err) {
     console.error('[board] keeping the board on meetings ahead', err.message);
   }
@@ -5192,7 +5288,7 @@ export async function maybeTemplateAgendas(env, { now = Date.now(), force = fals
       if (m.agendaFrom?.kind === 'template' && m.agendaFrom.name === name && agendaSkeleton({ sections: fresh }) === agendaSkeleton(m)) continue;
       const done = await patchMeeting(env.DB, m.id, (cur) => (agendaIsDraft(cur, settings.template) && !minutesKept(cur)
         ? { ...cur, sections: keepDocs(cur.sections, templateAgenda(prev, { template: settings.template, date: cur.date })), agendaFrom: { kind: 'template', name, at: new Date(now).toISOString() } }
-        : cur));
+        : cur), { orNull: true });
       if (done) changed.push(m.id);
     }
     return changed;
@@ -5223,7 +5319,7 @@ export async function maybeRereadEmailAgendas(env, { now = Date.now() } = {}) {
         if (!(cur.agendaFrom?.kind === 'email' && readAgain(cur) && !cur.minutesFrom?.typed)) return cur;
         better = !!parsed?.sections.some((s) => s.items.length) && !minutesKept(cur);
         return { ...cur, ...(better ? { sections: parsed.sections } : {}), agendaFrom: { ...cur.agendaFrom, ...(better ? { at: new Date(now).toISOString() } : {}), v: AGENDA_READER } };
-      });
+      }, { orNull: true });
       if (better) done.push(m.id);
     }
   } catch (err) {

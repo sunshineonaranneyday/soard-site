@@ -435,9 +435,24 @@ export async function deleteWithInvite(env, id, { fetchImpl = fetch, now = Date.
   try {
     const m = await getMeeting(env.DB, id);
     // (gone already: what a delete that stopped partway before Nov 26 2026 left beside it goes now, in the same one write)
-    const last = await deleteMeeting(env, id, { was: m });
+    const owes = {};
+    const last = await deleteMeeting(env, id, { was: m, owes });
     if (!last) return { meeting: null, cancelled: false };
-    const sent = await cancelOwed(env, id, { fetchImpl, now });
+    // Whether a cancel is owed is the delete's own write's to say (a meeting with no invite owes none), never a read
+    // after it whose failure is taken as Google turning it away. Board QA round 16, Nov 29 2026: a meeting with no invite
+    // was deleted and the page said Google didn't take its invite off. Only a write whose answer was lost looks, and
+    // that look failing too says the cancel goes by itself, only when the meeting as read had an invite
+    let owed = owes.cancel;
+    let sent = { cancelled: false };
+    if (owed === undefined) {
+      try { owed = await env.DB.prepare('SELECT data FROM board_state WHERE key = ?').bind(INVITE_CANCEL(id)).first(); } catch (err) {
+        console.error('[board-invite] a deleted meeting’s owed cancel', id, err?.message || err);
+        owed = null;
+        // (owed by the write when the meeting had an invite: the heartbeat sends it, and Google wasn't asked yet)
+        if (m?.invite?.eventId) sent = { cancelled: false, later: CANCEL_SOON };
+      }
+    }
+    if (owed) sent = await cancelOwed(env, id, { fetchImpl, now, row: owed });
     // (a change still waiting for its invite had nothing to go onto: it went in the write, and the staff told it couldn't
     // reach it hear the meeting was deleted, never asked to press Send the invite on a meeting that isn't there)
     await sayChangeReached(env, id, `${inviteTitle(last)} was deleted, so nothing is left to go onto its invite`);
@@ -449,6 +464,8 @@ export async function deleteWithInvite(env, id, { fetchImpl = fetch, now = Date.
 
 /** Said when a deleted meeting's invite couldn't come off the calendar just now: it's owed, and goes by itself */
 export const CANCEL_LATER = 'Google didn’t take its calendar invite off just now, so Board tries again by itself in a few minutes, and Google emails everyone on it then.';
+/** Said when the delete's write owes its invite's cancel and the site couldn't send it just now (Google not asked yet): it goes by itself */
+export const CANCEL_SOON = 'Board takes its calendar invite off by itself in a few minutes, and Google emails everyone on it then.';
 /**
  * A deleted meeting's invite off the calendar, once, from what its delete owed (`invite-cancel:<id>`, the meeting as it
  * went: _board.js deleteMeeting): gone once Google has it, or once there's nothing to take off (one that's a record, or
@@ -486,11 +503,13 @@ async function cancelOwed(env, id, { fetchImpl = fetch, now = Date.now(), row = 
     }
     await env.DB.prepare('DELETE FROM board_state WHERE key = ? AND data = ?').bind(INVITE_CANCEL(id), r.data).run()
       .catch((e) => console.error('[board-invite] a cancel that went', id, e?.message || e));
-    if (owed.told) await sayInviteFixed(env, `cancel:${id}`, `${inviteTitle(m)}: its invite is off the calendar now`);
+    if (owed.told) await sayInviteFixed(env, `cancel:${id}`, `${inviteTitle(m)}: its invite is off the calendar now`).catch((e) => console.error('[board-invite] a cancel that went, told', id, e?.message || e));
     return { cancelled };
   } catch (err) {
+    // (the owed row couldn't be read: whether one is owed can't be told from here, so nothing is said of Google, which
+    // wasn't asked; the heartbeat finds what's owed. Board QA round 16: never Google's "tries again" over a read that failed)
     console.error('[board-invite] a deleted meeting’s invite', id, err?.message || err);
-    return { cancelled: false, later: CANCEL_LATER };
+    return { cancelled: false };
   }
 }
 /** Heartbeat: each deleted meeting's invite still owed its cancel, once its wait is over (cancelOwed). Never throws */
@@ -823,7 +842,7 @@ export async function maybeFollowBoard(env, { fetchImpl = fetch, now = Date.now(
       plan.drop = [...new Set([...plan.drop, ...runsOff])];
       if (!plan.add.length && !plan.drop.length) {
         const who = whoOf(m.invite, board, m.invite.emails || []);
-        if (JSON.stringify(who) !== JSON.stringify(m.invite.who || {})) await patchMeeting(env.DB, m.id, (cur) => (cur.invite?.eventId === m.invite.eventId ? { ...cur, invite: { ...cur.invite, who } } : cur), { by: 'Board' });
+        if (JSON.stringify(who) !== JSON.stringify(m.invite.who || {})) await patchMeeting(env.DB, m.id, (cur) => (cur.invite?.eventId === m.invite.eventId ? { ...cur, invite: { ...cur.invite, who } } : cur), { by: 'Board', orNull: true });
         continue;
       }
       try {
@@ -835,7 +854,7 @@ export async function maybeFollowBoard(env, { fetchImpl = fetch, now = Date.now(
           const replies = Object.fromEntries(Object.entries(cur.invite.replies || {}).filter(([slug]) => bySlug.has(slug)));
           for (const p of board) if (emails.includes(p.email) && !replies[p.slug]) replies[p.slug] = 'invited';
           return { ...cur, invite: { ...cur.invite, emails, guests: emails.length, replies, who: whoOf(cur.invite, board, emails), admins: (cur.invite.admins || []).filter((e) => emails.includes(e)), updatedAt: at } };
-        }, { by: 'Board' });
+        }, { by: 'Board', orNull: true });
         did.added += plan.add.length;
         did.removed += plan.drop.length;
       } catch (err) {
