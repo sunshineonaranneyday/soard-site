@@ -97,7 +97,10 @@ test('r15 1: the Makeovers board passes the makeovers’ flag to every card, and
   const fams = src('public/admin/board/families.js');
   assert.match(fams, /export function FamiliesPage\(\{[^}]*lost = false \}\)/);
   assert.match(fams, /\$\{lost \? html`<\$\{CouldntLoad\} part="projects"/);
-  assert.match(fams, /<\$\{LifeBoard\}[^`]*reveals=\$\{reveals\} revealsLost=\$\{lost\}/);
+  /* r16: the reveal days are their own part (Board QA round 16, finding 5): the cards say no day with the makeovers or
+     the reveal days not read, either one */
+  assert.match(fams, /const tagsLost = lost \|\| revealsLost;/);
+  assert.match(fams, /<\$\{LifeBoard\}[^`]*reveals=\$\{reveals\} revealsLost=\$\{tagsLost\}/);
   assert.match(src('public/admin/board/lifecycle.js'), /revealTag\(\{[^}]*\}, reveals, lost\)/);
   assert.equal(unread.unreadWords('projects'), 'The makeovers couldn’t load just now. Reload in a moment.');
   assert.ok(unread.ROUTE_PARTS.families.includes('projects') && unread.ROUTE_PARTS.family.includes('projects'));
@@ -308,7 +311,8 @@ test('r15 3: today’s numbers’ list of the meetings not read marks its own pa
 });
 
 test('r15 3: the meeting’s page, Print it all and the screen go by one list of the parts each live item draws from', () => {
-  assert.deepEqual(unread.LIVE_PARTS, { cash: ['money'], costs: ['money', 'costs'], projects: ['projects'], reveals: ['projects'], events: ['events'], meetings: ['meetingDates'] });
+  /* r16: the reveals item draws from the reveal days, their own part (Board QA round 16, finding 5) */
+  assert.deepEqual(unread.LIVE_PARTS, { cash: ['money'], costs: ['money', 'costs'], projects: ['projects'], reveals: ['reveals'], events: ['events'], meetings: ['meetingDates'] });
   for (const [f, re] of [['public/admin/board/portal.js', /const part = liveLost\(kind, n\);/], ['public/admin/board/print.js', /const part = liveLost\(kind, n\);/], ['public/admin/board/screen.js', /const part = liveLost\(kind, n\);/]]) {
     const s = src(f);
     assert.match(s, re, f);
@@ -397,7 +401,8 @@ const DECIDED = [
   ['what makeovers cost', (sql, a) => /FROM board_state WHERE key/.test(sql) && a[0] === 'costs', 'costs'],
   ['the year at a glance', (sql, a) => /FROM site_config WHERE key/.test(sql) && a[0] === 'financial-snapshot', 'glance'],
   ['the tax returns and audits', (sql, a, st) => /FROM site_config WHERE key/.test(sql) && a[0] === 'financials' && !/portalWords/.test(st), 'sources'],
-  ['the reveals', (sql, a) => /FROM site_config WHERE key/.test(sql) && a[0] === 'reveals', 'projects'],
+  /* r16: the reveal days are their own part, never all the makeovers (Board QA round 16, finding 5) */
+  ['the reveals', (sql, a) => /FROM site_config WHERE key/.test(sql) && a[0] === 'reveals', 'reveals'],
 ];
 async function sweep(who, least) {
   const w = await world();

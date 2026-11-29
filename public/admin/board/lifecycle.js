@@ -27,7 +27,8 @@ import { h, htm, useState, useEffect, useMemo, useRef } from '../vendor.js';
 import { useKept } from './parts.js';
 import { plural, initialsOf } from '../board-shared.js';
 import { sized, revealTag, cardId } from './kanban.js';
-import { Face, asked, read, cache, seasonsOf, day, byScore } from './family-parts.js';
+import { Face, asked, cache, seasonsOf, day, byScore, useLook, TryAgain } from './family-parts.js';
+import { CouldntLoad } from './unread.js';
 import { FamilyMap } from './family-map.js';
 import { nbw } from './costs.js';
 import { STAGES, PHASES, STAGE_KEYS, STAGE_OF_JOB, stageInfo, stageLabel, phaseOf, keyOf, colorOf, inMotion, countsOf, phaseCount, shownStages, trackStages, windowWords, byStage, isFamily, UNDERWAY } from './stages.js';
@@ -226,17 +227,17 @@ export function SeasonSwitch({ seasons, season, setSeason }) {
   </div>`;
 }
 
-/** Home's card: everyone from application to reveal, as a board or on the map */
-export function MakeoversCard({ n }) {
-  const [fam, setFam] = useState(cache.list);
-  const [err, setErr] = useState('');
+/**
+ * Home's card: everyone from application to reveal, as a board or on the map. The families read again with the page's
+ * reads (`again`: ./family-parts.js useLook, as Makeovers reads them), so the two agree once a read that failed comes
+ * back; `revealsLost`: the reveal days not read just now (Board QA round 16: a part of their own), every makeover drawn
+ * with no day said on it, and that alone said
+ */
+export function MakeoversCard({ n, again = 0, revealsLost = false }) {
+  const { got: fam, err: lookErr, retry } = useLook('families', again, { first: cache.list, keep: (j) => { cache.list = j; } });
+  const err = lookErr?.text || '';
   const [season, setSeason] = useKept('lc-season', 'now');
   const [view, setView] = useKept('lc-view', 'board');
-  useEffect(() => {
-    let live = true;
-    read('families').then((j) => { if (!live) return; if (!j.ok) { setErr(j.error); return; } cache.list = j; setFam(j); });
-    return () => { live = false; };
-  }, []);
   const all = useMemo(() => itemsOf(fam, n.projects), [fam, n.projects]);
   const seasons = useMemo(() => seasonsOf([...(fam?.families || []), ...(fam?.makeovers || [])]), [fam]);
   const app = fam?.application || null;
@@ -256,13 +257,14 @@ export function MakeoversCard({ n }) {
         <button type="button" aria-pressed=${view === 'map'} onClick=${() => setView('map')}>Map</button>
       </div>
     </div>
-    ${err ? html`<p class="bf-err" role="alert">${err} The makeovers from JobTread are below.</p>` : null}
+    ${err ? html`<div role="alert"><p class="bf-err">${err} The makeovers from JobTread are below.</p><p class="bp-btns bp-btns--tight"><${TryAgain} retry=${retry} /></p></div>` : null}
     <p class="lc-sum">${fam ? nbw(sumLine(list, season, app)) || 'Nobody here.' : nbw('Opening the families…')}</p>
     ${fam ? html`<${Track} list=${list} application=${season === 'now' || season === app?.year ? app : null} onStep=${view === 'board' ? toStep : null} />` : null}
     ${fam && !fam.jobs ? html`<p class="lc-note" role="status" data-unread="projects">JobTread can’t be reached right now, so each family’s step is their application’s.</p>` : null}
+    ${revealsLost ? html`<${CouldntLoad} part="reveals" cls="lc-note" />` : null}
     ${view === 'map' && fam
-      ? html`<${FamilyMap} key="lc-map" families=${families} boundary=${fam.boundary} scheme=${STAGE_SCHEME} away=${away} />`
-      : html`<${LifeBoard} key=${`${fam ? 'all' : 'jobs'}-${season}`} list=${list} application=${season === 'now' || season === app?.year ? app : null} reveals=${n.reveals || []} limit=${true} />`}
+      ? html`<${FamilyMap} key="lc-map" families=${families} boundary=${fam.boundary} scheme=${STAGE_SCHEME} away=${away} again=${again} scoresLost=${!!fam.unread?.scores} />`
+      : html`<${LifeBoard} key=${`${fam ? 'all' : 'jobs'}-${season}`} list=${list} application=${season === 'now' || season === app?.year ? app : null} reveals=${n.reveals || []} revealsLost=${revealsLost} limit=${true} />`}
   </section>`;
 }
 

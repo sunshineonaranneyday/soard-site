@@ -429,7 +429,9 @@ function partsOf(path) {
   /* r15: what makeovers cost (JobTread's figures, the operating balance they rest on) is its own part, never all the money */
   if (/^numbers\.(operating|costs)/.test(path)) return ['costs'];
   if (/^numbers\.(cash|mercury|finance|books)/.test(path)) return ['money'];
-  if (/^numbers\.(projects|reveals|pastReveals)/.test(path)) return ['projects'];
+  /* r16: the reveal days are their own part, never all the makeovers (Board QA round 16, finding 5) */
+  if (/^numbers\.(reveals|pastReveals)/.test(path)) return ['reveals'];
+  if (/^numbers\.projects/.test(path)) return ['projects'];
   if (/^numbers\.(impact|rooms|photos)/.test(path)) return ['kids'];
   if (/^numbers\.(events|recentEvents)/.test(path)) return ['events'];
   /* r15: today's numbers' list of the meetings (an item's list, the screen's year) is its own part, never the page's meetings */

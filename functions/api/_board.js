@@ -3013,7 +3013,7 @@ export async function boardFinanceNow(env, { now = Date.now(), fresh = false } =
  * Each of today's numbers' reads by what it is (liveNumbers `notRead`), as an answer names one it couldn't read: a press
  * that needs them all (takeSnapshot) and the SOARD connection (./_mcp/money.js soard_numbers). A part of the board page
  * (`unread`) can be more than one of them: the money is the cash, Mercury's record and the books; what makeovers cost,
- * JobTread's figures and the operating balance; the makeovers, JobTread's projects and the reveals
+ * JobTread's figures and the operating balance; the makeovers, JobTread's projects; the reveal days, the reveals
  */
 export const NUMBERS_READS = {
   cash: 'the bank balances',
@@ -3047,8 +3047,8 @@ export async function liveNumbers(env, { fetchImpl = fetch, now = Date.now(), re
   // couldn't load just now (public/admin/board/unread.js). Each read marks the part it's read for, by its own name, never
   // a bigger part beside it, nor a name the page's own read has (portalData merges these flags with its own): the money
   // is the cash, the books and Mercury's record; what makeovers cost (`costs`) is JobTread's figures and the operating
-  // balance kept to run SOARD, its only user; the makeovers are JobTread's projects and the reveals; the kids, those
-  // served; the events, the calendar's; the meetings on the calendar (`meetingDates`), an agenda item's list of the
+  // balance kept to run SOARD, its only user; the makeovers, JobTread's projects; the reveal days, the reveals (round 16);
+  // the kids, those served; the events, the calendar's; the meetings on the calendar (`meetingDates`), an agenda item's list of the
   // meetings ahead and the screen's year of them. Board QA round 12 (the privacy tester's sweep: each statement failing
   // once in turn drew "0 kids served", no makeovers and no money as facts); round 15 (Nov 26 2026: this list of the
   // meetings failing said every meeting couldn't load, under a full list, and hid every meeting's file on Documents; the
@@ -3060,7 +3060,9 @@ export async function liveNumbers(env, { fetchImpl = fetch, now = Date.now(), re
   const [cash, projects, reveals, events, meetings, kids, finance, pages, books, costs, settings] = await Promise.all([
     cachedCash(env, { fetchImpl, now }).catch(lost('money', 'cash')),
     projectsNow(env, { fetchImpl, now }).catch(lost('projects', 'projects')),
-    cachedReveals(env, now).then((r) => { if (r?.unread) { unread.projects = true; notRead.reveals = true; } return r; }, lost('projects', 'reveals', { upcoming: [], past: [] })),
+    // (the reveal days their own part, never all the makeovers: JobTread's projects read apart are drawn whole, with no
+    // day said on a card. Board QA round 16, Nov 29 2026: the reveals not read hid Home's whole Makeovers board)
+    cachedReveals(env, now).then((r) => { if (r?.unread) { unread.reveals = true; notRead.reveals = true; } return r; }, lost('reveals', 'reveals', { upcoming: [], past: [] })),
     eventsList(env.DB, today).catch(lost('events', 'events', { upcoming: [], recent: [] })),
     // (the meetings ahead and the year's, an item's live list: not read, its part says so, Board QA round 13; that list's
     // own part, never the page's meetings, which are read apart and drawn whole: round 15)
@@ -4736,14 +4738,32 @@ const VOTE_CHOICES = ['for', 'against', 'abstain'];
 const err = (message, status) => Object.assign(new Error(message), { status });
 /**
  * What a page is told of an error the code never meant to say (a program's own, the database's): plain words, and the
- * real one in the log. Anything Board says on purpose is said as it is
+ * real one in the log. Anything Board says on purpose is said as it is. `look`: the answer to a look (a GET), which saved
+ * nothing, so never a save's words (Board QA round 16: Makeovers said "Reload the page to see what was saved")
  */
-export function sayable(e) {
+export function sayable(e, { look = false } = {}) {
   const raw = e instanceof TypeError || e instanceof ReferenceError || e instanceof RangeError || e instanceof SyntaxError || /D1_ERROR|SQLITE|constraint failed|no such (table|column)|Cannot read propert/i.test(String(e?.message || e));
   if (!raw) return String(e?.message || e || '');
   console.error('[board]', e?.stack || e);
-  return 'Something went wrong on the site’s side. Reload the page to see what was saved, then try again.';
+  return look ? LOOK_WRONG : 'Something went wrong on the site’s side. Reload the page to see what was saved, then try again.';
 }
+/** A program's own error in a look: it opened nothing and saved nothing */
+export const LOOK_WRONG = 'Something went wrong on the site’s side, so this didn’t open. Please try again in a moment.';
+/**
+ * Each look of the board page (a GET of /api/board-portal) in its own words when the database didn't answer it: a 503
+ * the page offers Try again for, for the part it reads, never a save's words (Board QA round 14: a look never answers
+ * in a save's words; round 16: ?families and ?family= still did, as a 500). Chosen in one place, errorAnswer's `look`,
+ * so every look has it (functions/api/board-portal.js lookOf)
+ */
+export const LOOK_DOWN = {
+  page: 'The board page couldn’t load just now. Please try again in a moment.',
+  families: 'The makeovers couldn’t load just now. Reload in a moment.',
+  family: 'The makeovers couldn’t load just now. Reload in a moment.',
+  live: 'The meeting couldn’t load just now. Reload in a moment.',
+  notes: 'The notes typed for the minutes couldn’t load just now. Reload in a moment.',
+  words: WORDS_DOWN,
+  ics: 'The calendar file couldn’t load just now. Please try again in a moment.',
+};
 
 // ─── A press that changed nothing, said so ──────────────────────────
 // Board QA round 13 (Nov 24 2026): every press on the board page answered the database not answering, before anything
@@ -4767,9 +4787,12 @@ export function sayable(e) {
  * never "can't tell" when the site can (Board QA round 15).
  * tests/board-round14-privacy.test.mjs walks every action of both routes to keep it so
  */
-export function errorAnswer(err, { current = false, press = false } = {}) {
+export function errorAnswer(err, { current = false, press = false, look = '' } = {}) {
   if (err?.setup) return Response.json({ ok: false, error: err.message }, { status: 503 });
   if (err?.status && (err.status < 500 || (err.status === 503 && err.unread))) return Response.json({ ok: false, error: err.message, ...(current && err.current ? { current: err.current } : {}), ...(err.extra || {}) }, { status: err.status });
+  // (a look, `look` its words: the database not answering it is said in them, a 503 the page offers Try again for, and a
+  // program's own error in a look's words too, never "Reload the page to see what was saved". Board QA round 16)
+  if (look) return !err?.status && dbFailed(err) ? Response.json({ ok: false, error: look }, { status: 503 }) : Response.json({ ok: false, error: sayable(err, { look: true }) }, { status: 500 });
   if (press && !err?.status && dbFailed(err)) {
     const landed = pressLanded(err);
     console.error('[board] a press the database stopped', landed || 'not watched', err?.message || err);
@@ -4884,7 +4907,7 @@ function rowsOf(m, ci, vs, now) {
 export async function liveView(env, id, { member = null, admin = false, adminEmail = '', now = Date.now() } = {}) {
   await ensureSchema(env.DB);
   const { m, canAct } = await liveMeeting(env.DB, id, { member, admin });
-  return liveOf(await liveReads(env, m, canAct, { member, adminEmail, now }), now);
+  return liveOf(await liveReads(env, m, canAct, { member, adminEmail, now, look: true }), now);
 }
 /**
  * Everything the meeting as it's held is made from, read: what a check-in or a vote answers with is read before its
@@ -4892,15 +4915,24 @@ export async function liveView(env, id, { member = null, admin = false, adminEma
  * the answer failed, and the member was told "nothing was changed"). Only the quorum is read from Settings: nothing of
  * People. `me`: who's acting, as the press already has them. → what liveOf makes the view from
  */
-async function liveReads(env, m, canAct, { member = null, adminEmail = '', me = undefined } = {}) {
-  const [settings, stored] = await Promise.all([readSettings(env.DB), liveStored(env.DB, m.id)]);
+async function liveReads(env, m, canAct, { member = null, adminEmail = '', me = undefined, look = false } = {}) {
+  // Each part of the meeting as it's held its own (Board QA round 16, Nov 29 2026: the board's settings not read failed
+  // the whole view, and the presenting screen opened on "The board page isn't answering" while the meeting's page and
+  // Print drew the meeting): a part that couldn't be read is marked (`unread`, ../../public/admin/board/unread.js) and
+  // said in its place, the rest of the meeting drawn. The board's settings feed only the quorum: not read, none is said
+  // (never a majority guessed), in a look or a press. In a look (`look`: ?live), who's here and the votes (`here`), the
+  // last meeting (`prior`) and the meetings a past one's locked numbers list (its own `meetingDates`) too; a press (a
+  // check-in, a vote) still reads who's here before its one write, or nothing is changed (round 14)
+  const unread = {};
+  const part = (name, also) => (e) => { if (e?.setup || e?.status || !dbFailed(e)) throw e; console.error(`[board] live: ${name}`, e?.message || e); unread[name] = true; return also; };
+  const [settings, stored] = await Promise.all([readSettings(env.DB).catch(part('settings', null)), look ? liveStored(env.DB, m.id).catch(part('here', { ci: [], vs: [] })) : liveStored(env.DB, m.id)]);
   const who = me !== undefined ? me : member ? { slug: member.slug, name: member.name } : canAct ? await adminVoter(env.DB, adminEmail) : null;
   // As the board sees it (an admin's preview of one not shared yet too: never a private note or a staff-only file)
   const seen = m.practice ? m : forBoard({ ...m, shared: true });
   // The last meeting's minutes, for an item that asks the board to approve them (only from a meeting the board can see)
   const prior = [];
   for (const id of new Set(seen.sections.flatMap((sec) => sec.items.filter((it) => it.live === 'minutes' && it.about).map((it) => it.about)))) {
-    const prev = await getMeeting(env.DB, id);
+    const prev = await (look ? getMeeting(env.DB, id).catch(part('prior', null)) : getMeeting(env.DB, id));
     if (!boardCopy(prev)) continue;
     // (the document the board reads for them, by the one rule the board page and Print go by: ../../public/admin/
     // board-shared.js minutesDocOf, with no signature to go by here, so the minutes as written. Board QA round 15)
@@ -4908,12 +4940,20 @@ async function liveReads(env, m, canAct, { member = null, adminEmail = '', me = 
     // Its date and name for the screen's "since we last met"; its minutes for the item that approves them
     prior.push({ id: prev.id, date: prev.date, name: meetingName(prev), files: f ? [f] : [] });
   }
-  const snapshot = m.practice ? m.snapshot || null : await boardSnapshot(env.DB, m.snapshot);
-  return { m, canAct, quorum: Number(settings.quorum) > 0 ? Math.round(settings.quorum) : 0, ...stored, me: who, seen, prior, snapshot };
+  // (a past meeting's locked numbers whose meetings couldn't be checked just now: their list of the meetings is that
+  // list's own part, said where it's drawn, never a list of meetings the board may not see. The rest is as locked)
+  const snapshot = m.practice ? m.snapshot || null : await (look ? boardSnapshot(env.DB, m.snapshot).catch((e) => {
+    if (e?.setup || !dbFailed(e)) throw e;
+    console.error('[board] live: the locked numbers’ meetings', e?.message || e);
+    return { ...m.snapshot, meetings: [], thisYear: [], unread: { ...(m.snapshot.unread || {}), meetingDates: true } };
+  }) : boardSnapshot(env.DB, m.snapshot));
+  return { m, canAct, quorum: settings ? (Number(settings.quorum) > 0 ? Math.round(settings.quorum) : 0) : null, ...stored, me: who, seen, prior, snapshot, unread };
 }
 /** The meeting as it's held, for the board page, from what liveReads read (pure) */
-function liveOf({ m, canAct, quorum, ci, vs, me, seen, prior, snapshot }, now) {
-  const { here, votes, vote, board, checkins } = rowsOf(m, ci, vs, now);
+function liveOf({ m, canAct, quorum, ci, vs, me, seen, prior, snapshot, unread = {} }, now) {
+  const { here: rows, votes, vote, board, checkins } = rowsOf(m, ci, vs, now);
+  // (who's here not read just now: nobody counted, never "0 here"; Board QA round 16)
+  const here = unread.here ? new Map() : rows;
   const sections = seen.sections.map((sec) => ({
     id: sec.id, title: sec.title, minutes: sec.minutes || 0,
     items: sec.items.filter(isFilled).map((it) => ({ id: it.id, title: it.title, motion: it.motion || '', presenter: it.presenter, who: it.who, guests: it.guests || [], notes: it.notes, confidential: it.confidential, live: it.live, also: it.also, about: it.about, docs: it.docs,
@@ -4922,8 +4962,9 @@ function liveOf({ m, canAct, quorum, ci, vs, me, seen, prior, snapshot }, now) {
   const motion = vote ? m.motions.find((x) => x.id === vote.motionId) : null;
   const cast = motion ? votes[motion.id] || [] : [];
   const n = (v) => cast.filter((x) => x.vote === v).length;
-  const marked = me ? m.attendance.find((p) => p.slug === me.slug && HOW.includes(p.status))?.status : '';
-  const q = quorum || majority(board.length);
+  const marked = me && !unread.here ? m.attendance.find((p) => p.slug === me.slug && HOW.includes(p.status))?.status : '';
+  // (the board's settings not read: no quorum, never a majority guessed in its place)
+  const q = quorum === null ? 0 : quorum || majority(board.length);
   return {
     id: m.id, practice: !!m.practice, updatedAt: m.updatedAt, title: meetingName(m), date: m.date, start: m.start, end: m.end,
     live: { startedAt: m.live.startedAt, endedAt: m.live.endedAt, itemId: m.live.itemId, fileId: m.live.fileId, page: m.live.page, part: m.live.part, screen: m.live.screen, sectionId: m.live.sectionId, sectionAt: m.live.sectionAt, floor: m.live.floor },
@@ -4932,17 +4973,20 @@ function liveOf({ m, canAct, quorum, ci, vs, me, seen, prior, snapshot }, now) {
     files: seen.files.map((f) => ({ id: f.id, name: f.name, type: f.type, size: f.size, kind: f.kind, at: f.at })),
     prior,
     snapshot,
-    here: { board: here.size, of: board.length, quorum: q, met: q ? here.size >= q : null, remote: [...here.values()].filter((h) => h === 'remote').length },
+    // (who's here not read just now: no count, nobody here or not, no vote counted: `unread.here`, said in their place)
+    here: unread.here ? { board: null, of: board.length, quorum: q, met: null, remote: null } : { board: here.size, of: board.length, quorum: q, met: q ? here.size >= q : null, remote: [...here.values()].filter((h) => h === 'remote').length },
     // The roll call on the screen: the board on the meeting's list, each one here (in the room or by video) or not yet
     roll: board.map((p) => ({ slug: p.slug || '', name: p.name, how: here.get(p.slug || p.key) || '' })),
-    me: { how: (me && (checkins.find((c) => c.slug === me.slug)?.how || marked)) || '', canAct: !!(canAct && me), name: me?.name || '' },
+    me: { how: (me && !unread.here && (checkins.find((c) => c.slug === me.slug)?.how || marked)) || '', canAct: !!(canAct && me), name: me?.name || '' },
     vote: motion ? {
       motionId: motion.id, text: motion.text, by: motion.by, second: motion.second, openedAt: vote.openedAt,
-      counts: { for: n('for'), against: n('against'), abstain: n('abstain'), voted: cast.length, of: here.size },
-      mine: (me && cast.find((x) => x.slug === me.slug)?.vote) || '',
+      counts: unread.here ? null : { for: n('for'), against: n('against'), abstain: n('abstain'), voted: cast.length, of: here.size },
+      mine: (me && !unread.here && cast.find((x) => x.slug === me.slug)?.vote) || '',
     } : null,
     motions: m.motions.map((x) => ({ id: x.id, text: x.text, by: x.by, second: x.second, result: x.result, tally: x.tally })),
     actions: m.actions.map((a) => ({ id: a.id, text: a.text, ownerName: a.ownerName, owner: a.owner, due: a.due, done: a.done })),
+    // Each part that couldn't be read just now (the board's settings, who's here, the last meeting)
+    ...(Object.keys(unread).length ? { unread } : {}),
   };
 }
 

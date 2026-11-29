@@ -142,14 +142,26 @@ export function makeoverSeason(p, { pages = null, reveals = [] } = {}) {
 }
 
 /**
+ * The scores' read failing is the scores not read, a part of its own (`unread.scores`: the list and a family's page say
+ * so where the scores go, the rest drawn), never every family "Not scored yet" (Board QA round 16)
+ */
+const scoresLost = (unread, none) => (err) => {
+  console.error('[board-families] scores', err?.message || err);
+  unread.scores = true;
+  return none;
+};
+
+/**
  * Every family the board can read about, newest first, each where they are from application to reveal →
- * { families, makeovers, boundary, application, jobs, at }. `makeovers`: the open makeovers whose family isn't among
- * them (an older family JobTread doesn't mark as an applicant), by their page, each in its season (makeoverSeason);
- * `jobs`: false when JobTread couldn't be read, so the stages are the applications' alone
+ * { families, makeovers, boundary, application, jobs, at, unread? }. `makeovers`: the open makeovers whose family isn't
+ * among them (an older family JobTread doesn't mark as an applicant), by their page, each in its season
+ * (makeoverSeason); `jobs`: false when JobTread couldn't be read, so the stages are the applications' alone; `unread`:
+ * `scores` when the scores couldn't be read just now (each family's score null, never "not scored")
  */
 export async function familiesList(env, { fetchImpl = fetch } = {}) {
+  const unread = {};
   const [list, scores, boundary, projects, application, kids, reveals] = await Promise.all([
-    listApplicants(env.DB), scoreSummaries(env.DB).catch(() => new Map()), serviceArea(env.DB),
+    listApplicants(env.DB), scoreSummaries(env.DB).catch(scoresLost(unread, new Map())), serviceArea(env.DB),
     projectsNow(env, { fetchImpl }).catch(() => null), applicationWindow(env.DB), kidPages(env.DB),
     cachedReveals(env).then((r) => r.upcoming || []).catch(() => []),
   ]);
@@ -171,7 +183,7 @@ export async function familiesList(env, { fetchImpl = fetch } = {}) {
     if (k.status !== 'completed' || !(k.year >= since) || known.has(k.slug) || (k.jobId && (theirs.has(k.jobId) || makeovers.some((m) => m.jobId === k.jobId)))) continue;
     makeovers.push({ id: `kid-${k.slug}`, jobId: k.jobId, name: k.name || '', kind: 'family', season: String(k.year), stage: 'revealed', revealYear: String(k.year), page: `/kids/${k.slug}/`, ...(k.photo ? { photo: k.photo } : {}) });
   }
-  return { families: list.filter((a) => !isTest(a) && !tests.has(a.id)).map((a) => row(a, scores.get(a.id), open, pages)), makeovers, boundary, application, jobs: !!open, at: new Date().toISOString() };
+  return { families: list.filter((a) => !isTest(a) && !tests.has(a.id)).map((a) => row(a, scores.get(a.id), open, pages)), makeovers, boundary, application, jobs: !!open, at: new Date().toISOString(), ...(Object.keys(unread).length ? { unread } : {}) };
 }
 
 // A database with no applications table has no website tests. Any other failure stops here: unsure means not shown
@@ -290,15 +302,17 @@ function mediaOf(id, a, app, files) {
 }
 
 /**
- * One family, read-only, with what their score rests on → { family } (404 for none, an archived one or a test).
+ * One family, read-only, with what their score rests on → { family, unread? } (404 for none, an archived one or a test).
  * `family.jobs`: false when JobTread couldn't be read, so their step is their application's alone, as the list says it
- * (./familiesList `jobs`: Board QA round 13, a family's page and search gave the application's step as where they were)
+ * (./familiesList `jobs`: Board QA round 13, a family's page and search gave the application's step as where they were);
+ * `unread.scores`: their score and the scorers' cards couldn't be read just now (none said, never "nobody has scored")
  */
 export async function familyOne(env, id, { now = Date.now(), fetchImpl = fetch } = {}) {
   const found = await readable(env, id);
   if (!found) throw Object.assign(new Error('That family isn’t on the board page'), { status: 404 });
   const { a, app } = found;
-  const [sc, files, projects] = await Promise.all([familyScores(env.DB, id).catch(() => null), readFiles(env, a, { now, fresh: true, fetchImpl }), projectsNow(env, { fetchImpl }).catch(() => null)]);
+  const unread = {};
+  const [sc, files, projects] = await Promise.all([familyScores(env.DB, id).catch(scoresLost(unread, null)), readFiles(env, a, { now, fresh: true, fetchImpl }), projectsNow(env, { fetchImpl }).catch(() => null)]);
   const f = a.fields || {};
   return {
     family: {
@@ -315,6 +329,7 @@ export async function familyOne(env, id, { now = Date.now(), fetchImpl = fetch }
       media: mediaOf(id, a, app, files),
       jobs: !!projects?.open,
     },
+    ...(Object.keys(unread).length ? { unread } : {}),
   };
 }
 

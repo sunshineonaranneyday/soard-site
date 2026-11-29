@@ -72,7 +72,9 @@ export function figureTiles({ data, cash, budget, variant = 'home' }) {
   // A part whose read failed says so in its tile, never a zero or "None" (./unread.js): the money's tiles one tile of
   // words (Financials says it in its own card), the makeovers' tile the same
   const lost = unreadOf(data);
-  const notLoaded = (key, label, href) => ({ key, label, value: 'Couldn’t load just now', words: true, sub: 'Reload in a moment.', href, unread: key === 'money' ? 'money' : 'projects', figs: [] });
+  // (the reveal days their own part: the reveals ahead not read say so in their tile, the makeovers underway counted from
+  // JobTread's projects, which loaded, with no next reveal said. Board QA round 16)
+  const notLoaded = (key, label, href) => ({ key, label, value: 'Couldn’t load just now', words: true, sub: 'Reload in a moment.', href, unread: key === 'money' ? 'money' : key === 'reveals' ? 'reveals' : 'projects', figs: [] });
   if (lost.money && variant === 'fin') return [];
   // The makeovers underway: being built, Design to Build, by stage so the parts add up (./stages.js underwayOf, the
   // meaning What makeovers cost has too). Awaiting funding hasn't started: said beside them, never counted in them
@@ -117,12 +119,12 @@ export function figureTiles({ data, cash, budget, variant = 'home' }) {
     rev ? tile({ key: 'rev', label: yearLabel(yr, 'revenue'), meter: rev, note: pace(rev), href: '#/financials', focus: rev.budget ? 'budget' : '' }, ($) => ({
       value: rev.actual == null ? '…' : $('rev', rev.actual), sub: against($, 'rev', rev), aside: rev.inKind ? `Not counting ${$('inkind', rev.inKind)} in kind` : '',
     }))
-      : lost.projects ? notLoaded('reveals', 'Reveals ahead', '#makeovers') : { key: 'reveals', label: 'Reveals ahead', value: String((n.reveals || []).length), sub: next ? `Next ${nextWhen || 'date to come'}` : 'None scheduled', href: '#makeovers', figs: [] },
+      : lost.reveals ? notLoaded('reveals', 'Reveals ahead', '#makeovers') : { key: 'reveals', label: 'Reveals ahead', value: String((n.reveals || []).length), sub: next ? `Next ${nextWhen || 'date to come'}` : 'None scheduled', href: '#makeovers', figs: [] },
     exp ? tile({ key: 'exp', label: yearLabel(yr, 'expenses'), meter: exp, note: pace(exp), href: '#/financials', focus: exp.budget ? 'budget' : '' }, ($) => ({
       // (what's left out named as everywhere on the page: ./money.js nonCashName)
       value: exp.actual == null ? '…' : $('exp', exp.actual), sub: against($, 'exp', exp), aside: exp.inKind ? `Not counting ${$('exp:nc', exp.inKind)} ${nonCashOf(n.books)}` : '',
     })) : null,
-    lost.projects ? notLoaded('build', 'Makeovers underway', '#makeovers') : { key: 'build', label: 'Makeovers underway', value: String(underway.count), sub: underway.count ? underway.parts.join(' · ') : 'None right now', note: rev && nextWhen ? `Next reveal ${nextWhen}` : '', aside: waitingFunds.length ? `${waitingFunds.length} more awaiting funding` : '', href: '#makeovers', figs: [] },
+    lost.projects ? notLoaded('build', 'Makeovers underway', '#makeovers') : { key: 'build', label: 'Makeovers underway', value: String(underway.count), sub: underway.count ? underway.parts.join(' · ') : 'None right now', note: rev && lost.reveals ? unreadWords('reveals', 'next') : rev && nextWhen ? `Next reveal ${nextWhen}` : '', noteUnread: rev && lost.reveals ? 'reveals' : '', aside: waitingFunds.length ? `${waitingFunds.length} more awaiting funding` : '', href: '#makeovers', figs: [] },
   ].filter(Boolean);
   if (variant !== 'fin') return all;
   // Financials: the net so far beside last year's same days in the makeovers' place, each figure to its card. The net

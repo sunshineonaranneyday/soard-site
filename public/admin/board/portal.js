@@ -55,7 +55,7 @@ import { MakeoversCard, itemsOf } from './lifecycle.js';
 import { read as readFamilies, cache as familyCache } from './family-parts.js';
 import { useCashNow, cashKnown, budgetKnown, useBudget, liveCash, Both, compact, shortAsOf, pctOf, andText, moneyTiles, fromBooks, monthsPhrase, paceText, paceOf, monthSoFar, mixOf, RevenueMix, MixHead, mixLeftOut, storeOf, StoreFigures, StoreTable, budgetDue, budgetMonthsText as budgetMonths, stepText, useChangeAs, changeIn, overIn, yearFigures, inKindWords, budgetName, Blank, cashLines, lessWritten, nonCashName, nonCashOf, ioOf, throughWords, wentParts, budgetHeading } from './money.js';
 import { figureTiles, moneyFigures, giftWho, giftAbout, giftKind, moneyTileId } from './figures.js';
-import { failed, CouldntLoad, UNREAD_WORDS, unreadWords, emptyRead, lostOn, routeName, liveLost, forYou } from './unread.js';
+import { failed, CouldntLoad, UNREAD_WORDS, unreadWords, emptyRead, lostOn, routeName, liveLost, liveBeside, forYou } from './unread.js';
 
 const html = htm.bind(h);
 const API = '/api/board-portal';
@@ -84,6 +84,13 @@ const LOGO = '/cdn-cgi/imagedelivery/ROYFuPmfN2vPS6mt5sCkZQ/brand-logo-admin/w=1
 const NAV = [['', 'Home', 'home'], ['meetings', 'Meetings', 'meetings'], ['financials', 'Financials', 'financials'], ['people', 'People', 'people'], ['documents', 'Documents', 'documents']];
 const PAGES = NAV.map(([p]) => p);
 
+/**
+ * The page's own reads, counted: each answer to its read (a GET, on opening, on coming back to the tab, after a press,
+ * a paper's look every so often) carries `pageRead`, the count so far, so a place that reads a part for itself (Makeovers'
+ * families, a family's page: ./family-parts.js useLook) reads it again with them, on the page's own cadence and never a
+ * timer of its own, and one that failed comes back when the page does (Board QA round 16)
+ */
+let pageReads = 0;
 async function call(body) {
   let r;
   try {
@@ -95,6 +102,7 @@ async function call(body) {
   try { j = await r.json(); } catch { j = { ok: false, error: /cloudflareaccess/i.test(r.url || '') ? 'Your sign-in expired. Reload the page to sign in again.' : `Something went wrong (${r.status})` }; }
   if (!r.ok && j.ok !== false) j.ok = false;
   j.status = r.status;
+  if (!body && j.ok !== false) j.pageRead = ++pageReads;
   return j;
 }
 // A part of a link as it's written: a %-code cut off in the middle ("m_p6pvq352%2", "%") is kept as it is, so the link
@@ -700,8 +708,9 @@ function App() {
     : route.page === 'documents' && route.id ? html`<${DocPage} id=${route.id} ctx=${ctx} key=${route.id} />`
     : route.page === 'documents' ? html`<${DocumentsPage} ctx=${ctx} />`
     // (the makeovers' part with them, so Makeovers says in its place when it couldn't load, as Home does: Board QA round 15)
-    : route.page === 'families' && route.id ? html`<${FamilyPage} id=${route.id} reveals=${ctx.data?.numbers?.reveals || []} lost=${failed(ctx.data, 'projects')} key=${route.id} />`
-    : route.page === 'families' ? html`<${FamiliesPage} view=${route.sub || 'board'} open=${route.item} projects=${ctx.data?.numbers?.projects || null} reveals=${ctx.data?.numbers?.reveals || []} lost=${failed(ctx.data, 'projects')} key=${`${route.sub}/${route.item}`} />`
+    // (…and the reveal days apart, Board QA round 16; each reads its own part again with the page's reads, `again`)
+    : route.page === 'families' && route.id ? html`<${FamilyPage} id=${route.id} reveals=${ctx.data?.numbers?.reveals || []} lost=${failed(ctx.data, 'projects')} revealsLost=${failed(ctx.data, 'reveals')} again=${ctx.data?.pageRead || 0} key=${route.id} />`
+    : route.page === 'families' ? html`<${FamiliesPage} view=${route.sub || 'board'} open=${route.item} projects=${ctx.data?.numbers?.projects || null} reveals=${ctx.data?.numbers?.reveals || []} lost=${failed(ctx.data, 'projects')} revealsLost=${failed(ctx.data, 'reveals')} again=${ctx.data?.pageRead || 0} key=${`${route.sub}/${route.item}`} />`
     : html`<${HomePage} ctx=${ctx} />`;
   return html`
     <a class="bp-skip" href="#main" onClick=${(e) => { e.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to the page</a>
@@ -1147,7 +1156,7 @@ function HomePage({ ctx }) {
     </div>
     ${failed(data, 'gifts') ? html`<div class="bp-rise" style=${rise(4)}><section class="bp-card bp-gifts" aria-labelledby="gifts-h"><div class="bp-cardhead"><h2 class="bp-h2" id="gifts-h">Major gifts</h2></div><${CouldntLoad} part="gifts" /></section></div>`
       : data.gifts ? html`<div class="bp-rise" style=${rise(4)}><${Gifts} g=${data.gifts} since=${data.me.lastSeen} names=${!failed(data, 'givers')} /></div>` : null}
-    <div class="bp-rise" style=${rise(5)}>${failed(data, 'projects') ? html`<section class="bp-card lc" id="makeovers" aria-labelledby="lc-h"><div class="bp-cardhead"><h2 class="bp-h2" id="lc-h">Makeovers</h2></div><${CouldntLoad} part="projects" /></section>` : html`<${MakeoversCard} n=${data.numbers} />`}</div>
+    <div class="bp-rise" style=${rise(5)}>${failed(data, 'projects') ? html`<section class="bp-card lc" id="makeovers" aria-labelledby="lc-h"><div class="bp-cardhead"><h2 class="bp-h2" id="lc-h">Makeovers</h2></div><${CouldntLoad} part="projects" /></section>` : html`<${MakeoversCard} n=${data.numbers} revealsLost=${failed(data, 'reveals')} again=${data.pageRead || 0} />`}</div>
   </div>`;
 }
 
@@ -2506,7 +2515,7 @@ function AgendaItem({ m, s, it, ctx, label, numbers, upcoming, moneyFirst = '', 
       <div class="bp-agitem__head">
         <h3 class="bp-item__title bp-agitem__title">${it.title || s.title}</h3>
         ${it.confidential ? html`<span class="bp-chip bp-chip--warn">Board only · please don’t share</span>` : null}
-        ${aboutPrev ? (aboutPrev.minutes === 'approved' ? html`<span class="bp-chip bp-chip--ok"><${Icon} name="check" size=${14} />Approved</span>` : minutesState(aboutPrev) === 'none' ? html`<span class="bp-chip">Not written yet</span>` : upcoming ? html`<span class="bp-chip">For a vote</span>` : null) : null}
+        ${aboutPrev ? (minutesState(aboutPrev) === 'approved' ? html`<span class="bp-chip bp-chip--ok"><${Icon} name="check" size=${14} />Approved</span>` : minutesState(aboutPrev) === 'none' ? html`<span class="bp-chip">Not written yet</span>` : upcoming ? html`<span class="bp-chip">For a vote</span>` : null) : null}
         <${Presenters} people=${named ? [] : who} />
       </div>
       ${aboutPrev ? html`<p class="bp-agitem__about"><a class="bp-link" href=${`#/meetings/${aboutPrev.id}`}>The ${meetingName(aboutPrev)}, ${shortDate(aboutPrev.date)}</a></p>` : null}
@@ -2683,15 +2692,19 @@ function LiveRoom({ v, setV, m, ctx, notes = null }) {
   }, [head]);
   // Who's here: once it's over, who checked in (the page knows no more than that: never "here", never how many more
   // for a quorum)
-  const hereLine = html`<strong>${v.here.board} of ${v.here.of}</strong> board members ${ended ? 'checked in' : 'here'}${v.here.remote ? `, ${v.here.remote} on video` : ''}`;
+  // (who's here not read just now: said so, never "0 of 5"; the board's settings not read: no quorum said, never one
+  // guessed. Board QA round 16)
+  const hereLost = !!v.unread?.here;
+  const hereLine = hereLost ? html`<span data-unread="here">${unreadWords('here', 'roll')}</span>` : html`<strong>${v.here.board} of ${v.here.of}</strong> board members ${ended ? 'checked in' : 'here'}${v.here.remote ? `, ${v.here.remote} on video` : ''}`;
   const quorumChip = v.here.met === true ? html`<span class="bp-livechip is-met"><${Icon} name="check" size=${14} />Quorum</span>` : v.here.met === false && !ended ? html`<span class="bp-livechip">${v.here.quorum - v.here.board} more for a quorum</span>` : null;
+  const quorumLost = v.unread?.settings && !hereLost && !ended ? html`<span class="bp-livehead__q" data-unread="settings">${unreadWords('settings', 'quorum')}</span>` : null;
   return html`
     <a class="bp-back bp-noprint" href=${m ? '#/meetings' : '#/'}><${Icon} name="back" size=${18} />${m ? 'All meetings' : 'Home'}</a>
     ${started && !ended ? html`<div class=${`bp-livebar bp-noprint ${past ? 'is-on' : ''}`} aria-hidden=${past ? 'false' : 'true'}>
       <div class="bp-livebar__in">
         <span class="bp-livechip is-live"><span class="bp-live-dot" aria-hidden="true"></span>Live</span>
         <strong class="bp-livebar__title">${v.title}</strong>
-        <span class="bp-livebar__here"><strong>${v.here.board} of ${v.here.of}</strong> here${v.here.remote ? html`<span class="bp-livebar__remote">, ${v.here.remote} on video</span>` : ''}</span>${quorumChip}
+        <span class="bp-livebar__here">${hereLost ? unreadWords('here', 'roll') : html`<strong>${v.here.board} of ${v.here.of}</strong> here${v.here.remote ? html`<span class="bp-livebar__remote">, ${v.here.remote} on video</span>` : ''}`}</span>${quorumChip}
       </div>
       ${items.length ? html`<div class="bp-livebar__bar" aria-hidden="true"><span style=${`--p:${(done / items.length) * 100}%`}></span></div>` : null}
     </div>` : null}
@@ -2704,7 +2717,7 @@ function LiveRoom({ v, setV, m, ctx, notes = null }) {
       <h1 class="bp-livehead__title" id="live-h">${v.title}</h1>
       <div class="bp-livehead__row">
         <p class="bp-livehead__here" aria-live="polite">${hereLine}
-          ${quorumChip}</p>
+          ${quorumChip}${quorumLost}</p>
         ${video && !ended ? html`<a class="bp-btn bp-btn--primary bp-btn--sm" href=${video} target="_blank" rel="noopener"><${Icon} name="video" size=${18} />${joinLabel(video)}</a>` : null}
       </div>
       ${items.length && started ? html`<div class="bp-livehead__bar" role="progressbar" aria-label="Through the agenda" aria-valuemin="0" aria-valuemax=${items.length} aria-valuenow=${done}><span style=${`--p:${(done / items.length) * 100}%`}></span></div>` : null}
@@ -2713,7 +2726,7 @@ function LiveRoom({ v, setV, m, ctx, notes = null }) {
     <div class="bp-room">
       <div class="bp-room__main bp-stack">
         ${v.vote && !ended ? html`<${VoteCard} v=${v} busy=${busy} act=${act} />` : null}
-        ${v.me.canAct && !v.me.how && !ended ? html`<section class="bp-checkin" aria-labelledby="ci-h">
+        ${v.me.canAct && !v.me.how && !ended && !hereLost ? html`<section class="bp-checkin" aria-labelledby="ci-h">
           <div><h2 class="bp-h2" id="ci-h">Are you here?</h2><p class="bp-muted">One tap counts you toward the quorum${v.vote ? ', and lets you vote' : ''}.</p></div>
           <div class="bp-checkin__choices">
             <button type="button" class="bp-btn bp-btn--primary" disabled=${!!busy} onClick=${() => act({ action: 'checkin', how: 'present' }, 'You’re checked in.')}>${busy === 'present' ? 'Saving…' : 'I’m in the room'}</button>
@@ -2781,8 +2794,17 @@ function LiveRoom({ v, setV, m, ctx, notes = null }) {
 function VoteCard({ v, busy, act }) {
   const x = v.vote;
   const c = x.counts;
-  const of = Math.max(1, c.of, c.voted);
   const said = VOTES.find(([id]) => id === x.mine)?.[1];
+  // (the votes and who's here not read just now: no count, and no choice offered from a vote not read, said so. Board
+  // QA round 16)
+  if (!c) {
+    return html`<section class="bp-vote" aria-labelledby="vote-h">
+      <p class="bp-eyebrow">The board is voting</p>
+      <h2 class="bp-vote__what" id="vote-h">${x.text || 'A motion'}</h2>
+      <p class="bp-note" role="status" data-unread="here">${unreadWords('here')}</p>
+    </section>`;
+  }
+  const of = Math.max(1, c.of, c.voted);
   return html`<section class="bp-vote" aria-labelledby="vote-h">
     <p class="bp-eyebrow">The board is voting</p>
     <h2 class="bp-vote__what" id="vote-h">${x.text || 'A motion'}</h2>
@@ -3050,7 +3072,9 @@ function LiveBlock({ kind, n, m, data, asFiles = [], notes = null, again = false
   // locked numbers have no such flags: ./unread.js LIVE_PARTS, the one list Print and the screen go by too)
   const part = liveLost(kind, n);
   if (part) body = html`<${CouldntLoad} part=${part} />`;
-  else if (kind === 'projects') body = html`<${Kanban} projects=${n.projects} reveals=${n.reveals} variant="agenda" />`;
+  // (the reveal days beside the makeovers not read: every card there, no day said on it, and the item says so: ./unread.js
+  // LIVE_BESIDE, Board QA round 16)
+  else if (kind === 'projects') body = html`${liveBeside(kind, n).map((p) => html`<${CouldntLoad} part=${p} key=${p} />`)}<${Kanban} projects=${n.projects} reveals=${n.reveals} revealsLost=${liveBeside(kind, n).includes('reveals')} variant="agenda" />`;
   else if (kind === 'cash') body = html`<${CashBlock} n=${n} data=${data} m=${m} asFiles=${asFiles} notes=${notes} again=${again} />`;
   else if (kind === 'reveals') body = html`<${RevealsBlock} n=${n} />`;
   else if (kind === 'costs') body = html`<${CostsCard} data=${data} n=${n} m=${m} variant="agenda" />`;
@@ -4690,7 +4714,7 @@ function useVocab(ctx, words, on) {
 }
 
 /** The parts of the page's read search finds things in (./searchIndex) */
-const SEARCHED = ['meetings', 'presenting', 'docs', 'money', 'costs', 'history', 'gifts', 'sources', 'glance', 'projects', 'events', 'facts'];
+const SEARCHED = ['meetings', 'presenting', 'docs', 'money', 'costs', 'history', 'gifts', 'sources', 'glance', 'projects', 'reveals', 'events', 'facts'];
 /** Those not read just now */
 const lostSearched = (data) => SEARCHED.filter((x) => failed(data, x));
 const GROUPS = ['Meetings', 'Decisions', 'In agendas and minutes', 'Files', 'People', 'Documents', 'Money', 'Makeovers', 'Coming up'];
@@ -4754,7 +4778,7 @@ function searchIndex(data, d, words = null, fams = null) {
     out.push({ group: 'Documents', key: `d:${x.id}`, title: x.title, sub: [...SHELVES, ...MORE_SHELVES].find((sh) => sh.id === shelfOf(x))?.label || DOC_KINDS.find((k) => k.id === x.kind)?.label || '', date: data.today, hay: norm([x.title, x.note, fw].join(' ')), body: fw, pages: !x.body && x.file?.type === 'application/pdf' ? fw : '', ...(x.body ? { href: `#/documents/${x.id}` } : x.file ? { file: [dv, withFile.indexOf(x)] } : { href: '#/documents' }), icon: 'documents' });
   }
   // (a part whose read failed just now has nothing in search: ./unread.js)
-  const lost = { projects: failed(data, 'projects'), events: failed(data, 'events'), sources: failed(data, 'sources'), money: failed(data, 'money') };
+  const lost = { projects: failed(data, 'projects'), reveals: failed(data, 'reveals'), events: failed(data, 'events'), sources: failed(data, 'sources'), money: failed(data, 'money') };
   const fv = data.filings.map((x) => ({ name: `${x.title}.pdf`, type: 'application/pdf', url: x.url }));
   if (!lost.sources) data.filings.forEach((x, i) => {
     const fw = words?.[`filing:${x.url}`] || '';
@@ -4792,7 +4816,7 @@ function searchIndex(data, d, words = null, fams = null) {
   if (data.numbers.costs && !lost.money && !failed(data, 'costs')) out.push({ group: 'Makeovers', key: 'costs', title: 'What makeovers cost', sub: 'Each finished makeover, the money over the operating balance, and who it starts', hay: norm('what makeovers cost price paid budget money waiting awaiting funding pipeline qualification committee operating balance typical'), href: '#/financials', focus: 'costs', icon: 'financials' });
   out.push({ group: 'Makeovers', key: 'families', title: 'Makeovers', sub: 'Every family from application to reveal: their video, photos, application and score', hay: norm('makeovers families applications applicants scores scoring ranked qualification committee approved denied in review applied building design build revealed reveal pipeline board kanban video videos photos pictures'), href: '#/families', icon: 'people' });
   out.push({ group: 'Makeovers', key: 'families-map', title: 'Makeovers map', sub: 'Where every family lives, from application to reveal, against the service area', hay: norm('map where applications applicants families homes service area boundary location makeovers'), href: '#/families/map', icon: 'people' });
-  for (const r of lost.projects ? [] : data.numbers.reveals) out.push({ group: 'Coming up', key: `r:${r.name}`, title: `${r.name}’s reveal`, sub: r.confirmed && r.date ? dayOf(r.date) : r.window?.label || 'Day not set yet', hay: norm(`${r.name} reveal`), href: r.kidUrl, ext: true, icon: 'home' });
+  for (const r of lost.reveals ? [] : data.numbers.reveals) out.push({ group: 'Coming up', key: `r:${r.name}`, title: `${r.name}’s reveal`, sub: r.confirmed && r.date ? dayOf(r.date) : r.window?.label || 'Day not set yet', hay: norm(`${r.name} reveal`), href: r.kidUrl, ext: true, icon: 'home' });
   for (const e of lost.events ? [] : data.numbers.events) out.push({ group: 'Coming up', key: `e:${e.title}:${e.date}`, title: e.title, sub: dayOf(e.date), hay: norm(`${e.title} event ${e.location}`), date: e.date, href: e.url, ext: true, icon: 'meetings' });
   out.push(...orgEntries(data));
   return out;
