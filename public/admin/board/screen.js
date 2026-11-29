@@ -35,7 +35,8 @@ import { mdWords, mdPoints, mdFigures, mdNumber, mdPlain } from '../board-md.js'
 import { Pipeline, sized, nameFit, useFitted } from './kanban.js';
 import { CostsSlide } from './costs.js';
 import { useCashNow, useBudget, moneyTiles, mixOf, RevenueMix, MixHead, budgetDue, readChangeAs, keepChangeAs, Both } from './money.js';
-import { UNREAD_WORDS, liveLost } from './unread.js';
+import { UNREAD_WORDS, liveLost, liveBeside, unreadWords } from './unread.js';
+import { minutesStandLine } from './minutes.js';
 
 const html = htm.bind(h);
 const API = '/api/board-portal';
@@ -902,9 +903,13 @@ function RollCount({ v, started }) {
   const q = v.here?.quorum || 0;
   // Presented (it moves itself): the faces and the count; the minutes say who was there
   if (!started || OWN) return html`<div class="bs-roll"><span class="bs-roll__n">${roll.length}<small> on the board</small></span>${OWN ? null : html`<span class="bs-quiet">Each one checks in with a tap on the board page</span>`}</div>`;
+  // (who's here not read just now: no count, never "0 of 5 here"; the board's settings not read: no quorum, never a
+  // majority guessed. Each said in its place: Board QA round 16)
+  if (v.unread?.here) return html`<div class="bs-roll"><span class="bs-quiet" role="status" data-unread="here">${unreadWords('here', 'roll')}</span></div>`;
   return html`<div class="bs-roll">
     <span class="bs-roll__n">${n}<small> of ${roll.length} here</small></span>
-    ${q ? html`<span class=${`bs-roll__q ${v.here.met ? 'is-met' : ''}`}>${v.here.met ? `Quorum met · ${q} needed` : `Quorum is ${q} · ${q - Math.min(q, v.here.board)} more needed`}</span>` : null}
+    ${q ? html`<span class=${`bs-roll__q ${v.here.met ? 'is-met' : ''}`}>${v.here.met ? `Quorum met · ${q} needed` : `Quorum is ${q} · ${q - Math.min(q, v.here.board)} more needed`}</span>`
+      : v.unread?.settings ? html`<span class="bs-roll__q" role="status" data-unread="settings">${unreadWords('settings', 'quorum')}</span>` : null}
   </div>`;
 }
 /** A part with more than one item, beside an item that has nothing else to show: where it sits in the part */
@@ -1086,8 +1091,13 @@ function liveSlide(kind, n, id, data, date, as = 'pct') {
   // (./unread.js LIVE_PARTS: the parts each item draws from, the meeting's page's and Print's list too)
   const part = liveLost(kind, n);
   if (part) return html`<div class="bs-numbers"><p class="bs-quiet" role="status">${UNREAD_WORDS[part]}</p></div>`;
-  // (JobTread not answering: the pipeline says so, never a slide with nothing on it)
-  if (kind === 'projects') return html`<${Pipeline} projects=${n.projects} reveals=${n.reveals || []} />`;
+  // (JobTread not answering: the pipeline says so, never a slide with nothing on it; the reveal days not read, every
+  // makeover there with no day said on it, and that said: ./unread.js LIVE_BESIDE, Board QA round 16)
+  if (kind === 'projects') {
+    const beside = liveBeside(kind, n);
+    const pipe = html`<${Pipeline} projects=${n.projects} reveals=${n.reveals || []} revealsLost=${beside.includes('reveals')} />`;
+    return beside.length ? html`<div class="bs-beside">${beside.map((p) => html`<p class="bs-quiet" role="status" data-unread=${p} key=${p}>${UNREAD_WORDS[p]}</p>`)}${pipe}</div>` : pipe;
+  }
   if (kind === 'cash') return html`<${CashSlide} n=${n} data=${data} date=${date} as=${as} />`;
   if (kind === 'reveals') return html`<${RevealsSlide} n=${n} />`;
   // What makeovers cost and who the money starts (the Qualification Committee's item): ./costs.js
@@ -1115,14 +1125,20 @@ function liveSlide(kind, n, id, data, date, as = 'pct') {
  * two rows, past six five and how many more; each list four at most (three when both are there), then how many more;
  * all of it set smaller only as far as it must to fit (useFit)
  */
-function SinceSlide({ v, n, meeting }) {
-  const prev = (v.prior || []).find((x) => x.date) || null;
+function SinceSlide({ v, n, meeting, meetings = [] }) {
+  // (`meetings`: the page's own, so the last meeting's minutes are said as the next meeting's item says them,
+  // ./minutes.js minutesStandLine: Board QA round 16)
+  // (the last meeting not read just now: when it was isn't known, so nothing is said to have happened since, and that's
+  // said: Board QA round 16)
+  const priorLost = !!v.unread?.prior;
+  const prev = priorLost ? null : (v.prior || []).find((x) => x.date) || null;
   const from = prev?.date || '';
   const inRange = (d) => isDate(d) && (!from || d > from) && d <= meeting.date;
-  const reveals = (n?.pastReveals || []).filter((r) => inRange(r.date)).sort((a, b) => a.date.localeCompare(b.date));
-  const events = (n?.recentEvents || []).filter((e) => inRange(e.date));
-  // (a part whose read failed just now says so in its place, never a quiet stretch: ./unread.js, Board QA round 13)
-  const lost = { reveals: !!n?.unread?.projects, events: !!n?.unread?.events };
+  const reveals = priorLost ? [] : (n?.pastReveals || []).filter((r) => inRange(r.date)).sort((a, b) => a.date.localeCompare(b.date));
+  const events = priorLost ? [] : (n?.recentEvents || []).filter((e) => inRange(e.date));
+  // (a part whose read failed just now says so in its place, never a quiet stretch: ./unread.js, Board QA round 13; the
+  // reveal days their own part, round 16)
+  const lost = { reveals: !priorLost && !!n?.unread?.reveals, events: !priorLost && !!n?.unread?.events };
   const open = (v.actions || []).filter((a) => !a.done);
   const shown = reveals.length > 6 ? reveals.slice(0, 5) : reveals;
   const more = reveals.length - shown.length;
@@ -1148,13 +1164,14 @@ function SinceSlide({ v, n, meeting }) {
         <strong dir="auto">${r.name}</strong><span>${day(r.date)}</span>
       </li>`)}${more ? html`<li class="bs-since__more" key="more"><span class="bs-since__photo"><b>+${more}</b></span><strong>${more} more</strong><span>through ${day(reveals.at(-1).date)}</span></li>` : null}</ul>
     </div>` : null}
-    ${lost.reveals ? html`<p class="bs-quiet" role="status">${UNREAD_WORDS.projects}</p>` : null}
+    ${priorLost ? html`<p class="bs-quiet" role="status" data-unread="prior">${unreadWords('prior', 'since')}</p>` : null}
+    ${lost.reveals ? html`<p class="bs-quiet" role="status" data-unread="reveals">${UNREAD_WORDS.reveals}</p>` : null}
     ${events.length || open.length || lost.events ? html`<div class=${`bs-since__side ${(events.length || lost.events) && open.length ? 'is-both' : ''}`}>
       ${lost.events ? html`<div><p class="bs-eyebrow">Events held</p><p class="bs-quiet" role="status">${UNREAD_WORDS.events}</p></div>` : null}
       ${events.length ? html`<div><p class="bs-eyebrow">Events held</p><ul class="bs-since__list">${ev.map((e) => html`<li key=${e.title + e.date}><b>${day(e.date)}</b><span dir="auto">${e.title}</span></li>`)}</ul>${left(events, ev.length, 'held')}</div>` : null}
       ${open.length ? html`<div><p class="bs-eyebrow">Action items still open</p><ul class="bs-since__list">${acts.map((a) => html`<li key=${a.id}><b>${a.ownerName || 'Open'}</b><span dir="auto">${a.text}</span></li>`)}</ul>${left(open, acts.length, 'open')}</div>` : null}
     </div>` : null}
-    ${!shown.length && !events.length && !open.length && !lost.reveals && !lost.events ? html`<p class="bs-quiet">${prev ? `The ${prev.name}’s minutes are up for approval next.` : 'The agenda is next.'}</p>` : null}
+    ${!shown.length && !events.length && !open.length && !lost.reveals && !lost.events && !priorLost ? html`<p class="bs-quiet">${(prev && minutesStandLine(meetings.find((x) => x.id === prev.id), prev.name)) || 'The agenda is next.'}</p>` : null}
   </div>`;
 }
 
@@ -1537,7 +1554,7 @@ export function Screen({ id, data, d, onBack = null }) {
       ${decided.length ? html`<div class="bs-end__recap"><p class="bs-eyebrow">What the board decided today</p><ol class="bs-decided">${decided.slice(0, 5).map((x) => html`<li key=${x.id}><span dir="auto">${x.text}</span><b class=${`is-${x.result}`}>${x.tally ? `${{ passed: 'Passed', failed: 'Did not pass', tabled: 'Tabled' }[x.result] || 'Recorded'} ${x.tally.for} to ${x.tally.against}` : { passed: 'Passed', failed: 'Did not pass', tabled: 'Tabled' }[x.result] || 'Recorded'}</b></li>`)}</ol>${decided.length > 5 ? html`<p class="bs-decided__more">and ${decided.length - 5} more decided today</p>` : null}</div>` : null}
     </div>`;
   } else if (stop.kind === 'since') {
-    stage = html`<${SinceSlide} v=${v} n=${data.numbers} meeting=${meeting} />`;
+    stage = html`<${SinceSlide} v=${v} n=${data.numbers} meeting=${meeting} meetings=${data.meetings} />`;
   } else if (stop.kind === 'section') {
     stage = html`<${Chapter} n=${cardSi + 1} sec=${meeting.sections[cardSi]} t=${plan.get(meeting.sections[cardSi]?.id)} items=${items} people=${people} />`;
   } else if (stop.kind === 'books') {
@@ -1637,7 +1654,10 @@ export function Screen({ id, data, d, onBack = null }) {
     } else {
       // The item's card: its notes and documents beside it; "nothing new this time" said calmly under who presents it;
       // the motion across under them (approving the last minutes: the usual words, how it went once the vote closed)
-      const side = notes || coming;
+      // (the item that approves the last minutes, the last meeting not read just now: said where its minutes would be,
+      // never an item with nothing to read. Board QA round 16)
+      const priorLost = item.live === 'minutes' && v.unread?.prior ? html`<p class="bs-quiet" role="status" data-unread="prior">${unreadWords('prior', 'minutes')}</p>` : null;
+      const side = notes || coming || priorLost;
       // Nothing more to show: where it sits in its part, when the part has more than it
       const sec = stop.n >= 0 ? meeting.sections[items[stop.n].si] : null;
       const part = !side && !motionHere && sec?.items.length > 1 ? html`<${PartList} sec=${sec} items=${items} current=${item} people=${people} />` : null;
@@ -1648,7 +1668,7 @@ export function Screen({ id, data, d, onBack = null }) {
       const over = [section && section !== title ? section : stop.n < 0 ? 'After the agenda' : '', partWhen(sec ? plan.get(sec.id) : null)].filter(Boolean).join(' · ');
       stage = side || part ? html`<div class="bs-item bs-item--split">
         <div class="bs-item__lead">${head}${calmLine}</div>
-        ${side ? html`<div class="bs-item__side">${notes ? html`<${Points} text=${notes} />` : null}${coming}</div>` : html`<div class="bs-item__side">${part}</div>`}
+        ${side ? html`<div class="bs-item__side">${notes ? html`<${Points} text=${notes} />` : null}${coming}${priorLost}</div>` : html`<div class="bs-item__side">${part}</div>`}
         ${motionHere}
       </div>` : html`<${TitleCard} big=${big} over=${over} title=${title} confidential=${!!item.confidential} calm=${calmLine} motion=${motionHere} fits=${[title, over, motionText, calm].join('|')} />`;
     }
@@ -1674,8 +1694,9 @@ export function Screen({ id, data, d, onBack = null }) {
       <p class="bs-eyebrow">The board is voting</p>
       <h2 class="bs-vote__what">${vote.text || 'A motion'}</h2>
       ${vote.by || vote.second ? html`<p class="bs-quiet">${[vote.by && `Moved by ${vote.by}`, vote.second && `seconded by ${vote.second}`].filter(Boolean).join(', ')}</p>` : null}
-      <ul class="bs-vote__counts">${[['for', 'For'], ['against', 'Against'], ['abstain', 'Abstain']].map(([k, l]) => html`<li class=${`is-${k}`} key=${k}><span class="bs-vote__n">${vote.counts[k]}</span><span>${l}</span><i style=${`--p:${vote.counts.of ? Math.min(100, (vote.counts[k] / vote.counts.of) * 100) : 0}%`}></i></li>`)}</ul>
-      <p class="bs-quiet">${vote.counts.voted} of ${vote.counts.of} here ${vote.counts.voted === 1 ? 'has' : 'have'} voted, on the board page</p>
+      ${vote.counts ? html`<ul class="bs-vote__counts">${[['for', 'For'], ['against', 'Against'], ['abstain', 'Abstain']].map(([k, l]) => html`<li class=${`is-${k}`} key=${k}><span class="bs-vote__n">${vote.counts[k]}</span><span>${l}</span><i style=${`--p:${vote.counts.of ? Math.min(100, (vote.counts[k] / vote.counts.of) * 100) : 0}%`}></i></li>`)}</ul>
+      <p class="bs-quiet">${vote.counts.voted} of ${vote.counts.of} here ${vote.counts.voted === 1 ? 'has' : 'have'} voted, on the board page</p>`
+        : html`<p class="bs-quiet" role="status" data-unread="here">${unreadWords('here', 'vote')}</p>`}
     </aside>` : null}
     <div class="bs-foot">${stop.kind === 'doc' ? html`
       <span class="bs-foot__what">${label ? html`<b>${label}</b>` : null}<span class="bs-foot__item">${itemTitle}</span>${docWords ? html`<span class="bs-foot__sep">·</span>${docWords}` : null}</span>

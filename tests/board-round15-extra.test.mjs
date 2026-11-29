@@ -277,6 +277,9 @@ const FIELDS = { ...Object.fromEntries(READS.map(([read, , fields]) => [read, fi
 const NAMES = {
   cash: 'the bank balances', finance: 'Mercury’s record of money in and out', books: 'the year’s books from QuickBooks', projects: 'the makeovers in JobTread',
   reveals: 'the reveals', events: 'the events', meetings: 'the board’s meetings', kids: 'the kids served', costs: 'the makeover costs', operating: 'the operating balance kept to run SOARD',
+  /* r16: What makeovers cost's reads beside JobTread's copy, each its own part, named for a press that locks them (Board
+     QA round 16 addendum A) */
+  scores: 'the waiting families’ scores', applicants: 'the families’ applications', pledges: 'the sponsors’ pledges', sponsors: 'the sponsors’ names', seasonPlan: 'the makeovers planned for each season',
 };
 const upper = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const couldnt = (read) => `${upper(NAMES[read])} couldn’t be read just now. Ask again in a moment.`;

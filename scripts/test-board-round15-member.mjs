@@ -660,7 +660,9 @@ try {
   await step('R1: Makeovers with the reveals not read, then JobTread’s projects in the page’s read: it says so in its place, no card says “Reveal date to come”, every card is there', async () => {
     for (const [read, label] of [['reveals', 'the reveals'], ['projects', 'JobTread’s projects']]) {
       for (const [who, w] of WIDTHS) {
-        await compare(`r1-${read}`, { who, w, hash: '#/families', read: READS[read], part: 'projects', words: WORDS.projects, place: '.bf',
+        /* r16: the reveal days are their own part (Board QA round 16, finding 5): the reveals not read say the reveal days
+           couldn't load, never the makeovers */
+        await compare(`r1-${read}`, { who, w, hash: '#/families', read: READS[read], part: read === 'reveals' ? 'reveals' : 'projects', words: read === 'reveals' ? WORDS.reveals : WORDS.projects, place: '.bf',
           // (what goes: the reveals on the cards; with the projects, the kid pages' names and photos the cards had)
           gone: (l) => /^Reveal /.test(l) || (read === 'projects' && /^(Maya|Leo|M|L|Someone Else|SE)$/.test(l)),
           gained: (l) => read === 'projects' && /^(Maya Example|ME|Leo Example)$/.test(l),
