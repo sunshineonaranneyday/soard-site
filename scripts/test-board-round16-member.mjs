@@ -35,7 +35,8 @@ import { saveMeeting, patchMeeting, getMeeting, provideBoardFinance, ensureSchem
 import { ensureAsks } from '../functions/api/_board-asks.js';
 import { writeState } from '../functions/api/_board-roles.js';
 import { ensureApplicantSchema } from '../functions/api/_applicants.js';
-import { ensureScoreSchema } from '../functions/api/_applicant-scores.js';
+import { ensureScoreSchema, setCapacity } from '../functions/api/_applicant-scores.js';
+import { savePledge } from '../functions/api/_sponsor-pledges.js';
 import { criteriaOf, rubricOfSeason } from '../public/admin/scoring-shared.js';
 import { maybeReadGifts } from '../functions/api/_board-gifts.js';
 import { FIELD_JOB_STATUS } from '../functions/api/_reveals.js';
@@ -613,6 +614,18 @@ await withAbout(APPROVED.id);
 // (a meeting held today, the chair started it: the meeting's page is its live room, made up)
 const LIVE = await getMeeting(DB, (await patchMeeting(DB, (await saveMeeting(DB, cleanMeeting({ date: day(0), start: '00:05', end: '23:55', location: 'Example Hall', attendance: BOARD.map(board()),
   sections: [{ title: 'Call to order', items: [{ title: 'Roll call' }, { title: 'Welcome' }] }], agendaFrom: typed }), { by: FOUNDER })).id, (cur) => ({ ...cur, shared: true, live: { ...cur.live, startedAt: new Date().toISOString() } }))).id);
+// (round 16's items after the findings: a second family waiting on the money, Hana, with her page and a sponsor's pledge;
+// staff's plan for next season. Made up)
+{
+  const cur = (await DB.prepare("SELECT data FROM board_state WHERE key = 'costs'").first());
+  const kept = JSON.parse(cur.data);
+  kept.value.waiting = [...kept.value.waiting, { key: 'k:hana-ex', name: 'Hana', slug: 'hana-ex', kind: 'kid', season: Y0 + 1, rooms: ['Therapy Room'], type: 'therapy', jobId: 'jHana', sponsors: ['acme-example'], since: day(-90) }];
+  await writeState(DB, 'costs', kept);
+  await DB.prepare('INSERT OR REPLACE INTO partners (slug, data) VALUES (?, ?)').bind('acme-example', JSON.stringify({ name: 'Acme Example Builders' })).run();
+  await savePledge(DB, { kid: 'hana-ex', partner: 'acme-example', pledged: 5000, received: 0 });
+  await setCapacity(DB, Y0 + 1, 6);
+}
+const COSTS_ITEM = NEXT.sections.flatMap((x) => x.items).find((it) => it.live === 'costs');
 const failOnly = (when) => { Object.assign(plan, { when, hits: 0 }); };
 /** Who read a statement (its stack): today's numbers, the meeting as it's held */
 const inLive = (stack) => /\bliveNumbers\b/.test(stack());
@@ -625,6 +638,12 @@ const READS = {
   // (the board's settings as the meeting held reads them: the founder's request reads them twice, who runs Board first)
   liveSettings: (sql, a, stack) => /FROM board_state WHERE key/.test(sql) && a[0] === 'settings' && /\bliveReads\b/.test(stack()),
   liveHere: (sql) => /FROM board_checkins WHERE meeting_id|FROM board_votes WHERE meeting_id/.test(sql),
+  // (What makeovers cost's reads beside JobTread's copy, round 16's items: each its own part)
+  costScores: (sql, a, stack) => /FROM applicant_scores/.test(sql) && inLive(stack),
+  costApplicants: (sql) => /FROM applicants WHERE job_id IN/.test(sql),
+  costPledges: (sql) => /FROM sponsor_pledges/.test(sql),
+  costSponsors: (sql) => /FROM partners WHERE slug IN/.test(sql),
+  costPlan: (sql) => /FROM applicant_score_settings/.test(sql),
 };
 const WORDS = (await import('../public/admin/board/unread.js')).UNREAD_WORDS;
 const PLACE = (await import('../public/admin/board/unread.js')).UNREAD_PLACE;
@@ -924,6 +943,103 @@ try {
       }
     }
     await withAbout(APPROVED.id);
+  });
+
+  // ─── M8: What makeovers cost's reads beside JobTread's copy, each its own part ───
+  await step('M8: each read behind What makeovers cost failing: Financials’ card and the next meeting’s item say that part in its place, draw everything else, never “not scored” or a sponsor’s slug; Print says it too', async () => {
+    const PARTS = [['costScores', 'scores'], ['costApplicants', 'applicants'], ['costPledges', 'pledges'], ['costSponsors', 'sponsors'], ['costPlan', 'seasonPlan']];
+    // (its folds opened as a person opens them, a tap on each: who's waiting on the money is in one)
+    const unfold = async (p, sel) => { await p.evaluate((s) => { for (const d of document.querySelectorAll(`${s} details`)) if (!d.open) d.querySelector('summary')?.click(); }, sel); await sleep(500); };
+    for (const [who, w] of WIDTHS) {
+      failNone();
+      const c = await tab(who, w, 900);
+      await open(c, '#/financials');
+      await sleep(1500);
+      await unfold(c, '#costs');
+      const C = await look(c, '#costs');
+      await close(c);
+      for (const [read, part] of PARTS) {
+        failOnly(READS[read]);
+        const p = await tab(who, w, 900);
+        await open(p, '#/financials');
+        await sleep(1500);
+        await unfold(p, '#costs');
+        const F = await look(p, '#costs');
+        await p.evaluate(() => document.getElementById('costs')?.scrollIntoView({ block: 'start' }));
+        await shot(p, `m8-${part}-${w}`);
+        await go(p, `#/meetings/${NEXT.id}`);
+        await sleep(1500);
+        const I = await look(p, `#i-${COSTS_ITEM.id}`);
+        const printText = await printed(p);
+        const hits = plan.hits;
+        failNone();
+        await close(p);
+        const problems = [];
+        const t = F.lines.join(' ');
+        if (!hits) problems.push('the read never failed');
+        if (C.said.length) problems.push(`read in full, the card says ${say(C.said)}`);
+        if (!F.said.some(([x, s]) => x === part && s.startsWith(WORDS[part].replace(/ Reload in a moment\.$/, '').split(',')[0]))) problems.push(`the card doesn’t say ${part}: ${say(F.said)}`);
+        if (F.said.some(([x]) => x !== part)) problems.push(`another part says it couldn’t load: ${say(F.said)}`);
+        if (/\bnot scored\b/i.test(t)) problems.push('“not scored”');
+        if (/acme-example/.test(t)) problems.push('a sponsor’s slug for a name');
+        for (const want of ['For makeovers now', 'Each completed makeover, by room', 'Fay', 'Hana']) if (!F.lines.some((l) => l.includes(want))) problems.push(`“${want}” is gone`);
+        if (!I.said.some(([x]) => x === part)) problems.push(`the meeting’s item doesn’t say it: ${say(I.said)}`);
+        if (!printText.includes(WORDS[part])) problems.push('Print doesn’t say it');
+        if (F.sideways > 0) problems.push(`${F.sideways}px sideways`);
+        ok(!problems.length, `M8 ${part} ${who16(who)} ${w}: ${problems.length ? problems.join('; ') : `fine (${hits} reads failed; the card, the item and Print say “${WORDS[part].slice(0, 60)}…”)`}`);
+      }
+    }
+    // The screen, presenting: the costs slide says the scores couldn't load where who the money starts goes
+    failNone();
+    const S0 = await slides();
+    failOnly(READS.costScores);
+    const S1 = await slides('', function m8screen(t) { return /What makeovers cost/.test(t) && /For makeovers now/.test(t); });
+    failNone();
+    const slide = S1.find((t) => /For makeovers now/.test(t)) || '';
+    const orderWords = String(PLACE['scores:order'] || 'who the money starts isn’t said');
+    ok(!!PLACE['scores:order'] && slide.includes(orderWords) && S1.length === S0.length, `M8 the screen: the costs slide says “${orderWords.slice(0, 60)}…” (${slide.slice(0, 160)}); ${S1.length} slides as ${S0.length}`);
+  });
+
+  // ─── M9: Home's Makeovers card with JobTread's projects not read ───
+  await step('M9: JobTread’s projects not read: Home’s Makeovers card is drawn from the families at their application’s steps, beside Makeovers’ own words, as Makeovers and a family’s page say; only the projects’ places say they couldn’t load', async () => {
+    const NOTE = 'JobTread can’t be reached right now, so each family’s step is their application’s.';
+    for (const [who, w] of WIDTHS) {
+      failOnly(READS.projects);
+      const p = await tab(who, w, 900);
+      await open(p, '#/');
+      await sleep(1600);
+      const home = await look(p, '#makeovers');
+      const meta = await p.evaluate(() => ({ board: !!document.querySelector('#makeovers .lc-board'), tile: [...document.querySelectorAll('.bp-fig')].map((e) => e.innerText.replace(/\s+/g, ' ').trim()).find((t) => /^Makeovers underway/i.test(t)) || '' }));
+      await p.evaluate(() => document.getElementById('makeovers')?.scrollIntoView({ block: 'start' }));
+      await shot(p, `m9-home-${w}`);
+      await go(p, '#/families');
+      await sleep(1500);
+      const fam = await look(p, '.bf');
+      await go(p, '#/families/acctIris01');
+      await sleep(1500);
+      const one = await look(p, '.bf');
+      await go(p, `#/meetings/${NEXT.id}`);
+      await sleep(1500);
+      const item = await look(p, `#i-${NEXT.sections.flatMap((x) => x.items).find((it) => it.live === 'projects').id}`);
+      const hits = plan.hits;
+      failNone();
+      await close(p);
+      const problems = [];
+      if (!hits) problems.push('the read never failed');
+      if (!meta.board) problems.push('Home’s Makeovers board is gone');
+      for (const [name, L] of [['Home', home], ['Makeovers', fam]]) {
+        if (!L.lines.includes(NOTE)) problems.push(`${name} doesn’t say Makeovers’ words`);
+        if (!L.said.some(([x, t]) => x === 'projects' && t === WORDS.projects)) problems.push(`${name} doesn’t say the makeovers couldn’t load`);
+        if (!L.said.some(([x, t]) => x === 'projects' && t === PLACE['projects:steps'])) problems.push(`${name}’s track counts JobTread’s steps: ${say(L.lines.slice(0, 30))}`);
+        if (!L.lines.some((l) => /Iris Example|Jay Example/.test(l))) problems.push(`${name}: the families are gone`);
+        if (L.said.some(([x]) => x !== 'projects')) problems.push(`${name}: another part says it couldn’t load: ${say(L.said)}`);
+      }
+      if (!/couldn’t load just now/i.test(meta.tile)) problems.push(`the Makeovers underway tile, from the projects: “${meta.tile}”`);
+      if (!one.said.some(([x]) => x === 'projects')) problems.push('a family’s page doesn’t say it');
+      if (!item.said.some(([x, t]) => x === 'projects' && t === WORDS.projects)) problems.push(`the meeting’s item (JobTread’s projects alone): ${say(item.said)}`);
+      if (home.sideways > 0) problems.push(`${home.sideways}px sideways`);
+      ok(!problems.length, `M9 ${who16(who)} ${w}: ${problems.length ? problems.join('; ') : `fine (${hits} reads failed; Home’s board drawn, “${NOTE.slice(0, 40)}…”, tile “${meta.tile}”)`}`);
+    }
   });
 
   ok(!errs.length, `no console errors${errs.length ? `: ${errs.slice(0, 4).join(' | ')}` : ''}`);
