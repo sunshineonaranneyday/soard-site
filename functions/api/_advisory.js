@@ -425,9 +425,12 @@ export const ASK_UNSURE = (mailing) => `The site’s database didn’t answer ju
  * it, never from a log written after the emails went). `out: false`: an ask already out, emailed now (Email it).
  * A write whose answer was lost is looked for: landed, it's answered as landed (the emails go); not, nothing changed (503,
  * ASK_NOT_OUT); couldn't be looked for, ASK_UNSURE (503).
+ * `again`: an ask emailed before, its emails owed again to those it didn't reach (./_advisory-mail.js askAgain:
+ * `again.statements(guard, binds)`, each only while the ask is out and open as the write runs; `again.landed()`, the look
+ * when the answer is lost, since the ask was out already: Advisory Board QA round 28)
  * → { ask: as that write saved it, mailing: this write claimed its emails, already: it had been emailed before }
  */
-export async function askOut(DB, id, { now = Date.now(), mail = null, out = true } = {}) {
+export async function askOut(DB, id, { now = Date.now(), mail = null, out = true, again = null } = {}) {
   await ensureAdvisory(DB);
   // (a read before the write that fails: nothing changed, said so)
   const row = await DB.prepare('SELECT id, sent_at, closed_at FROM advisory_asks WHERE id = ?').bind(id).first().catch((e) => { throw Object.assign(err(ASK_NOT_OUT(!!mail, out), 503), { cause: e }); });
@@ -442,6 +445,7 @@ export async function askOut(DB, id, { now = Date.now(), mail = null, out = true
       : DB.prepare(`UPDATE advisory_asks SET closed_at = NULL${setMailed} WHERE id = ? AND sent_at IS NOT NULL AND closed_at IS NULL RETURNING *`).bind(...(mail ? [JSON.stringify(mailed)] : []), id),
     // (each claim only by the write that marked it emailed: one emailed before claims nobody again)
     ...(mail ? mail.owe("EXISTS (SELECT 1 FROM advisory_asks WHERE id = ? AND json_extract(data, '$.mailed.key') = ?)", [id, mailed.key]) : []),
+    ...(again ? again.statements('EXISTS (SELECT 1 FROM advisory_asks WHERE id = ? AND sent_at IS NOT NULL AND closed_at IS NULL)', [id]) : []),
   ];
   let saved;
   try {
@@ -453,6 +457,12 @@ export async function askOut(DB, id, { now = Date.now(), mail = null, out = true
     if (now2 === undefined) throw err(ASK_UNSURE(!!mail), 503);
     // (out and open, and with `mail` marked emailed: by this write, or by one before it, said as had)
     if (!now2?.sent_at || now2.closed_at || (mail && !parse(now2.data).mailed)) throw err(ASK_NOT_OUT(!!mail, out), 503);
+    // (owed again to those it didn't reach: landed only when its emails carry this write's new keys)
+    if (again) {
+      const landed = await again.landed().catch(() => undefined);
+      if (landed === undefined) throw err(ASK_UNSURE(true), 503);
+      if (!landed) throw err(ASK_NOT_OUT(true, out), 503);
+    }
     saved = now2;
   }
   if (!saved) throw err(out ? 'That ask is gone' : 'That ask isn’t out', out ? 404 : 409);

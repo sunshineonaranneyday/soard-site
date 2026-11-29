@@ -45,6 +45,7 @@ import { getAdvisoryApplication, linkAdvisor, ensureAdvisorySchema, STATUSES } f
 import { onRequestPost as saveContent } from './save-content.js';
 import { setBoardEmail, refreshForBoardChange, isEmail, normEmail } from './_reveal-invites.js';
 import { welcomeOnJoin, welcomeLog, hasOrGoing } from './_advisory-mail.js';
+import { pressWords } from '../../public/admin/advisory-words.js';
 import { addressTaken } from './_people-address.js';
 import { logAudit } from './_audit.js';
 import { generateSha } from './_collections.js';
@@ -601,8 +602,12 @@ function outOfDate(seen, plan) {
       const had = Object.fromEntries(String(was[4] || '').split(',').map((x) => x.split(':')));
       const x = [plan.person, ...(plan.others || [])].find((y) => y?.slug && y.welcomed && had[y.slug] !== '1') || null;
       const name = x?.name || plan.person?.name || app.name;
-      if (!x) return err(`Where ${name}’s sign-in email stands changed since the box opened. Read it again and press Add.`);
-      return err(`${name} was sent their sign-in email${x.welcomedVia === 'run-it' ? ' from Run it' : ''} a moment ago. Read it again and press Add.`);
+      // (the button the box shows now, as the box draws it: public/admin/advisory-words.js, never "press Add" beside a
+      // box whose button is Link them: Advisory Board QA round 28)
+      const press = pressWords(plan);
+      const then = `Read it again${press ? ` and ${press}` : ''}.`;
+      if (!x) return err(`Where ${name}’s sign-in email stands changed since the box opened. ${then}`);
+      return err(`${name} was sent their sign-in email${x.welcomedVia === 'run-it' ? ' from Run it' : ''} a moment ago. ${then}`);
     }
     if (was[2] !== now[2]) return err(`Advisory Board emails were turned ${plan.emailsOn ? 'on' : 'off'} since the box opened. Look at the box again before pressing: it says what’s emailed now.`);
   }

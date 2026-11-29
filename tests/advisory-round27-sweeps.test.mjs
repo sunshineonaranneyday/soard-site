@@ -105,7 +105,7 @@ const askCheck = (out) => async (w, r1, { mode, again }) => {
   const sent = now.filter((n) => n === 1).length - lost;
   if (r !== r1 || !/already had this email/.test(r.said)) assert.equal(r.said, askSaid({ sent, owed: MEMBERS.length - sent - refused.length, refused }, out), 'its words: what went, what goes in a few minutes, what was refused');
   const log = (await runIt(w.env)).mail.find((l) => l.id === ID && /^ask/.test(l.kind));
-  if (log) assert.equal(log.kind === 'ask' ? log.sent : 0, MEMBERS.length - refused.length, 'What’s gone out: never one refused');
+  if (log) assert.equal(log.kind === 'ask' ? log.sent : 0, sent, 'What’s gone out: never one refused'); /* r28: it counts only what went at the press (one owed then is listed when the heartbeat sends it), so an email is listed once */
   await beats(w.env);
   const end = MEMBERS.map((m) => mails(m.email, ASK));
   if (mode === 422) {
