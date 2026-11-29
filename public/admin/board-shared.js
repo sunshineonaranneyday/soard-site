@@ -581,6 +581,10 @@ export function cleanMeeting(raw = {}) {
     files: (Array.isArray(raw.files) ? raw.files : []).slice(0, LIMITS.rows).map((f) => ({
       id: ID.test(String(f?.id || '')) ? f.id : '', name: one(f?.name, 200), type: one(f?.type, 100), size: Number(f?.size) > 0 ? Math.round(f.size) : 0,
       kind: pick(f?.kind, FILE_KINDS, 'other'), staffOnly: bool(f?.staffOnly), at: one(f?.at, 40),
+      // (a signed copy the site says is for the minutes' words as they stand and the signature now on record, or that
+      // was taken for them before the minutes were last marked as draft: functions/api/_board.js withCopies)
+      ...(f?.kind === 'signed' && f.signedNow === true ? { signedNow: true } : {}),
+      ...(f?.kind === 'signed' && f.earlier === 'draft' ? { earlier: 'draft' } : {}),
     })).filter((f) => f.id && f.name),
     snapshot: raw.snapshot && typeof raw.snapshot === 'object' ? raw.snapshot : null,
     calendar: raw.calendar && typeof raw.calendar === 'object' && one(raw.calendar.uid, 400) ? {
@@ -1198,24 +1202,41 @@ export const minutesStaffOnly = (m) => (!m ? null : m.minutes === 'approved' ? a
 /** Approved minutes the board can't read yet, their file kept Staff only (approvedStaffOnly), on the founders' copy or the board's: the board page says so, and offers nothing to read */
 export const approvedNotShared = (m) => !!approvedStaffOnly(m);
 /**
+ * Whether a signed copy is for the minutes as they stand: made from the signature now on record (`signature`, the page's
+ * minutesSigned[m.id]) or put in by hand, for the words the minutes have now, as the site judges each copy by the
+ * fingerprint of the minutes it was made or put in for, the same one a signature carries (`signedNow`, functions/api/
+ * _board.js withCopies); and never one from before the signature now on record, so a page that has just signed again
+ * never takes the copy made from the signature before it (Board QA round 16, Nov 29 2026)
+ */
+const copyForNow = (f, signature) => f?.kind === 'signed' && f.signedNow === true && (!signature?.at || String(f.at || '') >= String(signature.at));
+/**
  * The minutes as a document, the one the board reads now, by one rule for the board page's links and Read the minutes,
- * Print it all and the presenting screen (an agenda item's minutes: itemFiles). A signed copy is the minutes only while
- * they're approved and the signature is on their words as they stand: `signature`, the page's minutesSigned[m.id], whose
- * `changed` is what makes the page say "The minutes changed after that" (none on record: a signed copy put in by hand
- * stands for them, as minutesToSign takes it). `known` false: the signature wasn't read, or the page has none to go by,
- * so no signed copy is taken for the minutes. Otherwise they're their own file, by round 14's rule (minutesFileOf), and a
- * signed copy is only an earlier one, never "The minutes, signed". Board QA round 15, Nov 26 2026: minutes taken back to
- * draft and changed printed their old signed copy as "The minutes, signed", while the board page beside it called the
- * Word file the minutes. → { file: the minutes document, or null; signed: whether that's the signed copy; written: the
- * minutes as written (minutesFileOf); copy: the latest signed copy, or null; copyWords: what that copy is called }
+ * Print it all, Documents, Board's card and the presenting screen (an agenda item's minutes: itemFiles). A signed copy,
+ * made from the secretary's signature or put in by hand, is the minutes only while they're approved and it was made or
+ * put in for their words as they stand and for the signature now on record (copyForNow). So while the signature now on
+ * record has no copy made yet, the minutes are their own file and any copy from before it is an earlier one; and a copy
+ * put in by hand is held to the words it was put in against, exactly as a signature is. `known` false: the signature
+ * wasn't read, or the page has none to go by, so no signed copy is taken for the minutes. Otherwise they're their own
+ * file, by round 14's rule (minutesFileOf), and a signed copy is only an earlier one, never "The minutes, signed". Board
+ * QA round 15, Nov 26 2026: minutes taken back to draft and changed printed their old signed copy as "The minutes,
+ * signed", while the board page beside it called the Word file the minutes. Round 16, Nov 29 2026: the same with a copy
+ * put in by hand (no signature on record), and with the copy made from the first signature once the secretary had signed
+ * again and the new one was still being made. → { file: the minutes document, or null; signed: whether that's the signed
+ * copy; written: the minutes as written (minutesFileOf); current: the signed copy for the minutes as they stand, approved
+ * or not, or null; copy: that one, else the latest signed copy, or null; copyWords: what that copy is called; wordsOf(f):
+ * what any of the meeting's signed copies is called, the same way }
  */
 export function minutesDocOf(m, signature = null, { known = true } = {}) {
   const written = minutesFileOf(m);
-  const copy = (m?.files || []).filter((f) => f.kind === 'signed').at(-1) || null;
-  const signed = !!copy && known && m.minutes === 'approved' && !signature?.changed;
-  // (one not known to be on their words as they stand: an earlier one, unless the signature wasn't read and they're approved)
-  const copyWords = !copy ? '' : signed || (!known && m.minutes === 'approved') ? 'The signed copy' : 'An earlier signed copy';
-  return { file: signed ? copy : written, signed, written, copy, copyWords };
+  const copies = (m?.files || []).filter((f) => f.kind === 'signed');
+  const current = copies.filter((f) => copyForNow(f, signature)).at(-1) || null;
+  const copy = current || copies.at(-1) || null;
+  const signed = !!current && known && m.minutes === 'approved';
+  // (any other copy is an earlier one; this one too, unless they're approved, and it's the minutes or the signature
+  // wasn't read)
+  const named = signed || (!known && m?.minutes === 'approved');
+  const wordsOf = (f) => (f?.kind !== 'signed' ? '' : named && f.id === current?.id ? 'The signed copy' : 'An earlier signed copy');
+  return { file: signed ? copy : written, signed, written, current, copy, copyWords: copy ? wordsOf(copy) : '', wordsOf };
 }
 /** What Board says of minutes kept Staff only, and what to do to share them (`f`: their file) */
 export const staffOnlyWords = (f) => `${fileTitle(f?.name || '') || 'Their file'} is staff only, so the board can’t read these minutes. To share them, switch it to Board sees it in Every file.`;
@@ -1245,11 +1266,13 @@ export function minutesCantSign(m) {
  * Approved minutes still to be signed, the one rule every place that asks goes by (Home's For you, the meeting's Sign
  * the minutes): only minutes that can be signed (minutesCantSign, the rule the site's signing goes by), and the
  * signature on record ends the asking (`signature`: the page's minutesSigned[m.id], the moment it's given, never waiting
- * on the signed copy made from it), unless the minutes changed after it was given. With no signature, a signed copy
- * kept with them (one put in by hand) ends it
+ * on the signed copy made from it), unless the minutes changed after it was given. A signed copy for the minutes as they
+ * stand and the signature now on record (copyForNow, the one rule minutesDocOf goes by: one put in by hand too) ends it
+ * the same way; one from before they changed, or before that signature, never does. Board QA round 16, Nov 29 2026: a
+ * copy put in by hand ended the asking for good, however the minutes changed after it
  */
 export const minutesToSign = (m, signature = null) => !minutesCantSign(m)
-  && (signature ? !!signature.changed : !(m.files || []).some((f) => f.kind === 'signed'));
+  && !(signature && !signature.changed) && !(m.files || []).some((f) => copyForNow(f, signature));
 
 /** The meeting an agenda's "approve the minutes" item is about: the one it names, else the last one the board had */
 export function minutesTarget(m, meetings) {

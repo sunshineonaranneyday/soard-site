@@ -211,7 +211,7 @@ function fileRows(files, order = PAST_ORDER, lead = null) {
       const i = lead ? r.all.findIndex((f) => lead.has(f.id)) : -1;
       if (i > 0) r.all.unshift(...r.all.splice(i, 1));
       r.file = r.all[0];
-      r.more = r.all.slice(1).map((f) => ({ file: f, label: formatOf(f) === formatOf(r.file) ? 'Another copy' : formatOf(f) }));
+      r.more = r.all.slice(1).map((f) => ({ file: f, label: f.kindWords && f.kindWords !== r.file.kindWords ? f.kindWords : formatOf(f) === formatOf(r.file) ? 'Another copy' : formatOf(f) }));
     }
   }
   return groups.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
@@ -234,7 +234,7 @@ function FileList({ files, order, labels = true, kinds = false, lead = null, fou
       return html`<li class="bp-file" key=${r.key} id=${`f-${r.file.id}`}>
       <a class="bp-file__main" ...${viewerLink(vf, primary.indexOf(r.file), at ? { find: at.find } : landedFind?.id === r.file.id ? { find: landedFind.find } : {})}>
         <${FileBadge} f=${r.file} />
-        <span class="bp-file__text"><span class="bp-file__title">${r.title}</span>${said ? html`<span class="bp-file__found"><${Snippet} text=${fw} terms=${found.terms} /></span>` : null}<span class="bp-file__meta">${[kinds ? kindLabel(r.file.kind) : '', formatOf(r.file), nb(sizeText(r.file.size))].filter(Boolean).join(' · ')}</span></span>
+        <span class="bp-file__text"><span class="bp-file__title">${r.title}</span>${said ? html`<span class="bp-file__found"><${Snippet} text=${fw} terms=${found.terms} /></span>` : null}<span class="bp-file__meta">${[r.file.kindWords || (kinds ? kindLabel(r.file.kind) : ''), formatOf(r.file), nb(sizeText(r.file.size))].filter(Boolean).join(' · ')}</span></span>
       </a>
       ${r.more.length ? html`<span class="bp-file__more">${r.more.map((x) => html`<a ...${viewerLink(asViewer([x.file]), 0)}>${x.label}</a>`)}</span>` : null}
     </li>`;
@@ -3169,6 +3169,9 @@ function MeetingDetail({ m, ctx, notes = null, lv = null }) {
   const signed = doc.copy;
   // (approved minutes whose signature wasn't read just now: their place says so)
   const lostSigned = !signature && m.minutes === 'approved' && failed(data, 'minutesSigned') ? html`<${CouldntLoad} part="minutesSigned" />` : null;
+  // Who signed, or (none on record) a signed copy put in by hand that isn't for the minutes as they stand: said, as a
+  // signature that's on old words is ("The minutes changed after that"). Board QA round 16
+  const signedLine = signature ? html`<${SignedLine} s=${signature} id=${m.id} />` : lostSigned || (signed && !doc.current ? html`<${CopyLine} f=${signed} />` : null);
   const looking = !adminHere(ctx) && !data.me.slug;
   // Print it all: the agenda and its files ahead of a meeting; once it's held, its record (who was there, the
   // decisions, the action items, the minutes) as well
@@ -3249,10 +3252,10 @@ function MeetingDetail({ m, ctx, notes = null, lv = null }) {
           ${away.length ? html`<p class="bp-muted bp-who__away">Not there: ${away.map((p) => `${p.name}${p.status === 'excused' ? ' (excused)' : ''}`).join(', ')}</p>` : null}
           ${also.length ? html`<p class="bp-muted bp-who__also">Also there: ${also.map((p) => `${p.name}${p.status === 'remote' ? ' (by video)' : ''}`).join(', ')}</p>` : null}
           ${recordLinks}
-          ${signature ? html`<${SignedLine} s=${signature} id=${m.id} />` : lostSigned}
+          ${signedLine}
           <${Correct} m=${m} ctx=${ctx} Icon=${Icon} target="r" readOnly=${looking} cue="Correct who was there" />
         </div>` : null}
-        ${!upcoming && !c.boardHere && (recordLinks || signature || lostSigned) ? html`<div class="bp-aghero__card">${recordLinks}${signature ? html`<${SignedLine} s=${signature} id=${m.id} />` : lostSigned}</div>` : null}
+        ${!upcoming && !c.boardHere && (recordLinks || signedLine) ? html`<div class="bp-aghero__card">${recordLinks}${signedLine}</div>` : null}
       </aside>
     </header>
     ${hasAgenda && presenting.length && !theirs ? html`<p class="bp-glance"><${Faces} people=${presenting} max=${7} size=${28} /><span>${presenting.length} presenting</span></p>` : null}
@@ -4063,6 +4066,12 @@ function SignBar({ fields, vals, next }) {
 const mayntSign = (m, ctx) => !(ctx.d.me?.seat === 'secretary' && m.shared && !failed(ctx.data, 'minutesSigned') && minutesToSign(m, ctx.data.minutesSigned?.[m.id]));
 /** Who signed the minutes, and the signed copy said on its own while it's being made (where the focus goes on signing) */
 const SignedLine = ({ s, id }) => html`<p class="mfix-signed bp-noprint" id=${`minutes-signed-${id}`} tabindex="-1">Signed by ${s.name}, ${dayText(s.at, 'md')}${s.changed ? '. The minutes changed after that.' : s.made ? '' : '. The signed copy is being made.'}</p>`;
+/**
+ * A signed copy put in by hand, with no signature on record, that isn't for the minutes as they stand (../board-shared.js
+ * minutesDocOf): when it was put in, and that the minutes changed after it; or (one from before Board kept the words a copy
+ * was put in against) that they were marked as draft after it, which is all Board knows
+ */
+const CopyLine = ({ f }) => html`<p class="mfix-signed bp-noprint">A signed copy was put in${f.at ? ` ${dayText(f.at, 'md')}` : ''}. ${f.earlier === 'draft' ? 'The minutes were marked as draft after that.' : 'The minutes changed after that.'}</p>`;
 /** The focus to the words that say the minutes are signed, once they're drawn (the box that asked has gone) */
 function toSignedLine(id) {
   const until = Date.now() + 3000;
@@ -4252,7 +4261,11 @@ function Library({ data, q = '', words = null }) {
   // (a file found by its words too, its copies' words with it)
   const meetings = [...data.meetings].filter((m) => m.files.length).sort((a, b) => b.date.localeCompare(a.date));
   const kinds = FILE_KINDS.filter((k) => meetings.some((m) => m.files.some((f) => f.kind === k.id)));
-  const pick = (m) => m.files.filter((f) => (kind === 'all' || f.kind === kind) && (!terms.length || fileHit(m, f, words, terms)));
+  // (a meeting's signed copies called as its page calls them: one that isn't the minutes, signed, is an earlier one,
+  // ../board-shared.js minutesDocOf. Board QA round 16, Nov 29 2026: the copy made from a first signature listed as
+  // "Signed minutes" while the new one was being made)
+  const named = (m) => { const doc = minutesDocOf(m, data.minutesSigned?.[m.id] || null, { known: !failed(data, 'minutesSigned') }); return (f) => (f.kind === 'signed' && doc.wordsOf(f) !== 'The signed copy' ? { ...f, kindWords: doc.wordsOf(f) } : f); };
+  const pick = (m) => m.files.filter((f) => (kind === 'all' || f.kind === kind) && (!terms.length || fileHit(m, f, words, terms))).map(named(m));
   const shown = meetings.map((m) => ({ m, files: pick(m) })).filter((x) => x.files.length);
   // A search inside one kind that only finds others: how many, a tap away (the pill never hides matches without saying)
   const elsewhere = terms.length && kind !== 'all' ? meetings.reduce((t, m) => t + m.files.filter((f) => fileHit(m, f, words, terms)).length, 0) : 0;

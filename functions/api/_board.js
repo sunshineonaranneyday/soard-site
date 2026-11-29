@@ -315,6 +315,9 @@ async function makeSchema(DB) {
   // a scan's page to go on from and its pages so far, who's reading it, when it was last read, the reader that gave up on it: ./_board-file-words.js); whose a signed copy or record is (`slug`: access never rests on
   // the signature row); its SHA-256; when it stopped counting (never deleted); an iPhone photo's original
   await addColumns(DB, 'board_files', { words: 'TEXT', words_v: 'INTEGER', words_next: 'INTEGER', words_try: 'INTEGER', words_at: 'TEXT', words_fail: 'INTEGER', words_part: 'TEXT', slug: 'TEXT', sha256: 'TEXT', superseded_at: 'TEXT', original_id: 'TEXT' });
+  // A meeting's signed copy put in by hand: the fingerprint of the minutes it was put in against, the one a signature
+  // carries (./_board-minutes-sign.js minutesHash), or EARLIER_COPY for one from before it was kept (withCopies)
+  await addColumns(DB, 'board_files', { minutes_hash: 'TEXT' });
   // How many of a member's asks this year Remind by email sent itself (at most MAX_REMINDERS)
   await addColumns(DB, 'board_sign_asks', { reminders: 'INTEGER' });
   // When a correction's email to the secretary and the founders was written down as owed, in the correction's own write
@@ -765,18 +768,74 @@ async function remindedOf(DB, ids) {
   return out;
 }
 
+/**
+ * A meeting's signed copies, each judged once, here, for every page and the server alike (../../public/admin/
+ * board-shared.js minutesDocOf, minutesToSign): `signedNow` on one made or put in for the minutes' words as they stand
+ * and for the signature now on record. By the fingerprint of the minutes a signature carries (./_board-minutes-sign.js
+ * minutesHash), the copy's own: the one made from the signature now on record goes by that signature's (whatever its
+ * file says); any other copy is never one from before that signature (made from an earlier one, or put in before it),
+ * and one put in by hand goes by the fingerprint recorded as it was put in (board_files.minutes_hash, putFile). One put
+ * in before that record was kept has none: it stands for them as it always did until the minutes are next marked as
+ * draft, when the draft's own write marks it EARLIER_COPY (copiesToDraft), and it's an earlier one from then on
+ * (`earlier: 'draft'`, so a page says that, never that the minutes changed). Board QA round 16, Nov 29 2026: a copy put in
+ * by hand was the minutes, signed, after they were marked as draft, changed and approved again; and the copy made from a
+ * first signature was, once the secretary signed again, until the new one was made
+ */
+export const EARLIER_COPY = 'earlier';
+async function withCopies(DB, meetings) {
+  const has = (m) => !m?.practice && (m?.files || []).some((f) => f.kind === 'signed');
+  if (!meetings.some(has)) return meetings;
+  const rows = (await DB.prepare("SELECT f.id, f.at, f.minutes_hash, s.hash AS sig_hash, s.at AS sig_at, s.file_id AS sig_file FROM board_files f LEFT JOIN board_minutes_signed s ON s.meeting_id = f.owner_id WHERE f.owner_type = 'meeting' AND f.kind = 'signed'").all()).results || [];
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const { minutesHash } = await import('./_board-minutes-sign.js');
+  return Promise.all(meetings.map(async (m) => {
+    if (!has(m)) return m;
+    const now = await minutesHash(m);
+    return { ...m, files: m.files.map((f) => (f.kind === 'signed' ? judgedCopy(f, byId.get(f.id), now) : f)) };
+  }));
+}
+/** One signed copy as withCopies judges it (`r`: its row, with the meeting's signature's; `now`: the minutes' fingerprint as they stand) */
+function judgedCopy({ signedNow: _, earlier: __, ...f }, r, now) {
+  if (!r) return f;
+  const signature = r.sig_at != null;
+  if (signature && r.sig_file === r.id) return r.sig_hash === now ? { ...f, signedNow: true } : f;
+  if (signature && !(String(r.at || '') > String(r.sig_at || ''))) return f;
+  if (r.minutes_hash === EARLIER_COPY) return { ...f, earlier: 'draft' };
+  return !r.minutes_hash || r.minutes_hash === now ? { ...f, signedNow: true } : f;
+}
+/**
+ * Minutes taken from approved to draft (`cur` as the write found them, `next` as it leaves them): their signed copies with
+ * no record of the words they were put in against are earlier ones from now on, in the same write as the draft (each a
+ * statement for the write's `also`, ending in its WHERE). The copy made from a signature keeps that signature's
+ * fingerprint, which it goes by whatever happens to the signature after (withCopies)
+ */
+function copiesToDraft(cur, next) {
+  if (!cur || cur.practice || next?.practice || cur.minutes !== 'approved' || next?.minutes === 'approved' || !(cur.files || []).some((f) => f.kind === 'signed')) return [];
+  return [{ sql: "UPDATE board_files SET minutes_hash = COALESCE((SELECT s.hash FROM board_minutes_signed s WHERE s.file_id = board_files.id), ?) WHERE owner_type = 'meeting' AND owner_id = ? AND kind = 'signed' AND minutes_hash IS NULL", bind: [EARLIER_COPY, cur.id] }];
+}
+/**
+ * The fingerprint of a meeting's minutes as they stand, for a signed copy put in by hand now (putFile, updateFile): the
+ * one a signature carries. → '' when it isn't a meeting's (nothing to hold it to)
+ */
+export async function minutesFingerprint(DB, meetingId) {
+  const m = ID.test(String(meetingId || '')) ? await getMeeting(DB, meetingId) : null;
+  return m ? (await import('./_board-minutes-sign.js')).minutesHash(m) : '';
+}
+/** A meeting as a write left it (asWritten), its signed copies judged for the words it was written with; the look failing, none is taken for the minutes until the page's next one */
+const judgedAgain = (DB, m) => withCopies(DB, [m]).then(([x]) => x, () => ({ ...m, files: (m.files || []).map(({ signedNow: _, ...f }) => f) }));
+
 /** Every meeting, newest first, with its files, done states and answers. Practice meetings only when asked ({ practice: true }) */
 export async function listMeetings(DB, { practice = false } = {}) {
   await ensureSchema(DB);
   const rows = (await DB.prepare('SELECT data FROM board_meetings ORDER BY date DESC').all()).results || [];
   const more = practice ? (await DB.prepare('SELECT data FROM board_practice ORDER BY date DESC').all()).results || [] : [];
-  return approvedFixed(DB, await withState(DB, [...rows, ...more].map((r) => cleanMeeting(parse(r.data)))));
+  return withCopies(DB, await approvedFixed(DB, await withState(DB, [...rows, ...more].map((r) => cleanMeeting(parse(r.data))))));
 }
 
 export async function getMeeting(DB, id) {
   await ensureSchema(DB);
   const row = await DB.prepare('SELECT data FROM board_meetings WHERE id = ?').bind(id).first();
-  return row ? (await approvedFixed(DB, await withState(DB, [cleanMeeting(parse(row.data))])))[0] : null;
+  return row ? (await withCopies(DB, await approvedFixed(DB, await withState(DB, [cleanMeeting(parse(row.data))]))))[0] : null;
 }
 
 /** The agenda as a person writes it (sections, items, who presents, notes, board-only marks, its documents), to tell when someone changed it */
@@ -813,7 +872,8 @@ const fromRow = (row, beside) => asWritten(beside, { ...parse(row.data), updated
 /** The meeting read back after its guarded write, or (that read failing) as it was written: asWritten */
 const readBack = (DB, id, cur, next) => getMeeting(DB, id).catch((err) => {
   console.error('[board] reading a meeting back after its write', id, err?.message || err);
-  return asWritten(cur, next);
+  // (its signed copies judged for the words it was written with, never as `cur` had them: judgedAgain)
+  return judgedAgain(DB, asWritten(cur, next));
 });
 /**
  * A meeting written only over the copy it was made from: `was` is the updatedAt read (null: a new meeting, written only
@@ -827,6 +887,9 @@ async function writeOver(DB, m, was, { prev = null, also = [], takesBack = false
   const table = m.practice ? 'board_practice' : 'board_meetings';
   // (approved minutes state what they stated: refused before anything is written. keepStated)
   keepStated(prev, m, { takesBack, follows });
+  // (marked as draft: a signed copy with no record of the words it was put in against is an earlier one from now on, in
+  // this write: copiesToDraft)
+  also = [...also, ...copiesToDraft(prev, m)];
   const data = stored(m);
   const write = was === null
     ? DB.prepare(`INSERT OR IGNORE INTO ${table} (id, date, data, updated_at, updated_by) VALUES (?, ?, ?, ?, ?)`).bind(m.id, m.date || '', data, m.updatedAt, m.updatedBy || '')
@@ -1028,10 +1091,12 @@ export async function patchTogether(DB, ids, plan, { by = '', landed = null } = 
   const changed = (x) => (x?.meta?.changes ?? x?.changes ?? 0) > 0;
   for (let i = 0; i < 5; i++) {
     const curs = await Promise.all(ids.map((id) => (id ? getMeeting(DB, id) : null)));
-    const { writes = [], also = [], ...rest } = plan(curs);
+    const { writes = [], also: planned = [], ...rest } = plan(curs);
     const nexts = writes.map(([cur, out]) => ({ ...out, id: cur.id, practice: false, approvedFile: approvedFileAfter(cur, out), updatedAt: stampAfter(cur.updatedAt), updatedBy: by || cur.updatedBy || '' }));
     // (approved minutes state what they stated, each meeting of the step, before any of it is written: keepStated)
     for (const [k, m] of nexts.entries()) keepStated(writes[k][0], m);
+    // (one marked as draft: its signed copies with no record of their words are earlier ones, in the step: copiesToDraft)
+    const also = [...planned, ...nexts.flatMap((m, k) => copiesToDraft(writes[k][0], m))];
     // Each statement goes only while every meeting is as this step has it by then: the ones before it written, the rest
     // as they were read. One meeting overtaken, and none of it goes (one batch, nothing in between)
     const as = (k) => writes.map(([cur], j) => [cur.id, j < k ? nexts[j].updatedAt : cur.updatedAt || '']).filter((_, j) => j !== k);
@@ -1054,8 +1119,9 @@ export async function patchTogether(DB, ids, plan, { by = '', landed = null } = 
     }
     if (!nexts.length || changed(r[0])) {
       for (const [k, m] of nexts.entries()) await keepSave(DB, `board_meetings:${m.id}`, { at: m.updatedAt, was: writes[k][0].updatedAt || '', by: m.updatedBy, data: editedOf(m), prev: editedOf(writes[k][0]) });
-      // (each written only over the copy it was made from, so each is the row as written: asWritten)
-      return { ...rest, meetings: Object.fromEntries(nexts.map((m, k) => [m.id, asWritten(writes[k][0], m)])) };
+      // (each written only over the copy it was made from, so each is the row as written: asWritten, its signed copies
+      // judged for the words it was written with: judgedAgain)
+      return { ...rest, meetings: Object.fromEntries(await Promise.all(nexts.map(async (m, k) => [m.id, await judgedAgain(DB, asWritten(writes[k][0], m))]))) };
     }
   }
   throw new Error(KEPT_CHANGING);
@@ -2625,7 +2691,7 @@ export async function stageRewrite(env, id, bytes, { unlessSame = false } = {}) 
  * Store an uploaded file for a meeting, a document, or a member's signed copy of a document (`signed`, always
  * staff-only: signWithCopy) → its row as the admin shows it
  */
-export async function putFile(env, { ownerType, ownerId, file, kind = 'other', staffOnly = false, by = '', slug = null, originalId = null, stage = false, fileId = '', ownerLater = false }) {
+export async function putFile(env, { ownerType, ownerId, file, kind = 'other', staffOnly = false, by = '', slug = null, originalId = null, stage = false, fileId = '', ownerLater = false, minutesHash = null }) {
   await ensureSchema(env.DB);
   const bucket = boardFiles(env);
   if (!bucket) throw Object.assign(new Error('File storage isn’t set up (FILES)'), { status: 503 });
@@ -2665,19 +2731,22 @@ export async function putFile(env, { ownerType, ownerId, file, kind = 'other', s
   await bucket.put(key, bytes, { httpMetadata: { contentType: type } });
   const fileKind = (ownerType === 'meeting' || ownerType === 'advisory-meeting' ? FILE_KINDS.map((k) => k.id) : ['other']).includes(kind) ? kind : 'other';
   const at = nowIso();
-  const row = [id, ownerType, ownerId, key, name, type, bytes.byteLength, fileKind, staffOnly ? 1 : 0, at, by, slug, sha256, originalId];
-  const out = { id, name, type, size: bytes.byteLength, kind: fileKind, staffOnly: !!staffOnly, at, sha256 };
+  // (a meeting's signed copy put in by hand: the fingerprint of the minutes it's put in against, `minutesHash`, kept with
+  // it in its own row, so it's held to those words as a signature is: withCopies. Board QA round 16)
+  const held = ownerType === 'meeting' && fileKind === 'signed' && minutesHash ? String(minutesHash) : null;
+  const row = [id, ownerType, ownerId, key, name, type, bytes.byteLength, fileKind, staffOnly ? 1 : 0, at, by, slug, sha256, originalId, held];
+  const out = { id, name, type, size: bytes.byteLength, kind: fileKind, staffOnly: !!staffOnly, at, sha256, ...(held ? { minutesHash: held } : {}) };
   // (`stage`: the bytes are kept, and its row is the caller's to write in the same step as what names it, as `insert`
   // ({ sql ending in a WHERE, bind }: ./_board.js patchTogether); `drop` takes the bytes back should that step not land.
   // ./_board-notes.js sendNotes, Board QA round 11)
   if (stage) {
     await stateReady(env.DB);
-    return { ...out, insert: { sql: 'INSERT INTO board_files (id, owner_type, owner_id, r2_key, name, type, size, kind, staff_only, at, by, slug, sha256, original_id) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE 1', bind: row }, drop: () => dropStaged(env, key) };
+    return { ...out, insert: { sql: 'INSERT INTO board_files (id, owner_type, owner_id, r2_key, name, type, size, kind, staff_only, at, by, slug, sha256, original_id, minutes_hash) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE 1', bind: row }, drop: () => dropStaged(env, key) };
   }
   // (its row didn't go in: its bytes go back, never bytes nothing names. Board QA round 12. In, with its answer lost on
   // the way back: in. The same page's id kept a moment ago by the same press sent twice at once: that one. Round 13)
   try {
-    await env.DB.prepare('INSERT INTO board_files (id, owner_type, owner_id, r2_key, name, type, size, kind, staff_only, at, by, slug, sha256, original_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    await env.DB.prepare('INSERT INTO board_files (id, owner_type, owner_id, r2_key, name, type, size, kind, staff_only, at, by, slug, sha256, original_id, minutes_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .bind(...row).run();
   } catch (err) {
     let looked = true;
@@ -2699,7 +2768,7 @@ const PAGE_FILE_ID = /^f_[a-z0-9]{8,32}$/;
 async function keptUpload(DB, id, { ownerType, ownerId, by, sha256 }) {
   const r = await DB.prepare('SELECT * FROM board_files WHERE id = ?').bind(id).first();
   if (!r || r.owner_type !== ownerType || r.owner_id !== ownerId || String(r.by || '').toLowerCase() !== String(by || '').toLowerCase() || (r.sha256 && r.sha256 !== sha256)) return null;
-  return { id: r.id, name: r.name, type: r.type, size: r.size, kind: r.kind, staffOnly: !!r.staff_only, at: r.at, sha256: r.sha256, again: true };
+  return { id: r.id, name: r.name, type: r.type, size: r.size, kind: r.kind, staffOnly: !!r.staff_only, at: r.at, sha256: r.sha256, ...(r.minutes_hash ? { minutesHash: r.minutes_hash } : {}), again: true };
 }
 
 /**
@@ -2736,11 +2805,17 @@ export async function updateFile(DB, id, { kind, staffOnly, name } = {}) {
     staff: staffOnly !== undefined ? (staffOnly ? 1 : 0) : row.staff_only,
     name: name !== undefined && String(name).trim() ? String(name).replace(/[\u0000-\u001F]/g, '').trim().slice(0, 200) : row.name,
   };
+  // (a meeting's file filed as its signed minutes here: put in by hand now, so held to the minutes' words as they stand,
+  // as an upload of one is: putFile's `minutesHash`. Board QA round 16)
+  const held = row.owner_type === 'meeting' && next.kind === 'signed' && row.kind !== 'signed' ? await minutesFingerprint(DB, row.owner_id) : '';
   // (its answer lost: changed if the row says so now. Board QA round 14)
-  await landedOr(() => DB.prepare('UPDATE board_files SET kind = ?, staff_only = ?, name = ? WHERE id = ?').bind(next.kind, next.staff, next.name, id).run(),
+  await landedOr(() => DB.prepare('UPDATE board_files SET kind = ?, staff_only = ?, name = ?, minutes_hash = CASE WHEN ? THEN ? ELSE minutes_hash END WHERE id = ?').bind(next.kind, next.staff, next.name, held ? 1 : 0, held || null, id).run(),
     async () => { const r = await DB.prepare('SELECT kind, staff_only, name FROM board_files WHERE id = ?').bind(id).first(); return !!r && r.kind === next.kind && Number(r.staff_only) === Number(next.staff) && r.name === next.name; });
   if (next.staff && row.owner_type === 'doc') await closeToAdvisors(DB, row.owner_id);
-  return { id, kind: next.kind, staffOnly: !!next.staff, name: next.name };
+  // (filed as the signed minutes: whether it's for the minutes as they stand, as withCopies judges it for every page; that
+  // look failing, it's taken as an earlier one until the page's next look)
+  const judged = held ? (await getMeeting(DB, row.owner_id).catch(() => null))?.files.find((f) => f.id === id) : null;
+  return { id, kind: next.kind, staffOnly: !!next.staff, name: next.name, ...(held ? { signedNow: !!judged?.signedNow } : {}) };
 }
 
 /**
