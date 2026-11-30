@@ -135,12 +135,14 @@ test('read from Drive, matched, the first project alone first, untagged under it
   assert.equal((await setPapersScope(env.DB, 'all')).ok, true);
   assert.equal((await maybeRunPastPapers(env, { fetchImpl: w.fetchImpl, now: now += 61e3, deadline: Date.now() + 20000 })).copied, 1);
   assert.equal(w.made('createFile').at(-1).input.targetId, 'JGLASS');
-  // A person says whose a waiting folder is: Abby's job made later, so its papers follow
+  // A person says a waiting folder isn't one project
   assert.equal((await answerFolder(env.DB, { project: 'Selections 2022', key: 'nobody' })).ok, false);
   assert.equal((await answerFolder(env.DB, { project: 'Selections 2022', key: 'none' }, { by: 'linzi@example.org' })).ok, true);
-  await env.DB.prepare("UPDATE past_jobs SET state = 'made', job_id = 'JABBY' WHERE key = 'abby'").run();
-  assert.equal((await answerFolder(env.DB, { project: 'Abby 2019', key: 'abby' })).ok, true);
-  assert.equal((await maybeRunPastPapers(env, { fetchImpl: w.fetchImpl, now: now += 61e3, deadline: Date.now() + 20000 })).copied, 1);
+  // Abby's job made later (an "Its job is …" answered): within the hour her papers follow by themselves
+  await env.DB.prepare("UPDATE past_jobs SET state = 'has-job', linked_job_id = 'JABBY' WHERE key = 'abby'").run();
+  assert.equal((await maybeRunPastPapers(env, { fetchImpl: w.fetchImpl, now: now += 61e3, deadline: Date.now() + 20000 })).copied, 0, 'not yet');
+  assert.equal((await maybeRunPastPapers(env, { fetchImpl: w.fetchImpl, now: now += 3600e3, deadline: Date.now() + 20000 })).copied, 1);
+  assert.equal(w.made('createFile').at(-1).input.targetId, 'JABBY');
   // Nothing left: JobTread is asked once whether it holds them all
   const last = await maybeRunPastPapers(env, { fetchImpl: w.fetchImpl, now: now += 61e3, deadline: Date.now() + 20000 });
   assert.equal(last.checked, '3 of 3 jobs hold every paper');

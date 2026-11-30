@@ -36,6 +36,7 @@ const SITE = 'https://sunshineonaranneyday.com';
 const TURN_MS = 60 * 1000;
 const AT_ONCE = 3;
 const RETRY_AFTER_MS = 10 * 60 * 1000;
+const MATCH_EVERY_MS = 60 * 60 * 1000;                             // a project's job made or linked later is picked up hourly
 
 // Google's own files have no bytes to hand over: Drive exports them (≤10 MB) as these
 export const EXPORTS = {
@@ -181,6 +182,7 @@ export async function importPapers(env, { fetchImpl = fetch, now = Date.now() } 
   });
   for (let i = 0; i < stmts.length; i += 50) await DB.batch(stmts.slice(i, i + 50));
   const matched = await matchAll(DB, { now });
+  await setState(DB, 'matched', { at: iso(now), ...matched });
   const out = { file: at, rows: rows.length, added: good.length, ...matched };
   await setState(DB, 'imported', { at: iso(now), ...out });
   return out;
@@ -318,6 +320,9 @@ export async function maybeRunPastPapers(env, { fetchImpl = fetch, now = Date.no
       if (!upd?.meta?.changes) return null;
     }
     const scope = on.scope === 'first' ? { key: on.key } : null;
+    // A folder waiting on its project's job (an "Its job is …" answered, a job made since) follows it, hourly
+    const matched = await getState(DB, 'matched');
+    if (!matched?.at || now - Date.parse(matched.at) >= MATCH_EVERY_MS) await setState(DB, 'matched', { at: iso(now), ...(await matchAll(DB, { now })) });
     const copied = await copyPapers(env, { scope, fetchImpl, now, until: deadline - 2000 });
     const run = { at: iso(now), ...copied };
     // Once nothing is left to copy, JobTread is asked whether it holds them all, once
