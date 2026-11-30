@@ -12,6 +12,10 @@
  * POST { action: 'photos', scope: 'first' | 'all' | 'off' } → the past jobs' photos from Drive (./_past-photos.js)
  * POST { action: 'photo-notices' }      → who JobTread would tell about each photo (read only)
  * POST { action: 'photo-check' }        → each job's photos in JobTread beside the site's count, and a few jobs' tags (read only)
+ * POST { action: 'papers-import' }      → each project's papers: the filing script's list read from Drive, folders matched
+ * POST { action: 'papers', scope: 'first' | 'all' | 'off' } → copying them onto the jobs (./_past-papers.js)
+ * POST { action: 'papers-answer', project, key | clear } → a person's answer for a folder ('none': not one project)
+ * POST { action: 'papers-check' }       → each job's copied papers looked for in JobTread (read only)
  *
  * See ./_past-jobs.js. Founders only (People → Team), like the Drive and mail readers; never cached.
  */
@@ -19,6 +23,7 @@
 import { canRead } from './_mailbox.js';
 import { checkImport, importRows, planAll, answerRow, makeFirst, queueRest, pastJobsStatus, readQuickBooks, readWorkflows, readFirstCheck } from './_past-jobs.js';
 import { photosStatus, setPhotosScope, uploadNotices, checkInJobTread } from './_past-photos.js';
+import { papersStatus, importPapers, setPapersScope, answerFolder, checkPapersInJobTread } from './_past-papers.js';
 
 const headers = { 'Cache-Control': 'private, no-store' };
 const reply = (body, status = 200) => Response.json(body, { status, headers });
@@ -28,7 +33,7 @@ export async function onRequestGet(context) {
   const { env } = context;
   try {
     if (!(await canRead(env, context.data?.userEmail || ''))) return reply({ success: false, error: FOUNDERS_ONLY }, 403);
-    return reply({ success: true, ...(await pastJobsStatus(env.DB)), photos: await photosStatus(env.DB) });
+    return reply({ success: true, ...(await pastJobsStatus(env.DB)), photos: await photosStatus(env.DB), papers: await papersStatus(env.DB) });
   } catch (err) {
     // 500, not 502: Cloudflare replaces 502 bodies with its own error page
     return reply({ success: false, error: err.message }, err.status || 500);
@@ -71,6 +76,20 @@ export async function onRequestPost(context) {
         return reply({ success: true, notices: await uploadNotices(env.JOBTREAD_GRANT_KEY) });
       case 'photo-check': {
         const r = await checkInJobTread(env.DB, env.JOBTREAD_GRANT_KEY);
+        return r.error ? reply({ success: false, error: r.error }, 500) : reply({ success: true, check: r });
+      }
+      case 'papers-import':
+        return reply({ success: true, imported: await importPapers(env), papers: await papersStatus(env.DB) });
+      case 'papers': {
+        const r = await setPapersScope(env.DB, body.scope, { by });
+        return r.ok ? reply({ success: true, papers: await papersStatus(env.DB) }) : reply({ success: false, error: r.error }, 409);
+      }
+      case 'papers-answer': {
+        const r = await answerFolder(env.DB, body, { by });
+        return r.ok ? reply({ success: true, papers: await papersStatus(env.DB) }) : reply({ success: false, error: r.error }, 400);
+      }
+      case 'papers-check': {
+        const r = await checkPapersInJobTread(env.DB, env.JOBTREAD_GRANT_KEY);
         return r.error ? reply({ success: false, error: r.error }, 500) : reply({ success: true, check: r });
       }
       case 'rest': {

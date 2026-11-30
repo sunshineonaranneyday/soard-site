@@ -862,6 +862,27 @@ const MAP = { t: 'SOARD', children: [
             }
             return ON(`${(by.copied || 0).toLocaleString()} copied, ${(by.listed || 0).toLocaleString()} waiting${p.jobsToList ? `, ${p.jobsToList} folders to read` : ''}.${had}`, p.lastRun?.at);
           } },
+        { t: 'Past projects’ papers → their JobTread jobs', s: 'live', k: 'schedule',
+          when: 'Once a founder turns it on in Admin → Kids → Past makeovers in JobTread (the first project’s papers alone first, then every project’s). Every minute on the live hub’s heartbeat, in the time the photos leave.',
+          does: 'Copies each past project’s papers (designs, quotes, sponsor papers, scopes, applications, consents) from Drive onto its JobTread job with no tag, so only staff see them. The list is the Drive cleanup’s (the filing script writes it to SOARD Leadership / Drive records); each folder goes to the project with the same folder name as its photos, or its first name and year, and the rest wait for a person in the same dialog. A Google Doc or Slides goes as a PDF and a Sheet as an Excel file; JobTread fetches each from the same signed link as the photos.',
+          touches: ['Google Drive', 'JobTread', 'D1'], where: 'functions/api/_past-papers.js and drive-file.js (from broadcast-hooks.js)',
+          info: 'Nothing is guessed: a folder that isn’t one project, or whose name fits none or several, waits. A Google Form or a file over 100 MB stays in Drive. Every paper is a row in D1 (past_papers), so a stopped run picks up where it left off and never copies one twice; once all are in, JobTread is asked for each copy by its id. Drive keeps every original until the old drives are emptied, on Peter’s OK.',
+          live: (f) => {
+            const p = f.pastPapers;
+            if (!p || !p.imported) return OFF('The list hasn’t been read from Drive yet.');
+            const by = p.by || {};
+            const waitWords = p.waiting?.length ? `; ${p.waiting.length} folders (${(by.waiting || 0).toLocaleString()} papers) wait for a person` : '';
+            if (!p.on?.scope) return OFF(`${by.copied ? `Stopped: ${by.copied.toLocaleString()} copied` : 'Not turned on'}: ${(by.listed || 0).toLocaleString()} ready${waitWords}.`);
+            if (p.lastError && (!p.lastRun || p.lastError.at > p.lastRun.at)) return ATTN(`The last run failed (${stamp(p.lastError.at)}): ${p.lastError.error}`, p.lastRun?.at);
+            if (by.failed) return ATTN(`${by.failed} papers couldn’t be copied (${(p.failed || []).map((x) => x.error).filter(Boolean)[0] || 'JobTread refused'}).`, p.lastRun?.at);
+            if (p.lastRun?.at && stale(p.lastRun.at, 10 * MIN)) return ATTN(`Hasn’t run since ${stamp(p.lastRun.at)}. It rides on the live hub’s heartbeat.`, p.lastRun.at);
+            const c = p.check;
+            if (by.copied && !by.listed) {
+              if (c && c.shortJobs) return ATTN(`All copied, but JobTread holds fewer on ${c.shortJobs} jobs (${(c.short || []).map((x) => x.key).join(', ')}) (checked ${stamp(c.at)}).`, p.lastRun?.at);
+              return ON(`All copied: ${by.copied.toLocaleString()} papers${by.skipped ? `, ${by.skipped} left in Drive` : ''}${waitWords}.${c ? ` JobTread holds every one on all ${c.jobs} jobs (checked ${stamp(c.at)}).` : ''}`, p.lastRun?.at);
+            }
+            return ON(`${(by.copied || 0).toLocaleString()} copied, ${(by.listed || 0).toLocaleString()} to go${waitWords}.`, p.lastRun?.at);
+          } },
         { t: 'A family replied → staff alert', s: 'live', k: 'event',
           when: 'A family answers a JobTread message, by replying to its email or in JobTread. The Applicants sync reads JobTread about every minute, and each reply alerts once.',
           does: 'Posts a card in the Slack alerts channel and emails the staff list in Applications → Settings: who replied (by email, or in JobTread’s family portal), what they wrote and the family’s status. Reply opens the family’s page answering in that same JobTread conversation; more replies in one conversation thread under one Slack post. In the admin, Applications counts families waiting on an answer, a notice pops up on any page, the Dashboard lists them, and their card and page say so until someone answers or chooses No reply needed. JobTread itself notifies no one about these replies.',

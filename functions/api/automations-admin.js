@@ -60,6 +60,7 @@ import { JT_URL, SOARD_ORG_ID } from './_reveals.js';
 import { approvalsStatus } from './_applicant-approved.js';
 import { pastJobsFacts } from './_past-jobs.js';
 import { photosStatus } from './_past-photos.js';
+import { papersStatus } from './_past-papers.js';
 import { replyAlertFacts } from './_applicant-replies.js';
 import { coverFacts } from './_job-covers.js';
 import { backfillFacts } from './_jotform-backfill.js';
@@ -535,6 +536,7 @@ export async function gatherFacts(env, { fetchImpl = fetch, now = Date.now() } =
     approvals: approvalFacts(await settle(() => approvalsStatus(DB))),
     pastJobs: await settle(() => pastJobsFacts(DB)).then((r) => (r && !r.error ? r : null)),
     pastPhotos: await settle(() => photosStatus(DB)).then((r) => (r && !r.error ? r : null)),
+    pastPapers: await settle(() => papersStatus(DB)).then((r) => (r && !r.error ? r : null)),
     replyAlerts: await settle(() => replyAlertFacts(DB)).then((r) => (r && !r.error ? r : null)),
     covers: await settle(() => coverFacts(DB)).then((c) => (c && !c.error ? c : null)),
     press: await settle(() => pressFacts(DB)),

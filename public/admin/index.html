@@ -2828,6 +2828,9 @@
     .pj-had > .kd-fold__hint { margin: 0 0 0.6rem; }
     .pj-had__list li { font-size: var(--fs-sm); }
     .pj-had__maybe { margin: 0.6rem 0; font-size: var(--fs-sm); }
+    .pj-papers__list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.4rem 0.75rem; font-size: var(--fs-sm); }
+    .pj-papers__list li > div { min-width: 0; flex: 1 1 16rem; }
+    .pj-papers__pick select { max-width: 100%; min-height: 44px; font: inherit; }
     .pj-had__maybe summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; }
     .kd-toolbar { position: sticky; top: 0; z-index: 30; display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin: 0 -0.5rem 0.75rem; padding: 0.5rem; background: var(--color-bg); }
     .kd-toolbar.is-stuck { box-shadow: 0 1px 0 var(--color-border), 0 8px 16px -12px rgba(26,27,31,0.25); }
@@ -11795,6 +11798,51 @@
       </div>`;
     }
 
+    // Each past project's papers from Drive onto its job, untagged (./_past-papers.js): a folder goes to the project its
+    // name says, and the rest wait here for a person
+    function PastPapers({ data, busy, run }) {
+      const pp = data.papers;
+      // Papers go onto jobs, so not before the first past job is made
+      if (!pp || !data.first) return null;
+      const by = pp.by || {};
+      const copied = by.copied || 0, ready = by.listed || 0, waiting = by.waiting || 0, failed = by.failed || 0, kept = by.skipped || 0;
+      const scope = pp.on?.scope || null;
+      const projects = (data.rows || []).slice().sort((a, b) => String(a.name).localeCompare(String(b.name)) || a.year - b.year);
+      const nameOf = (key) => { const r = projects.find((x) => x.key === key); return r ? `${r.name} (${r.year})` : key; };
+      const c = pp.check;
+      return html`<section class="pj-group pj-papers">
+        <h3>Papers from Drive</h3>
+        <p class="kd-fold__hint">Each past project’s papers (designs, quotes, sponsor papers, scopes, applications, consents) go onto its job with no tag, so only staff see them. A Drive folder goes to the project with the same folder name as its photos, or with its first name and year; the rest wait below for a person. A Google Doc or Slides goes as a PDF and a Sheet as an Excel file; a Google Form or a file over 100 MB stays in Drive. Drive keeps every original.</p>
+        <div class="kd-fold__done">
+          <span>${pp.imported ? `Read from Drive ${kdFoldWhen(pp.imported.at)}: ${(pp.imported.added || 0).toLocaleString()} papers in ${kdPlural(pp.folders, 'folder')}` : 'The list hasn’t been read from Drive yet'}</span>
+          ${pp.imported ? html`<span>${scope === 'all' ? 'Copying every project’s papers: ' : scope === 'first' ? `Copying ${pp.first?.name || 'the first project'}’s papers first: ` : ''}${copied.toLocaleString()} copied, ${ready.toLocaleString()} ready${waiting ? `, ${waiting.toLocaleString()} waiting for a person` : ''}${kept ? `, ${kept} staying in Drive` : ''}${failed ? `, ${failed} couldn’t be copied` : ''}</span>` : null}
+        </div>
+        ${c ? html`<p class="kd-fold__hint">Checked in JobTread ${kdFoldWhen(c.at)}: ${c.shortJobs ? `${kdPlural(c.shortJobs, 'job')} hold fewer than the site copied` : `every paper the site copied is on its job (${c.jobtread.toLocaleString()} on ${kdPlural(c.jobs, 'job')})`}.</p>` : null}
+        ${pp.lastError ? html`<p class="kd-fold__err">Last problem (${kdFoldWhen(pp.lastError.at)}): ${pp.lastError.error}</p>` : null}
+        ${failed && pp.failed?.length ? html`<p class="kd-fold__err">${pp.failed.map((f) => `${f.name}: ${f.error || 'JobTread refused'}`).join('; ')}</p>` : null}
+        <div class="kd-fold__form">
+          <button type="button" class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => run('papers-import', { action: 'papers-import' })}>${pp.imported ? 'Read the list again' : 'Read the list from Drive'}</button>
+          ${!scope && ready && !copied ? html`<button type="button" class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => run('papers', { action: 'papers', scope: 'first' })}>Copy the first project’s papers</button>` : null}
+          ${scope !== 'all' && copied ? html`<button type="button" class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => run('papers', { action: 'papers', scope: 'all' })}>Copy every project’s papers</button>` : null}
+          ${scope ? html`<button type="button" class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => run('papers', { action: 'papers', scope: 'off' })}>Stop</button>` : null}
+        </div>
+        ${pp.waiting?.length ? html`<div class="pj-had">
+          <h4>Folders waiting for a person <span class="text-muted">${pp.waiting.length}</span></h4>
+          <p class="kd-fold__hint">Say whose papers each folder holds. Once its project has a JobTread job, they go on it by themselves.</p>
+          <ul class="kd-fold-list pj-papers__list">${pp.waiting.map((w) => html`<li key=${w.project}>
+            <div><strong>${w.project}</strong> <span class="text-muted">${kdPlural(w.papers, 'paper')}: ${w.answer === 'none' ? 'not one project, so it stays in Drive' : w.answer ? `${nameOf(w.answer)}, ${w.why || 'waiting its turn'}` : w.why}</span></div>
+            <label class="pj-papers__pick"><span class="sr-only">Whose papers are in ${w.project}?</span>
+              <select disabled=${busy} value=${w.answer || ''} onChange=${(e) => run('papers-answer', e.target.value ? { action: 'papers-answer', project: w.project, key: e.target.value } : { action: 'papers-answer', project: w.project, clear: true })}>
+                <option value="">${w.answer ? 'Undo the answer' : 'Whose papers are these?'}</option>
+                ${(w.candidates || []).length ? html`<optgroup label="Could be">${w.candidates.map((k) => html`<option key=${'c' + k} value=${k}>${nameOf(k)}</option>`)}</optgroup>` : null}
+                <option value="none">Not one project (stays in Drive)</option>
+                <optgroup label="Every past project">${projects.map((r) => html`<option key=${r.key} value=${r.key}>${r.name} (${r.year})</option>`)}</optgroup>
+              </select></label>
+          </li>`)}</ul>
+        </div>` : null}
+      </section>`;
+    }
+
     function PastJobsDialog({ data, onChange, onClose, addToast }) {
       const [busy, setBusy] = useState('');
       const [err, setErr] = useState('');
@@ -11824,6 +11872,7 @@
         </div>
         ${err ? html`<p class="kd-fold__err" role="alert">${err}</p>` : null}
         <${PastPhotos} data=${data} busy=${!!busy} run=${run} />
+        <${PastPapers} data=${data} busy=${!!busy} run=${run} />
         ${PJ_GROUPS.map(([k, label, hint]) => {
           const list = by(k);
           return list.length ? html`<section class="pj-group"><h3>${label} <span class="text-muted">${list.length}</span></h3><p class="kd-fold__hint">${hint}</p>

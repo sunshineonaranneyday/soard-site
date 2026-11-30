@@ -113,12 +113,25 @@ function makeApi() {
       const pj = st.pastJobs;
       if (!pj) return json({ success: false, error: 'Past jobs in JobTread are open only to the founders on People → Team' }, 403);
       pj.photos ||= { by: {}, stages: {}, on: null, jobsToList: 0, failed: [] };
-      const status = () => ({ success: true, rows: pj.rows, summary: { by: {} }, planned: pj.planned, first: pj.first, queued: pj.queued || null, photos: pj.photos });
+      // Each past project's papers (functions/api/_past-papers.js)
+      pj.papers ||= { imported: { at: new Date().toISOString(), added: 12 }, folders: 3, matched: 2, by: { listed: 10, waiting: 2 }, on: null, first: null, failed: [],
+        waiting: [{ project: 'Selections 2022', papers: 2, why: 'not one project’s folder', candidates: [], answer: null }] };
+      const status = () => ({ success: true, rows: pj.rows, summary: { by: {} }, planned: pj.planned, first: pj.first, queued: pj.queued || null, photos: pj.photos, papers: pj.papers });
       if (!isPost) return json(status());
       const b = body();
       if (b.action === 'checks') return json({ success: true, quickbooks: { known: false, error: 'JobTread didn’t say' }, workflows: { ok: true, list: [{ id: 'w1', name: 'Comms Thread on new families', trigger: 't' }] } });
       if (b.action === 'plan') { pj.planned = { at: new Date().toISOString() }; return json({ success: true, rows: pj.rows }); }
       if (b.action === 'photo-notices') return json({ success: true, notices: { subscribed: [] } });
+      if (b.action === 'papers') {
+        pj.papers.on = b.scope === 'off' ? null : { scope: b.scope, key: 'mathew' };
+        if (b.scope === 'first') Object.assign(pj.papers, { first: { key: 'mathew', name: 'Mathew (2012)' }, by: { copied: 4, listed: 6, waiting: 2 } });
+        return json({ success: true, papers: pj.papers });
+      }
+      if (b.action === 'papers-answer') {
+        const w = pj.papers.waiting.find((x) => x.project === b.project);
+        w.answer = b.clear ? null : b.key;
+        return json({ success: true, papers: pj.papers });
+      }
       if (b.action === 'photos') {
         pj.photos.on = b.scope === 'off' ? null : { scope: b.scope };
         if (b.scope === 'first') Object.assign(pj.photos, { by: { copied: 3, listed: 1 }, stages: { Before: 1, After: 2 } });
@@ -646,6 +659,22 @@ try {
     ok(await clickText(page, '.pj-had .btn', 'Copy every job’s new photos'), `${label}: then every job's new photos`);
     await sleep(400);
     ok(await page.evaluate(() => /Copying the new ones to every job: 25 copied, 0 waiting/.test(document.querySelector('.pj-had').textContent)), `${label}: and it says so`);
+    // Papers from Drive: matched folders ready, the rest waiting for a person; the first project's alone first
+    const papers = await page.evaluate(() => document.querySelector('.pj-papers')?.textContent.replace(/\s+/g, ' ') || '');
+    ok(/Papers from Drive/.test(papers) && /12 papers in 3 folders/.test(papers) && /0 copied, 10 ready, 2 waiting for a person/.test(papers), `${label}: the papers say what's ready and what waits (${papers.slice(0, 200)})`);
+    ok(/Selections 2022/.test(papers) && /2 papers: not one project’s folder/.test(papers), `${label}: a folder that isn't one project waits, saying why`);
+    await page.select('.pj-papers__pick select', 'none');
+    await sleep(400);
+    const said2 = api.st.calls.filter((c) => c.body?.action === 'papers-answer').at(-1)?.body;
+    ok(said2?.project === 'Selections 2022' && said2?.key === 'none', `${label}: a person can say it isn't one project`);
+    ok(await page.evaluate(() => /not one project, so it stays in Drive/.test(document.querySelector('.pj-papers').textContent)), `${label}: and it says so`);
+    ok(await page.evaluate(() => !/Other/.test([...document.querySelectorAll('.pj-papers__pick option')].map((o) => o.textContent).join('|'))), `${label}: no "Other" choice`);
+    ok(await clickText(page, '.pj-papers .btn', 'Copy the first project’s papers'), `${label}: the first project's papers can be copied first`);
+    await sleep(400);
+    ok(api.st.calls.some((c) => c.body?.action === 'papers' && c.body?.scope === 'first'), `${label}: that asks for the first project's only`);
+    ok(await page.evaluate(() => /Copying Mathew \(2012\)’s papers first: 4 copied, 6 ready, 2 waiting for a person/.test(document.querySelector('.pj-papers').textContent)), `${label}: then it says it's copying those`);
+    ok(await page.evaluate(() => [...document.querySelectorAll('.pj-papers .btn')].map((b) => b.textContent.trim()).join('|') === 'Read the list again|Copy every project’s papers|Stop'), `${label}: then every project's papers, or stop`);
+    if (mobile) ok(await page.evaluate(() => { const s = document.querySelector('.pj-papers__pick select'); const r = s.getBoundingClientRect(); return r.right <= innerWidth && r.height >= 44; }), `${label}: the folder's picker fits the phone and is easy to tap`);
     await clickText(page, '.kd-dialog__foot .btn', 'Make the rest');
     await sleep(500);
     ok(await page.evaluate(() => [...document.querySelectorAll('.pj-group h3')].some((h) => /^Being made 3/.test(h.textContent.trim()))), `${label}: the rest are being made`);
