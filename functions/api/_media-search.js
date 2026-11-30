@@ -16,8 +16,10 @@
  *     "after", "during", "drive", "jobtread", "youtube", "website", a year.
  *   - A word nothing has is read as its nearest word that something has
  *     ("wheelchiar" → "wheelchair"), and the answer says so.
- *   - Ranking: a word in the album's name counts most, then a title, then what's
- *     in the picture, then folders and file names; the whole phrase together,
+ *   - Who's in it: a name staff gave a photo, or one the index found
+ *     (./_media-index.js whoOf): "jane headshot", "jane doe".
+ *   - Ranking: a word in who's in it counts most, then the album's name, then a
+ *     title, then what's in the picture, then folders and file names; the whole phrase together,
  *     a page's own photo and a newer one count a little more.
  *   - Counts by source, kind, stage and year for the filter chips (each
  *     counted with the other filters on, so a chip says what it would show).
@@ -26,7 +28,7 @@
  * passed.
  */
 
-import { norm, getState, ensureMediaIndex } from './_media-index.js';
+import { norm, getState, ensureMediaIndex, namesOf, isHeadshot } from './_media-index.js';
 import { CF_HASH, STREAM_CODE } from '../../public/admin/media-shared.js';
 import { inboxThumb } from './_media-inbox.js';
 
@@ -186,6 +188,7 @@ const exact = (text, w) => (` ${text} `).includes(` ${w} `);
 /** A row's score for the query: where each word was found, the phrase together, a page's own photo, a newer one */
 export function scoreOf(row, p) {
   let s = 0;
+  const who = norm(namesOf(row).join(' '));
   const album = norm(row.album_name);
   const title = norm(row.title);
   const desc = norm([row.alt, row.description].filter(Boolean).join(' '));
@@ -195,6 +198,7 @@ export function scoreOf(row, p) {
     for (const form of g.forms) {
       const own = form === stem(g.word);
       const k = own ? 1 : 0.6;
+      if (has(who, form)) best = Math.max(best, (exact(who, g.word) ? 12 : 8) * k);
       if (has(album, form)) best = Math.max(best, (exact(album, g.word) ? 10 : 7) * k);
       if (has(title, form)) best = Math.max(best, (exact(title, g.word) ? 6 : 5) * k);
       if (has(desc, form)) best = Math.max(best, (exact(desc, g.word) ? 4 : 3) * k);
@@ -232,17 +236,21 @@ export function itemOut(row, { staff = false } = {}) {
   return {
     id: row.id, source: row.source, kind: row.kind, album: row.album, albumName: row.album_name, name: row.name, title: row.title,
     stage: row.stage, takenAt: row.taken_at, addedAt: row.added_at, size: row.size, width: row.width, height: row.height, seconds: row.seconds,
-    alt: row.alt || null, description: row.description || null, thumb, full,
+    alt: row.alt || null, description: row.description || null, people: namesOf(row), thumb, full,
     uid: row.source === 'stream' ? ref : row.source === 'inbox' ? extra.uid || null : null, url: row.source === 'youtube' ? row.ref : null,
     sender: row.source === 'inbox' ? extra.from || null : null,
     // (a sent-in file downloads as it came, only where it was taken blanked; false: a copy made fresh)
     ...(row.source === 'inbox' ? { original: extra.clean !== false } : {}),
     download: row.source === 'youtube' ? null : `/api/media-download?item=${encodeURIComponent(row.id)}`,
     ...(staff ? { held, why: held ? (row.gate === 'check' ? (row.check_state === 'held' ? `The address check held it: ${row.check_why || 'it may show the home'}` : 'Waiting for the address check') : row.why) : null } : {}),
+    // (staff: whether the names are the index's own, which follow People, or ones staff gave)
+    ...(staff ? { named: row.people != null ? 'staff' : namesOf(row).length ? 'auto' : null } : {}),
+    // (a Drive headshot: the names given here rename it in Google Drive, ./_drive-names.js)
+    ...(staff && row.source === 'drive' && isHeadshot(row) ? { renamesInDrive: true } : {}),
   };
 }
 
-const COLS = 'id, source, kind, album, album_name, name, path, stage, taken_at, added_at, size, width, height, seconds, ref, title, alt, description, words, gate, why, check_state, check_why, extra';
+const COLS = 'id, source, kind, album, album_name, name, path, stage, taken_at, added_at, size, width, height, seconds, ref, title, alt, description, words, gate, why, check_state, check_why, extra, who, people';
 
 /**
  * Search → { total, items, facets: { source, kind, stage, year }, query: { read, corrected } }

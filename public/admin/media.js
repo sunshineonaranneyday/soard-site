@@ -22,6 +22,11 @@
  * Photos are picked anywhere (an album, a search, several albums) and download
  * as one ZIP; one at a time full size; videos as MP4s.
  *
+ * Who's in it (Peter, Nov 30 2026: "Yes, make them searchable by name"): a
+ * photo shows the names it has (from People, a file named for someone, or
+ * given by staff), and staff name or correct them in the viewer: type the
+ * name, Enter saves it and goes on to the next photo.
+ *
  * Staff also see who signs in for Photos & Videos only and how the index is
  * doing. Those people (./functions/api/_media-people.js) open /admin/media/,
  * see only public albums, and before photos only once the address check passed
@@ -329,7 +334,7 @@ mark.md-hl { background: var(--color-primary-bg); color: inherit; box-shadow: in
 .md-making { font-size: var(--fs-xs); color: var(--color-text-secondary); }
 
 /* Viewer and dialogs */
-.md-lb { position: fixed; inset: 0; z-index: 1000; background: rgba(12,12,14,0.94); color: #fff; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; outline: none; }
+.md-lb { position: fixed; inset: 0; z-index: 1000; background: rgba(12,12,14,0.94); color: #fff; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); outline: none; }
 .md-lb__bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; padding: 0.75rem 1rem; }
 .md-lb__title { flex: 1; min-width: 0; font-size: var(--fs-sm); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0; }
 .md-lb__title span { color: rgba(255,255,255,0.65); font-weight: 500; }
@@ -344,6 +349,12 @@ mark.md-hl { background: var(--color-primary-bg); color: inherit; box-shadow: in
 .md-lb__prev { left: 0.5rem; }
 .md-lb__next { right: 0.5rem; }
 .md-lb__alt { margin: 0; padding: 0.6rem 1rem 1rem; font-size: var(--fs-xs); color: rgba(255,255,255,0.78); text-align: center; min-height: 1rem; }
+.md-lb__who { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0.4rem 0.6rem; margin: 0; padding: 0.6rem 1rem 0; font-size: var(--fs-xs); color: rgba(255,255,255,0.85); }
+.md-lb__who label { font-weight: 700; color: #fff; }
+.md-lb__who input { width: min(26rem, 70vw); padding: 0.4rem 0.6rem; border-radius: 8px; border: 1px solid rgba(255,255,255,0.35); background: rgba(255,255,255,0.08); color: #fff; font: inherit; font-size: var(--fs-sm); }
+.md-lb__who input::placeholder { color: rgba(255,255,255,0.5); }
+.md-lb__who input:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+.md-lb__who .md-lb__hint { color: rgba(255,255,255,0.6); }
 .md-lb button:focus-visible, .md-lb a:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .md-modal-bg { position: fixed; inset: 0; z-index: 900; background: rgba(26,27,31,0.45); display: grid; place-items: center; padding: 1rem; }
 .md-modal { width: min(560px, 100%); max-height: calc(100vh - 2rem); overflow: auto; background: var(--color-bg-card); border-radius: 16px; box-shadow: var(--shadow-lg); padding: 1.25rem 1.25rem 1rem; display: grid; gap: 0.9rem; outline: none; }
@@ -1048,12 +1059,14 @@ function Section({ id, title, note = '', items, ctx, onOpen, stages = false }) {
 function Tile({ item: it, ctx, onOpen, showAlbum = false, noSender = false }) {
   const sel = ctx.picked.has(it.id);
   const tags = [];
+  // Who's in it, first: what the eye looks for in a page of headshots
+  if (it.people?.length) tags.push(html`<span class="md-chip" title=${it.people.join(', ')}>${I.people(10)} ${it.people[0]}${it.people.length > 1 ? ` +${it.people.length - 1}` : ''}</span>`);
   if (it.tag) tags.push(html`<span class="md-chip">${it.tag}</span>`);
   else if (it.stage && it.source !== 'site') tags.push(html`<span class="md-chip">${it.stage}</span>`);
   if (it.held) tags.push(html`<span class="md-chip md-chip--staff" title=${it.why || ''}>${I.lock(10)} Staff only</span>`);
   if (it.sender && !noSender) tags.push(html`<span class="md-chip">${I.inbox(10)} ${it.sender}</span>`);
   if (showAlbum && it.albumName) tags.push(html`<span class="md-chip">${it.albumName}</span>`);
-  const label = `${it.albumName || 'Photo'}${it.name ? `, ${it.name}` : ''}`;
+  const label = `${it.people?.length ? `${it.people.join(', ')}, ` : ''}${it.albumName || 'Photo'}${it.name ? `, ${it.name}` : ''}`;
   return html`
     <div class="md-tile ${sel ? 'is-sel' : ''} ${it.held ? 'is-held' : ''}">
       <button class="md-tile__open" onClick=${onOpen} aria-label=${`Open ${label}`} title=${[itemCaption(it), it.held ? `Staff only: ${it.why || ''}` : ''].filter(Boolean).join('\n')}>
@@ -1068,22 +1081,32 @@ function Tile({ item: it, ctx, onOpen, showAlbum = false, noSender = false }) {
 function Viewer({ list, start, ctx, onClose }) {
   const box = useRef(null);
   const [i, setI] = useState(start);
+  const [, setSaved] = useState(0);
+  // (naming one photo after another: the next one's box has the typing)
+  const [naming, setNaming] = useState(false);
   useDialog(box, onClose);
   const it = list[i];
   const prev = () => setI((n) => Math.max(0, n - 1));
   const next = () => setI((n) => Math.min(list.length - 1, n + 1));
   useEffect(() => {
-    const k = (e) => { if (e.key === 'ArrowLeft') { e.preventDefault(); prev(); } else if (e.key === 'ArrowRight') { e.preventDefault(); next(); } };
+    const k = (e) => {
+      // (the arrows move the caret in the name box, not the photo)
+      if (e.target?.closest?.('input, textarea, select')) return;
+      if (e.key === 'ArrowLeft') { e.preventDefault(); prev(); } else if (e.key === 'ArrowRight') { e.preventDefault(); next(); }
+    };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
   }, [list.length]);
   useEffect(() => { const n = list[i + 1]; if (n?.full || n?.thumb) { const im = new Image(); im.src = n.full || n.thumb; } }, [i]);
   if (!it) return null;
   const cap = itemCaption(it);
+  const people = it.people || [];
+  // Staff name who's in a photo the index has (a page's own photo, a search's, an album's archive or JobTread photo)
+  const canName = ctx.staff && it.kind !== 'video' && /^(img|drv|jt|inb):/.test(String(it.id));
   return html`
     <div class="md-lb" role="dialog" aria-modal="true" aria-label=${`${it.albumName || 'Photo'}: ${i + 1} of ${list.length}`} tabindex="-1" ref=${box}>
       <div class="md-lb__bar">
-        <p class="md-lb__title">${it.albumName || ''} <span>· ${i + 1} of ${n0(list.length)}${it.name ? ` · ${it.name}` : ''}${it.stage ? ` · ${it.stage}` : ''}${itemWhen(it) ? ` · ${itemWhen(it)}` : ''}${it.source ? ` · ${SOURCE_WORD[it.source] || ''}` : ''}</span></p>
+        <p class="md-lb__title">${people.length ? `${people.join(', ')} · ` : ''}${it.albumName || ''} <span>· ${i + 1} of ${n0(list.length)}${it.name ? ` · ${it.name}` : ''}${it.stage ? ` · ${it.stage}` : ''}${itemWhen(it) ? ` · ${itemWhen(it)}` : ''}${it.source ? ` · ${SOURCE_WORD[it.source] || ''}` : ''}</span></p>
         ${it.album && !ctx.route?.album && html`<button class="btn btn-ghost btn-sm" onClick=${() => { onClose(); ctx.open(it.album); }}>Open album</button>`}
         ${cap && html`<button class="btn btn-ghost btn-sm" onClick=${() => copy(cap, ctx.addToast, 'Description copied')}>${I.copy(13)} Copy description</button>`}
         ${it.download && html`<a class="btn btn-primary btn-sm" href=${it.download} download>${I.download(14)} Download</a>`}
@@ -1094,8 +1117,55 @@ function Viewer({ list, start, ctx, onClose }) {
         <button class="md-lb__nav md-lb__prev" onClick=${prev} disabled=${i === 0} aria-label="Previous">${I.left(22)}</button>
         <button class="md-lb__nav md-lb__next" onClick=${next} disabled=${i === list.length - 1} aria-label="Next">${I.right(22)}</button>
       </div>
-      <p class="md-lb__alt">${it.held ? html`<strong>Staff only:</strong> ${it.why} · ` : ''}${cap}</p>
+      <div>
+        ${canName ? html`<${WhoBox} key=${it.id} item=${it} ctx=${ctx} last=${i === list.length - 1} focus=${naming} onSaved=${(out) => { it.people = out.people; it.named = out.auto ? (out.people.length ? 'auto' : null) : 'staff'; setSaved((n) => n + 1); }} onNext=${() => { setNaming(true); next(); }} />`
+          : people.length ? html`<p class="md-lb__who">${I.people(13)} ${people.join(', ')}</p>` : null}
+        <p class="md-lb__alt">${it.held ? html`<strong>Staff only:</strong> ${it.why} · ` : ''}${cap}</p>
+      </div>
     </div>`;
+}
+
+// Everyone on People and every name given already, read once a visit (the naming box's suggestions)
+let namesOnce = null;
+/** Who's in it, for staff: type the names (commas between), Enter saves and goes on to the next photo */
+function WhoBox({ item: it, ctx, last, focus = false, onSaved, onNext }) {
+  const was = (it.people || []).join(', ');
+  const [value, setValue] = useState(was);
+  const [busy, setBusy] = useState(false);
+  const [names, setNames] = useState([]);
+  const input = useRef(null);
+  useEffect(() => { if (focus) input.current?.focus(); }, []);
+  useEffect(() => {
+    namesOnce ||= api(`${API}?names=1`).then((j) => j.names || []).catch(() => { namesOnce = null; return []; });
+    let live = true;
+    namesOnce.then((n) => { if (live) setNames(n); });
+    return () => { live = false; };
+  }, []);
+  const save = async (thenNext) => {
+    if (busy) return;
+    if (value.trim() === was.trim()) { if (thenNext) onNext(); return; }
+    setBusy(true);
+    try {
+      const out = await api(API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ act: 'name-people', id: it.id, names: value }) });
+      onSaved(out);
+      if (out.people.some((n) => !names.includes(n))) { namesOnce = null; setNames((x) => [...x, ...out.people.filter((n) => !x.includes(n))]); }
+      ctx.addToast(`${out.people.length ? `Saved: ${out.people.join(', ')}` : 'Saved: nobody named'}${it.renamesInDrive ? '. Its name in Google Drive changes within a minute.' : ''}`, 'success');
+      if (thenNext) onNext();
+    } catch (e) {
+      ctx.addToast(`Couldn’t save the name: ${e.message}`, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const id = `md-who-${String(it.id).replace(/[^a-z0-9]/gi, '')}`;
+  return html`
+    <form class="md-lb__who" onSubmit=${(e) => { e.preventDefault(); save(!last); }}>
+      <label for=${id}>${I.people(13)} Who’s in it</label>
+      <input id=${id} ref=${input} list="md-who-names" value=${value} onInput=${(e) => setValue(e.target.value)} placeholder="Type a name. Commas between names." autocomplete="off" spellcheck="false" disabled=${busy} />
+      <datalist id="md-who-names">${names.map((n) => html`<option key=${n} value=${n} />`)}</datalist>
+      <button class="btn btn-ghost btn-sm" type="submit" disabled=${busy}>${busy ? 'Saving…' : last ? 'Save' : 'Save and next'}</button>
+      ${it.named === 'auto' && value.trim() === was.trim() ? html`<span class="md-lb__hint">Found by the site from People or the file’s name</span>` : null}
+    </form>`;
 }
 
 // ─── Videos ───────────────────────────────────────────────────────
@@ -1231,6 +1301,7 @@ function IndexStatus({ facts }) {
   const pct = photos ? Math.round((described / photos) * 100) : 0;
   const src = facts.sources || {};
   const errors = Object.entries(src).filter(([, s]) => s.error);
+  const dn = facts.driveNames;
   return html`
     <div>
       <div class="md-status">
@@ -1238,6 +1309,8 @@ function IndexStatus({ facts }) {
         ${facts.unchecked ? html`<span>${n0(facts.unchecked)} before photos waiting for the address check</span>` : null}
         ${facts.held ? html`<span>${n0(facts.held)} held by it (staff only)</span>` : null}
         ${errors.length ? html`<span class="md-bad">${errors.length} source${errors.length === 1 ? '' : 's'} couldn’t be read</span>` : null}
+        ${dn?.waiting ? html`<span class="md-bad">To rename headshots in Google Drive, add ${dn.account || 'the site’s Google account'} to the shared drive Sunshine - Photos & Video as a Contributor</span>`
+          : dn?.named ? html`<span>${plural(dn.named, 'headshot')} renamed in Google Drive with who’s in ${dn.named === 1 ? 'it' : 'them'}</span>` : null}
         <button class="md-linkbtn" style="font-weight:500" onClick=${() => setOpen(!open)}>${open ? 'Hide details' : 'Details'}</button>
       </div>
       ${open && html`<div class="md-sources">

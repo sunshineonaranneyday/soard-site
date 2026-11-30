@@ -10,7 +10,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { createD1 } from './lib/d1-shim.mjs';
 import * as IX from '../functions/api/_media-index.js';
 import { search, parseQuery, stem, nearest, buildVocab, itemFor } from '../functions/api/_media-search.js';
-import { describeSome } from '../functions/api/_media-describe.js';
+import { describeSome, todo } from '../functions/api/_media-describe.js';
 import { QUESTIONS } from '../functions/api/_photo-screen.js';
 import { onRequestGet as adminGet, onRequestPost as adminPost } from '../functions/api/media-admin.js';
 import { onRequestGet as dlGet, onRequestPost as dlPost, itemFileName } from '../functions/api/media-download.js';
@@ -84,6 +84,7 @@ const STREAM = [
 const DRIVE_FOLDERS = {
   fHold: { name: HOLDING, parent: PHOTOS_DRIVE }, fAva: { name: 'Ava Sample 2026', parent: 'fHold' }, fAvaBefore: { name: 'Home Visit', parent: 'fAva' }, fAvaReveal: { name: 'Reveal', parent: 'fAva' },
   fGala: { name: 'Gala 2025', parent: PHOTOS_DRIVE }, fApps: { name: 'Applications 2027', parent: PHOTOS_DRIVE },
+  fTeam: { name: '06 Team, Board & Office', parent: PHOTOS_DRIVE }, fHeads: { name: 'Headshots', parent: 'fTeam' }, fTeamHeads: { name: 'Team Headshots', parent: 'fHeads' },
 };
 const DRIVE_FILES = [
   { id: 'driveAvaBefore01', name: 'IMG_0001.HEIC', mimeType: 'application/octet-stream', parents: ['fAvaBefore'], size: '3000000', imageMediaMetadata: { time: '2026:09:01 10:00:00' } },
@@ -429,6 +430,131 @@ test('who signs in: staff add and remove people (never themselves); the Photos &
   assert.deepEqual(rm.people, []);
   const log = (await env.DB.prepare("SELECT entity_name FROM audit_log WHERE entity_type = 'media-people'").all()).results.map((r) => r.entity_name);
   assert.equal(log.length, 2);
+});
+
+// ─── Who's in it ───────────────────────────────────────────────────
+
+test('file names: words run together are words, a camera frame is the same in every copy, names typed are tidied', () => {
+  assert.equal(IX.nameWords('JaneDoe.JPG'), 'jane doe');
+  assert.equal(IX.nameWords('Pat_Lee.png'), 'pat lee');
+  assert.equal(IX.nameWords('CompanyCam 2101160340.jpeg'), '', 'a camera’s name stays noise');
+  assert.equal(IX.nameWords('McDonald family.jpg'), 'mcdonald family');
+  assert.equal(IX.nameWords('20250723_174827384_iOS.jpg'), 'ios');
+  for (const n of ['DSC_0004-Edit-1.jpg', 'DSC_0004-Edit.jpeg', 'DSC_0004.JPG', 'dsc0004.jpg']) assert.equal(IX.frameKey(n), 'dsc 0004', n);
+  assert.equal(IX.frameKey('IMG_9556-preview.JPG'), 'img 9556');
+  assert.equal(IX.frameKey('Jane Doe.jpg'), null);
+  assert.deepEqual(IX.cleanNames(' jane  doe, Pat Example ,, jane doe', ['Jane Doe']), ['Jane Doe', 'Pat Example']);
+  assert.deepEqual(IX.cleanNames(''), []);
+  assert.equal(IX.cleanNames(Array.from({ length: 20 }, (_, i) => `Person ${i}`)).length, 12);
+});
+
+const PEOPLE = [
+  ['jane-doe', { name: 'Jane Doe', group: 'team', photo: `${CF}/team/jane-doe/1775668349955/public` }],
+  ['sam-roe', { name: 'Sam Roe', group: 'board', photo: `${CF}/team/new/1792596879671/public` }],
+  ['lee-poe', { name: 'Lee Poe', group: 'advisory' }],
+  ['quinn', { name: 'Quinn', group: 'board' }],
+];
+// The website's photos of them as Cloudflare has them: Sam's is the photographer's frame DSC_0004
+const TEAM_IMAGES = [
+  ...IMAGES.map((i) => (i.id === 'team/jane-doe/1775668349955' ? { ...i, filename: 'IMG_7001.JPG' } : i)),
+  { id: 'team/new/1792596879671', uploaded: '2026-11-01T00:00:00Z', filename: 'DSC_0004-Edit.jpeg' },
+];
+const HEAD_FILES = [
+  ...DRIVE_FILES,
+  { id: 'driveHead000401', name: 'DSC_0004-Edit-1.jpg', mimeType: 'image/jpeg', parents: ['fTeamHeads'], size: '900000' },
+  { id: 'driveHead000601', name: 'DSC_0006-Edit.jpg', mimeType: 'image/jpeg', parents: ['fTeamHeads'], size: '900000' },
+  { id: 'driveHeadLee001', name: 'LeePoe.JPG', mimeType: 'image/jpeg', parents: ['fHeads'], size: '900000' },
+  { id: 'driveHeadQuin01', name: 'Quinn.jpg', mimeType: 'image/jpeg', parents: ['fHeads'], size: '900000' },
+  { id: 'driveGalaJane01', name: 'Jane Doe at the gala.jpg', mimeType: 'image/jpeg', parents: ['fGala'], size: '900000' },
+  { id: 'driveGala000401', name: 'DSC_0004.JPG', mimeType: 'image/jpeg', parents: ['fGala'], size: '900000' },
+  { id: 'driveGalaLogo01', name: 'Jane Doe Media Logo.png', mimeType: 'image/png', parents: ['fGala'], size: '9000' },
+];
+async function peopleWorld() {
+  const env = await world();
+  await env.DB.prepare('CREATE TABLE team (slug TEXT PRIMARY KEY, name TEXT, data TEXT)').run();
+  for (const [slug, d] of PEOPLE) await env.DB.prepare('INSERT INTO team VALUES (?, ?, ?)').bind(slug, d.name, JSON.stringify({ ...d, slug })).run();
+  return env;
+}
+
+test('who’s in it: People’s website photos, a file named for someone, the same camera frame in the Drive’s headshots; headshots described first', async () => {
+  const env = await peopleWorld();
+  const cf = fakeWorld({ images: TEAM_IMAGES, driveFiles: HEAD_FILES });
+  try {
+    // (the website's photos are read on a turn before the Drive's, as the heartbeat does: their file names name the frames)
+    await indexAll(env);
+    await indexAll(env);
+    const by = Object.fromEntries((await rows(env.DB)).map((r) => [r.id, r]));
+    const who = (id) => JSON.parse(by[id].who || 'null');
+    assert.deepEqual(who('img:team/jane-doe/1775668349955'), ['Jane Doe']);
+    assert.deepEqual(who('img:team/new/1792596879671'), ['Sam Roe'], 'a photo in team/new, by People’s record');
+    assert.deepEqual(who('drv:driveHead000401'), ['Sam Roe'], 'the same frame as Sam’s website photo');
+    assert.equal(who('drv:driveHead000601'), null, 'a frame nobody’s website photo is: for staff to name');
+    assert.deepEqual(who('drv:driveHeadLee001'), ['Lee Poe']);
+    assert.deepEqual(who('drv:driveGalaJane01'), ['Jane Doe']);
+    assert.equal(who('drv:driveGala000401'), null, 'a frame number outside the headshots says nothing');
+    assert.equal(who('drv:driveGalaLogo01'), null, 'a logo named for someone’s company isn’t them');
+    assert.equal(who('drv:driveHeadQuin01'), null, 'a one-word name never names a file');
+    // Headshots first in the describer's line
+    for (const id of ['drv:driveHead000401', 'drv:driveHead000601', 'drv:driveHeadLee001', 'img:team/jane-doe/1775668349955']) assert.equal(by[id].prio, 1, id);
+    assert.notEqual(by['drv:driveGalaJane01'].prio, 1);
+    // (with the website's page photos that have no words yet, ahead of the archive's thousands)
+    const first = (await env.DB.prepare("SELECT COUNT(*) AS n FROM media_items WHERE kind = 'photo' AND described_at IS NULL AND prio <= 1").first()).n;
+    const line = (await todo(env.DB, first)).map((r) => r.id);
+    for (const id of ['drv:driveHead000401', 'drv:driveHead000601', 'drv:driveHeadLee001', 'drv:driveHeadQuin01', 'img:team/new/1792596879671']) assert.ok(line.includes(id), `${id} in ${line.join(' ')}`);
+    assert.ok(!line.some((id) => id.startsWith('drv:driveGala')));
+    // Found by name, names first; "headshot" finds the website's team photos too
+    const sam = await search(env.DB, 'sam headshot', { staff: true });
+    assert.deepEqual(sam.items.map((i) => i.id).sort(), ['drv:driveHead000401', 'img:team/new/1792596879671']);
+    assert.ok(sam.items.every((i) => i.people.includes('Sam Roe') && i.named === 'auto'));
+    const lee = await search(env.DB, 'lee poe', { staff: true });
+    assert.equal(lee.items[0].id, 'drv:driveHeadLee001');
+    assert.deepEqual(lee.items[0].people, ['Lee Poe']);
+    const jane = await search(env.DB, 'jane', { staff: true });
+    assert.ok(jane.items.slice(0, 2).every((i) => i.people.includes('Jane Doe')), 'a name ranks above words elsewhere');
+  } finally { cf.restore(); }
+});
+
+test('staff name who’s in a photo: People’s spelling, kept through every pass and the describer; the Photos & Videos sign-in can’t', async () => {
+  const env = await peopleWorld();
+  let cf = fakeWorld({ images: TEAM_IMAGES, driveFiles: HEAD_FILES });
+  try {
+    await indexAll(env);
+    await indexAll(env);
+    const name = async (id, names, o = {}) => adminPost(ctxOf(env, '', { method: 'POST', body: { act: 'name-people', id, names }, ...o }));
+    const r = await (await name('drv:driveHead000601', 'jane doe, Pat Example')).json();
+    assert.deepEqual([r.ok, r.people, r.auto], [true, ['Jane Doe', 'Pat Example'], false]);
+    assert.equal((await search(env.DB, 'pat example', { staff: true })).items[0].id, 'drv:driveHead000601');
+    assert.match((await env.DB.prepare("SELECT entity_name FROM audit_log WHERE entity_type = 'media'").first()).entity_name, /Jane Doe, Pat Example/);
+    // The index's own names typed back: the index's again; cleared: nobody, and no longer found by the name
+    assert.equal((await (await name('drv:driveHead000401', ['Sam Roe'])).json()).auto, true);
+    assert.equal((await rows(env.DB, "id = 'drv:driveHead000401'"))[0].people, null);
+    assert.deepEqual((await (await name('drv:driveHead000401', '')).json()).people, []);
+    assert.ok(!(await search(env.DB, 'sam roe', { staff: true })).items.some((i) => i.id === 'drv:driveHead000401'));
+    // Only staff name, and only staff get the suggestions
+    assert.equal((await name('drv:driveHead000601', 'Someone', { media: SOCIAL })).status, 403);
+    assert.equal((await adminGet(ctxOf(env, 'names=1', { media: SOCIAL }))).status, 403);
+    assert.equal((await name('drv:nothing-here-01', 'Someone')).status, 404);
+    const names = (await (await adminGet(ctxOf(env, 'names=1'))).json()).names;
+    assert.deepEqual(names, ['Jane Doe', 'Lee Poe', 'Quinn', 'Sam Roe', 'Pat Example']);
+  } finally { cf.restore(); }
+  // The file renamed in the Drive: its row is written again, the names staff gave kept
+  cf = fakeWorld({ images: TEAM_IMAGES, driveFiles: HEAD_FILES.map((f) => (f.id === 'driveHead000601' ? { ...f, name: 'DSC_0006-Edit-2.jpg' } : f)) });
+  try { await indexAll(env); } finally { cf.restore(); }
+  let row = (await rows(env.DB, "id = 'drv:driveHead000601'"))[0];
+  assert.equal(row.name, 'DSC_0006-Edit-2.jpg');
+  assert.deepEqual(JSON.parse(row.people), ['Jane Doe', 'Pat Example']);
+  assert.match(row.words, /jane doe pat example/);
+  // Described: the names stay in its words with what the describer saw
+  env.AI = { run: async (model, input) => (JSON.stringify(input.messages[1].content[0]).includes('Describe')
+    ? { response: { description: 'A woman smiling against a gray backdrop', tags: ['woman', 'smiling'] } }
+    : { response: Object.fromEntries(QUESTIONS.map((q) => [q.key, q.key === 'person'])) }) };
+  cf = fakeWorld({ images: TEAM_IMAGES, driveFiles: HEAD_FILES });
+  try { await describeSome(env, { deadline: Date.now() + 60000 }); } finally { cf.restore(); }
+  row = (await rows(env.DB, "id = 'drv:driveHead000601'"))[0];
+  assert.ok(row.described_at);
+  assert.match(row.words, /jane doe pat example/);
+  assert.match(row.words, /gray backdrop/);
+  assert.equal((await search(env.DB, 'pat smiling', { staff: true })).items[0].id, 'drv:driveHead000601');
 });
 
 // ─── Downloads ─────────────────────────────────────────────────────

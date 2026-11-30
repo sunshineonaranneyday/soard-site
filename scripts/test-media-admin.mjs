@@ -11,7 +11,8 @@
  *     (suggestions as you type, results with counts, a filter, a typo fixed,
  *     what's in the picture), an album with its website, archive and JobTread
  *     photos, photos picked from two albums as one ZIP (checked), a photo big,
- *     who can sign in (someone added)
+ *     who can sign in (someone added), headshots found by name and one named
+ *     in the viewer
  *   - the social media person: their own page, nothing staff only (a draft, a
  *     Before photo the check hasn't passed, a job no page matches), the admin
  *     sending them to their page
@@ -85,7 +86,9 @@ let REVEALS = { reveals: [], updatedAt: new Date(NOW - 3600e3).toISOString(),
 // What the sources hold
 let IMAGES = [...KIDS.flatMap((k) => [k.heroImage, ...k.photos.map((p) => p.url)]), ...EVENTS.flatMap((e) => [e.image, ...e.photos.map((p) => `${CF}/${p.id}/public`)]), ...COMMUNITY.flatMap((p) => [p.heroImage, ...p.photos.map((x) => x.url)]),
   `${CF}/kids/ava/old-gallery-pick.jpg/public`, `${CF}/kids/ava/before-1794554440614-0acf03ea24364ec98a4e5c9cad95e18a-companycam-1.jpg/public`, `${CF}/team/jane-doe/1/public`, `${CF}/team/pat-lee/1/public`, `${CF}/partners/acme/logo/public`, `${CF}/applications/form/f1/public`]
-  .map((u) => u.replace(`${CF}/`, '').replace(/\/public$/, '')).filter((v, i, a) => a.indexOf(v) === i).map((id) => ({ id, uploaded: new Date(NOW - 10 * DAY).toISOString() }));
+  .map((u) => u.replace(`${CF}/`, '').replace(/\/public$/, '')).filter((v, i, a) => a.indexOf(v) === i).map((id) => ({ id, uploaded: new Date(NOW - 10 * DAY).toISOString() }))
+  // (Jane's website photo is the photographer's frame DSC_0004: the same frame in the Drive's headshots is her)
+  .map((i) => (i.id === 'team/jane-doe/1' ? { ...i, filename: 'DSC_0004-Edit.jpeg' } : i));
 let STREAM = [
   { uid: UID('a'), meta: { name: 'Ava makeover' }, duration: 185, size: 2e8, created: new Date(NOW - 4 * DAY).toISOString(), readyToStream: true },
   { uid: UID('b'), meta: { name: 'Ava live reveal' }, duration: 720, size: 9e8, created: liveAt.toISOString(), readyToStream: true },
@@ -93,12 +96,16 @@ let STREAM = [
   { uid: UID('e'), meta: { name: 'Family application', application: 'app_1' }, requireSignedURLs: true, created: new Date(NOW - 50 * DAY).toISOString() },
 ];
 const FOLDERS = { fHold: { name: HOLDING, parent: PHOTOS_DRIVE }, fAva: { name: 'Ava Sample', parent: 'fHold' }, fAvaB: { name: 'Before', parent: 'fAva' }, fAvaD: { name: 'Demo Day', parent: 'fAva' }, fAvaR: { name: 'Reveal', parent: 'fAva' },
-  fEx: { name: 'Example A Smith', parent: 'fHold' }, fExR: { name: 'Professional photos', parent: 'fEx' }, fGala: { name: 'Gala 2025', parent: PHOTOS_DRIVE } };
+  fEx: { name: 'Example A Smith', parent: 'fHold' }, fExR: { name: 'Professional photos', parent: 'fEx' }, fGala: { name: 'Gala 2025', parent: PHOTOS_DRIVE },
+  fTeam: { name: '06 Team, Board & Office', parent: PHOTOS_DRIVE }, fHeads: { name: 'Headshots', parent: 'fTeam' }, fTeamHeads: { name: 'Team Headshots', parent: 'fHeads' } };
 const df = (id, parent, i, { stageTime = null, video = false } = {}) => ({ id: `${id}${String(i).padStart(4, '0')}`, name: video ? `clip-${i}.MOV` : `IMG_${4000 + i}.${i % 3 ? 'JPG' : 'HEIC'}`, mimeType: video ? 'video/quicktime' : i % 3 ? 'image/jpeg' : 'application/octet-stream',
   parents: [parent], size: String(video ? 8e7 : 3e6 + i * 1e5), createdTime: new Date(NOW - 300 * DAY).toISOString(), ...(stageTime ? { imageMediaMetadata: { time: stageTime } } : {}), ...(video ? { videoMediaMetadata: { durationMillis: 45000 } } : {}) });
 let DRIVE = [
   ...Array.from({ length: 10 }, (_, i) => df('dAvaBefore', 'fAvaB', i)), ...Array.from({ length: 14 }, (_, i) => df('dAvaDemo00', 'fAvaD', i)), ...Array.from({ length: 30 }, (_, i) => df('dAvaReveal', 'fAvaR', i)), df('dAvaVideo0', 'fAvaR', 1, { video: true }),
   ...Array.from({ length: 24 }, (_, i) => df('dExReveal0', 'fExR', i)), ...Array.from({ length: 12 }, (_, i) => df('dGala00000', 'fGala', i)),
+  // The team's headshots: two copies of Jane's frame, two frames nobody's named yet, Pat's named for him
+  ...['DSC_0004-Edit.jpg', 'DSC_0004-Edit-1.jpg', 'DSC_0006-Edit.jpg', 'DSC_0008-Edit.jpg'].map((name, i) => ({ id: `dHeadshot0${i}`, name, mimeType: 'image/jpeg', parents: ['fTeamHeads'], size: '2400000', createdTime: new Date(NOW - 200 * DAY).toISOString() })),
+  { id: 'dHeadshotPat', name: 'PatLee.JPG', mimeType: 'image/jpeg', parents: ['fHeads'], size: '2400000', createdTime: new Date(NOW - 200 * DAY).toISOString() },
 ];
 let JOBS = [{ id: 'JBEN01', name: `Ben Example (${Y})`, closedOn: null }, { id: 'JCAL01', name: `Cal Sample (${Y})`, closedOn: null }, { id: 'JODD01', name: `Unmatched Family (${Y})`, closedOn: null }];
 const jf = (id, stage, i, daysAgo) => ({ id: `${id}${String(i).padStart(3, '0')}`, name: `CompanyCam ${2101160340 + i}`, type: 'image/jpeg', size: 400000, createdAt: new Date(NOW - daysAgo * DAY).toISOString(), url: `https://cdn.jobtread.com/${id}${i}`, fileTags: { nodes: stage ? [{ name: stage }] : [] } });
@@ -197,6 +204,11 @@ const DB = await createD1({ schemaSql: [
   'CREATE TABLE photo_stages (file_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, name TEXT, kind TEXT, taken TEXT, camera INTEGER, stage TEXT, why TEXT, reads INTEGER NOT NULL DEFAULT 0, decided_at TEXT, written_at TEXT)',
   'CREATE TABLE team (slug TEXT PRIMARY KEY, name TEXT, "group" TEXT, order_num INTEGER, data TEXT NOT NULL, updated_at TEXT)', 'CREATE TABLE reveal_board_emails (slug TEXT PRIMARY KEY, email TEXT NOT NULL, updated_at TEXT)',
 ] });
+// Headshots renamed in Drive wait for the site's account to be added to the shared drive (./_drive-names.js)
+await DB.prepare("CREATE TABLE IF NOT EXISTS media_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)").run();
+await DB.prepare("INSERT INTO media_state VALUES ('drive-names', ?)").bind(JSON.stringify({ waiting: true, at: new Date(NOW).toISOString() })).run();
+// People: Jane and Pat, whose website photos are team/jane-doe/1 and team/pat-lee/1
+if (!RW) for (const [slug, name] of [['jane-doe', 'Jane Doe'], ['pat-lee', 'Pat Lee']]) await DB.prepare('INSERT INTO team (slug, name, "group", order_num, data) VALUES (?, ?, ?, 0, ?)').bind(slug, name, 'team', JSON.stringify({ name, slug, group: 'team', photo: `${CF}/team/${slug}/1/public` })).run();
 // (made-up kids and events stored out of order: the albums must come out in reveal order, not the table's)
 for (const k of RW ? KIDS : [...KIDS].reverse()) await DB.prepare('INSERT INTO kids VALUES (?, ?, ?)').bind(k.slug, k.name, JSON.stringify(k)).run();
 for (const e of EVENTS) await DB.prepare('INSERT INTO events VALUES (?, ?, ?)').bind(e.slug, e.title, JSON.stringify(e)).run();
@@ -239,8 +251,10 @@ globalThis.FixedLengthStream ||= class { constructor() { const t = new Transform
   for (const s of ['site', 'stream', 'youtube', 'drive', 'jobtread']) {
     if (RW && s === 'drive') continue;
     let st = {};
+    // (each source on its own turn, as the heartbeat reads them: the Drive's turn knows the website's team photos)
+    const turn = await IX.loadContext(DB);
     for (let i = 0; i < 20; i++) {
-      const r = await IX.indexStep(env, s, st, ctx, { deadline: Date.now() + 60000 });
+      const r = await IX.indexStep(env, s, st, turn, { deadline: Date.now() + 60000 });
       if (r.done) { state[s] = { doneAt: new Date().toISOString(), note: r.note }; break; }
       st = { cursor: r.cursor, pass: r.pass, count: r.count };
     }
@@ -459,6 +473,7 @@ await section('Staff: the home, with every source and the index’s state', asyn
   const head = await text(page, '.md-head');
   ok(/\d+ photos and \d+ videos from the website, the Drive archive, JobTread/.test(head), `the totals (${head.split('\n')[1] || ''})`);
   ok(/described for search/.test(await text(page, '.md-status')), 'the index’s state: how much is described, what waits for the check');
+  ok(/To rename headshots in Google Drive, add site@example\.iam\.gserviceaccount\.com to the shared drive Sunshine - Photos & Video as a Contributor/.test(await text(page, '.md-status')), 'which account to add, for headshots renamed in Drive');
   ok(/Who can sign in/.test(await text(page, '.md-head__actions')), 'Who can sign in, for staff');
   const recent = await text(page, '.md-now__col:last-child');
   ok(/progress photos of Ben/.test(recent), 'JobTread’s new progress photos are in What’s happening');
@@ -527,6 +542,52 @@ await section('An album: what the page shows, then the archive and JobTread by s
   await page.keyboard.press('Escape');
   await sleep(300);
   await axe(page, 'an album');
+});
+
+await section('Who’s in it: headshots found by name, one named in the viewer', async () => {
+  await page.evaluate(() => { location.hash = '#media'; });
+  await page.waitForSelector('.md-grid', { timeout: 10000 });
+  await typeSearch(page, 'headshot');
+  await page.keyboard.press('Enter');
+  await waitResults(page);
+  const tiles = async () => page.$$eval('.md-pgrid .md-tile', (els) => els.map((e) => ({ label: e.querySelector('.md-tile__open')?.getAttribute('aria-label') || '', tags: e.querySelector('.md-tile__tags')?.textContent || '' })));
+  let t = await tiles();
+  ok(t.length >= 7, `“headshot”: the Drive’s headshots and the website’s team photos (${t.length})`);
+  ok(t.filter((x) => /Jane Doe/.test(x.tags)).length === 3, 'Jane’s two Drive copies of her frame and her website photo carry her name');
+  ok(t.some((x) => /PatLee\.JPG/.test(x.label) && /Pat Lee/.test(x.tags)), 'a file named for Pat carries his name');
+  ok(t.some((x) => /DSC_0006-Edit\.jpg/.test(x.label) && !/Pat|Jane/.test(x.tags)), 'a frame nobody’s named yet has no name');
+  await shot(page, '6b-headshots.png', { full: false });
+  // Name it: open it, type, Enter saves and goes on to the next one
+  await page.$$eval('.md-pgrid .md-tile__open', (els) => els.find((e) => /DSC_0006-Edit\.jpg/.test(e.getAttribute('aria-label')))?.click());
+  await page.waitForSelector('.md-lb__who input', { timeout: 5000 });
+  const at = await text(page, '.md-lb__title');
+  await page.click('.md-lb__who input');
+  await page.type('.md-lb__who input', 'Robin Example', { delay: 25 });
+  await page.keyboard.press('ArrowLeft');
+  ok((await text(page, '.md-lb__title')) === at, 'the arrows move the caret in the name box, not the photo');
+  await shot(page, '6c-naming.png', { full: false });
+  await page.keyboard.press('Enter');
+  await page.waitForFunction((was) => document.querySelector('.md-lb__title')?.innerText !== was, { timeout: 5000 }, at).catch(() => {});
+  await sleep(500);
+  ok((await text(page, '.md-lb__title')) !== at, 'Enter saved it and went on to the next photo');
+  ok(await page.evaluate(() => document.activeElement?.matches('.md-lb__who input')), 'the next photo’s name box has the typing');
+  ok(/Saved: Robin Example/.test(await page.evaluate(() => document.body.innerText)), 'it says what it saved');
+  const row = await DB.prepare("SELECT people, people_by FROM media_items WHERE id = 'drv:dHeadshot02'").first();
+  ok(row?.people === '["Robin Example"]' && row.people_by === STAFF, `saved with who named it (${JSON.stringify(row)})`);
+  await page.keyboard.press('Escape');
+  await sleep(300);
+  await typeSearch(page, 'robin headshot');
+  await page.keyboard.press('Enter');
+  await waitResults(page);
+  t = await tiles();
+  ok(t.length === 1 && /DSC_0006-Edit\.jpg/.test(t[0].label) && /Robin Example/.test(t[0].tags), `found by the name given (${t.map((x) => x.label).join(' | ')})`);
+  await shot(page, '6d-found-by-name.png', { full: false });
+  await axe(page, 'naming who’s in it');
+  ok(!errors.length, `no errors${errors.length ? `: ${errors.slice(0, 3).join(' | ')}` : ''}`);
+  // (back to Ava's album, where the next section picks)
+  await page.evaluate(() => { location.hash = '#media/kid/ava'; });
+  await page.waitForSelector('.md-album__head', { timeout: 10000 });
+  await sleep(1200);
 });
 
 await section('Photos picked from two albums and two sources download as one ZIP, a folder each', async () => {
@@ -673,6 +734,16 @@ await section('The social media person: their own page, nothing staff only', asy
   await waitResults(social.page);
   ok(!(await social.page.$$eval('.md-tile__tags', (t) => t.map((x) => x.textContent))).some((t) => /Cal/.test(t)) && !/Cal/.test(await text(social.page, '.md-grid--small').catch(() => '')), 'a draft kid’s photos: none');
   ok(!(await social.page.$('.spinner')) || await social.page.$$eval('.spinner', (s) => s.every((x) => !x.offsetParent)), 'no stray spinner on their page');
+  // Who's in it: they find a headshot by name and see the name, but only staff name people
+  await typeSearch(social.page, 'jane headshot');
+  await social.page.keyboard.press('Enter');
+  await waitResults(social.page);
+  await social.page.click('.md-pgrid .md-tile__open');
+  await social.page.waitForSelector('.md-lb img', { timeout: 5000 });
+  await sleep(400);
+  ok(/Jane Doe/.test(await text(social.page, '.md-lb__who')) && !(await social.page.$('.md-lb__who input')), 'a headshot found by name shows who it is, with no naming box for them');
+  await social.page.keyboard.press('Escape');
+  await sleep(300);
   await shot(social.page, '10-social-album.png', { full: false });
   await axe(social.page, 'their page');
   // From the team, theirs: everything the team sent (the stranger's was let through), no address or number
@@ -731,6 +802,18 @@ await section('A phone', async () => {
   await phone.page.keyboard.press('Enter');
   await waitResults(phone.page);
   await shot(phone.page, '12-phone-search.png', { full: false });
+  // Staff naming who's in a headshot on a phone: the box fits under the photo
+  const staffPhone = await open('/admin/media/', { width: 390, height: 844 });
+  await staffPhone.page.waitForSelector('.md-grid', { timeout: 20000 });
+  await typeSearch(staffPhone.page, 'headshot');
+  await staffPhone.page.keyboard.press('Enter');
+  await waitResults(staffPhone.page);
+  await staffPhone.page.click('.md-pgrid .md-tile__open');
+  await staffPhone.page.waitForSelector('.md-lb__who input', { timeout: 5000 });
+  await sleep(500);
+  const box = await staffPhone.page.$eval('.md-lb__who', (e) => { const r = e.getBoundingClientRect(); return { left: r.left, right: r.right, bottom: r.bottom, w: document.documentElement.clientWidth, h: innerHeight }; });
+  ok(box.left >= 0 && box.right <= box.w && box.bottom <= box.h, `the naming box fits a phone (${JSON.stringify(box)})`);
+  await shot(staffPhone.page, '14-phone-naming.png', { full: false });
 });
 
 await browser.close();

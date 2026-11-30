@@ -41,6 +41,7 @@ import { maybeSortPhotos } from './_photo-stages.js';
 import { maybeRunPastPhotos } from './_past-photos.js';
 import { maybeRunPastPapers } from './_past-papers.js';
 import { maybeRunMediaIndex } from './_media-index.js';
+import { maybeNameInDrive } from './_drive-names.js';
 import { describeSome } from './_media-describe.js';
 import { buildVocab } from './_media-search.js';
 import { maybeRunInbox } from './_media-inbox.js';
@@ -166,6 +167,8 @@ export async function onRequestPost(context) {
     // Admin → Photos & Videos: every photo and video (website, Stream, the Drive archive, JobTread, YouTube) kept in one
     // index, a step a minute; then photos described for search and Before photos checked for an address (see _media-index.js)
     context.waitUntil(maybeRunMediaIndex(env, { deadline, describe: describeSome, vocab: buildVocab }));
+    // Headshots renamed in Google Drive to say who's in them, ten a minute (see _drive-names.js)
+    context.waitUntil(maybeNameInDrive(env, { deadline }));
     // Photos & Videos' intake: an email to photos@ the site didn't hear about, or one that failed, taken in (see _media-inbox.js)
     context.waitUntil(maybeRunInbox(env, { deadline }));
     // Every 2 minutes: the next files on JobTread's old tags moved onto the new ones (see _tag-moves.js)

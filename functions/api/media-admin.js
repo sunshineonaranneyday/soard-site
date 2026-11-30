@@ -26,12 +26,16 @@
  *      { act: 'move', ids, album }                                             sent-in files to another album
  *      { act: 'setup-text-number' }                                            SOARD Photos' own number (Twilio; costs a month)
  *      { act: 'replies', on }                                                  answer each sender (once Peter has approved the words)
+ * GET ?names=1                      → staff only: { names } the naming box's suggestions (People, then names given already)
+ * POST { act: 'name-people', id, names }                                       staff say who's in a photo or video
+ *                                     (Peter, Nov 30 2026: "Yes, make them searchable by name") → { id, people, auto }
  */
 
 import { loadBroadcasts, loadReveals, loadAlbum, loadAllAlbums, albumVideo } from './_media.js';
 import { buildActivity, isUid, RECENT_DAYS } from '../../public/admin/media-shared.js';
 import { search, albumItems, albumCounts, itemFor, itemOut, VISIBLE_SQL } from './_media-search.js';
-import { indexFacts, ensureMediaIndex, libName } from './_media-index.js';
+import { indexFacts, ensureMediaIndex, libName, knownNames, setPeople } from './_media-index.js';
+import { driveNamesFacts } from './_drive-names.js';
 import { listPeople, addPerson, removePerson, sawPerson, MEDIA_PAGE } from './_media-people.js';
 import { syncBoardAccess, accessStatus } from './_board-access.js';
 import { logAudit } from './_audit.js';
@@ -145,7 +149,9 @@ async function home(env, context) {
     await sawPerson(env.DB, me.email).catch(() => {});
     return ok({ me, activity, albums: cards, totals, team });
   }
-  const [facts, people, access] = await Promise.all([indexFacts(env.DB), listPeople(env.DB), accessStatus(env).catch(() => null)]);
+  const [facts, people, access, driveNames] = await Promise.all([indexFacts(env.DB), listPeople(env.DB), accessStatus(env).catch(() => null), driveNamesFacts(env).catch(() => null)]);
+  // (headshots renamed in Google Drive to say who's in them, or the account to add for it: ./_drive-names.js)
+  if (driveNames) facts.driveNames = driveNames;
   // (Send photos in shows once its bucket and the email Worker that makes photos' copies are bound: ./_media-inbox.js)
   const inbox = { ready: !!(env.MEDIA_FILES && env.MEDIA_WORKER) };
   return ok({ me, activity, albums: cards, totals, facts, people, inbox, team, access: access ? { ok: !!access.ok, attached: !!access.attached, configured: !!access.configured, error: access.error || null } : null, page: MEDIA_PAGE });
@@ -210,7 +216,7 @@ export async function teamFeed(DB, { staff = false, offset = 0, limit = 12 } = {
   const total = count?.n || 0;
   return { messages, total, next: offset + msgs.length < total ? offset + msgs.length : null };
 }
-const ITEM_COLS = 'id, source, kind, album, album_name, name, path, stage, taken_at, added_at, size, width, height, seconds, ref, title, alt, description, gate, why, check_state, check_why, extra';
+const ITEM_COLS = 'id, source, kind, album, album_name, name, path, stage, taken_at, added_at, size, width, height, seconds, ref, title, alt, description, gate, why, check_state, check_why, extra, who, people';
 // The album a message went to, by the name its files carry
 const libNameOr = (items, key) => items.find((i) => i.album === key)?.albumName || libName(key);
 
@@ -275,6 +281,10 @@ export async function onRequestGet(context) {
       return ok(await search(env.DB, String(q.get('search') || '').slice(0, 200), { filters, sort, offset, limit: 60, staff }));
     }
     if (q.has('team')) return ok(await teamFeed(env.DB, { staff, offset: Math.max(0, Math.min(5000, Number(q.get('offset')) || 0)) }));
+    if (q.has('names')) {
+      if (!staff) return fail('Only staff name who’s in a photo', 403);
+      return ok({ names: await knownNames(env.DB) });
+    }
     if (q.has('inbox')) {
       if (!staff) return fail('Only staff see what’s sent in', 403);
       const [settings, senders, messages, text] = await Promise.all([readSettings(env.DB), listSenders(env.DB), listMessages(env.DB), textNumberStatus(env).catch(() => ({ set: false }))]);
@@ -341,6 +351,12 @@ export async function onRequestPost(context) {
       const n = await moveItems(env.DB, ids, String(b.album || ''));
       await audit(`${n} sent-in file${n === 1 ? '' : 's'} moved to ${b.album}`);
       return ok({ moved: n });
+    }
+    if (b.act === 'name-people') {
+      const id = String(b.id || '').slice(0, 300);
+      const out = await setPeople(env.DB, id, b.names, { by });
+      await logAudit(env.DB, { userEmail: by, action: 'updated', entityType: 'media', entitySlug: id, entityName: `Who’s in it: ${out.people.join(', ') || 'nobody named'}`.slice(0, 240), gitStatus: 'ok' }).catch(() => {});
+      return ok(out);
     }
     if (b.act === 'setup-text-number') {
       const settings = await setupTextNumber(env, { by });

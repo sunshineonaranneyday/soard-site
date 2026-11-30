@@ -30,6 +30,16 @@
  * applicants' photos, the anniversary book's pages, board papers, rehearsal
  * recordings.
  *
+ * Who's in it (Peter, Nov 30 2026, of the Drive's headshots: "are headshots
+ * tagged and searchable???", then "Yes, make them searchable by name"): a row
+ * says who's in it when something sure says so (whoOf): the website's photo of
+ * someone on People, a file named for someone on People ("JaneDoe.JPG"),
+ * a headshot in the Drive that's the same camera frame as someone's website
+ * photo ("DSC_0004-Edit.jpg"). Staff name the rest, or correct these, in
+ * Photos & Videos (setPeople); their names are kept through every pass. The
+ * describer never writes names: these are the only names a photo gets.
+ * Headshots are described first (prio 1).
+ *
  * Kept by the heartbeat (maybeRunMediaIndex, a turn a minute): the website's
  * images, Stream and YouTube are read whole in one turn every couple of hours;
  * the Drive and JobTread a page or a few jobs a turn, every day or so. A row
@@ -56,16 +66,24 @@ export const SCHEMA = [
     size INTEGER, width INTEGER, height INTEGER, seconds REAL, mime TEXT, ref TEXT, title TEXT,
     alt TEXT, description TEXT, tags TEXT, base TEXT, words TEXT, gate TEXT NOT NULL DEFAULT 'open', why TEXT,
     check_state TEXT, check_why TEXT, described_at TEXT, checked_at TEXT, tries INTEGER NOT NULL DEFAULT 0, extra TEXT,
-    prio INTEGER NOT NULL DEFAULT 5, hash TEXT, seen TEXT, updated_at TEXT NOT NULL)`,
+    prio INTEGER NOT NULL DEFAULT 5, hash TEXT, seen TEXT, updated_at TEXT NOT NULL,
+    who TEXT, people TEXT, people_by TEXT, people_at TEXT)`,
   'CREATE INDEX IF NOT EXISTS media_items_album ON media_items (album)',
   'CREATE INDEX IF NOT EXISTS media_items_source ON media_items (source, seen)',
   'CREATE INDEX IF NOT EXISTS media_items_todo ON media_items (described_at, prio)',
   'CREATE TABLE IF NOT EXISTS media_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
 ];
+// Who's in it (Nov 30 2026): who, the names the index found (JSON list); people, the names staff gave (JSON list, [] for
+// nobody; NULL: the index's own), with who gave them and when
+const ADDED = ['who TEXT', 'people TEXT', 'people_by TEXT', 'people_at TEXT'];
 const _ready = new WeakSet();
 export async function ensureMediaIndex(DB) {
   if (_ready.has(DB)) return;
   await DB.batch(SCHEMA.map((s) => DB.prepare(s)));
+  const have = await DB.prepare('PRAGMA table_info(media_items)').all().then((r) => new Set((r.results || []).map((c) => c.name)), () => new Set());
+  for (const col of ADDED.filter((c) => !have.has(c.split(' ')[0]))) {
+    try { await DB.prepare(`ALTER TABLE media_items ADD COLUMN ${col}`).run(); } catch { /* already there */ }
+  }
   _ready.add(DB);
 }
 export async function getState(DB, key) {
@@ -90,7 +108,135 @@ export function norm(s) {
 }
 /** A file name's words worth searching: IMG_4821.HEIC and CompanyCam 2101160340 say nothing */
 const NOISE = /^(img|dsc|dscn|dscf|pxl|mvimg|vid|mov|final|photo|photos|image|copy|edited|edit|companycam|screenshot|untitled|jpe?g|png|heic|heif|mp4|mov|raw|dng|cr2|nef|arw|\d+|[a-f0-9]{12,})$/;
-export const nameWords = (name) => norm(String(name || '').replace(/\.[a-z0-9]{2,5}$/i, '')).split(' ').filter((w) => w.length > 1 && !NOISE.test(w)).join(' ');
+// (words run together are words: "JaneDoe" is Jane Doe, "AvaReveal" Ava Reveal; never a camera's CompanyCam, and
+// McDonald and iOS stay whole)
+const apart = (s) => s.replace(/[\p{L}\p{N}]+/gu, (t) => (NOISE.test(t.toLowerCase()) ? t : t.replace(/(\p{Ll}{2,})(?=\p{Lu})/gu, '$1 ')));
+export const nameWords = (name) => norm(apart(String(name || '').replace(/\.[a-z0-9]{2,5}$/i, ''))).split(' ').filter((w) => w.length > 1 && !NOISE.test(w)).join(' ');
+
+// ─── Who's in it ────────────────────────────────────────────────────
+
+const listOf = (s) => {
+  if (s == null || s === '') return [];
+  try { const v = JSON.parse(s); return Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim()) : []; } catch { return []; }
+};
+/** Who's in a row: the names staff gave it, else the ones the index found */
+export const namesOf = (row) => (row?.people != null ? listOf(row.people) : listOf(row?.who));
+/** The words a row is found by: where it is and what it's called, who's in it, what the describer saw */
+export const wordsOf = (row) => [row.base, norm(namesOf(row).join(' ')), norm(row.description || ''), row.tags || ''].filter(Boolean).join(' ');
+
+/** A headshot: in a Headshots or board photos folder or named one, or a website photo of someone on People (its team folder) */
+export const isHeadshot = (item) => /head ?shots?|\bboard (of directors )?photos\b/i.test(`${item.path || ''} ${item.name || ''}`) || (item.source === 'site' && /^img:team\//.test(String(item.id)));
+
+/**
+ * A camera frame's key, the same in every copy of it: "DSC_0004-Edit-1.jpg", "DSC_0004-Edit.jpeg" and "DSC_0004.JPG" are
+ * all dsc 0004. Null for a name that isn't a camera's.
+ */
+export function frameKey(name) {
+  const m = String(name || '').match(/^_?(dsc|dscn|dscf|img|mg|pxl)[ _-]?(\d{3,})(?!\d)/i);
+  return m ? `${m[1].toLowerCase()} ${m[2]}` : null;
+}
+/** A team folder's slug as a name ("jane-doe" → Jane Doe), when it reads as one */
+const slugName = (slug) => (/^[a-z]+(-[a-z]+){1,3}$/.test(slug || '') ? slug.split('-').map((w) => w[0].toUpperCase() + w.slice(1)).join(' ') : null);
+
+/**
+ * What names a row, from People (the team table: everyone on Team, the board and the Advisory Board) and the website's
+ * photos of them: { people: [{ name, words }], teamPhoto: row id → name, bySlug, shots: frame key → name }
+ */
+export function namesContext(teamRows = [], teamFiles = []) {
+  const people = [];
+  const teamPhoto = new Map();
+  const bySlug = new Map();
+  for (const r of teamRows) {
+    const d = parse(r.data);
+    const name = String(d.name || '').replace(/\s+/g, ' ').trim();
+    if (!name) continue;
+    // (a one-word name would name every file that has the word: only first and last names together)
+    const words = nameWords(name);
+    people.push({ name, words: words.includes(' ') ? words : '' });
+    bySlug.set(r.slug, name);
+    const id = cfIdOf(d.photo);
+    if (id) teamPhoto.set(`img:${id}`, name);
+  }
+  // The website's photo of someone, by the camera frame it was: the same frame in the Drive's headshots is them. A frame
+  // two people's photos share says nothing
+  const shots = new Map();
+  for (const f of teamFiles) {
+    const who = teamPhoto.get(f.id) || bySlug.get((String(f.id).match(/^img:team\/([^/]+)/) || [])[1]);
+    const key = frameKey(f.name);
+    if (who && key) shots.set(key, shots.has(key) && shots.get(key) !== who ? null : who);
+  }
+  return { people, teamPhoto, bySlug, shots };
+}
+
+/**
+ * Who's in a row, when something sure says so → JSON list of names, or null:
+ *   - the website's photo of someone on People (their photo now, or one in their team folder)
+ *   - a file whose name has someone's first and last name ("JaneDoe.JPG", "Pat_Lee.png"), never a logo
+ *   - a Drive headshot that's the same camera frame as someone's website photo
+ */
+export function whoOf(item, ctx) {
+  const n = ctx?.names;
+  if (!n) return null;
+  const out = [];
+  const add = (x) => { if (x && !out.includes(x)) out.push(x); };
+  if (item.source === 'site') {
+    add(n.teamPhoto.get(item.id));
+    const slug = (String(item.id).match(/^img:team\/([^/]+)/) || [])[1];
+    if (slug && !out.length) add(n.bySlug.get(slug) || slugName(slug));
+  }
+  // (a logo named for someone's company isn't them: "Pat Lee Media Logo.jpg")
+  const words = item.album === 'lib:logos' || /logo/i.test(`${item.path || ''} ${item.name || ''}`) ? '' : ` ${nameWords(item.name)} `;
+  for (const p of n.people) if (p.words && words.includes(` ${p.words} `)) add(p.name);
+  if (item.source === 'drive' && isHeadshot(item)) add(n.shots.get(frameKey(item.name)));
+  return out.length ? JSON.stringify(out) : null;
+}
+
+/** Names as staff typed them: trimmed, each once, People's own spelling when it's someone on People */
+export function cleanNames(names, known = []) {
+  const raw = Array.isArray(names) ? names : String(names ?? '').split(/[,;\n]+/);
+  const canon = new Map(known.map((k) => [norm(k), k]));
+  const out = [];
+  for (const x of raw) {
+    const s = String(x ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!s || !norm(s)) continue;
+    const name = canon.get(norm(s)) || s;
+    if (!out.some((o) => norm(o) === norm(name))) out.push(name);
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
+/** Everyone on People, by name (the naming box's suggestions) */
+export async function peopleNames(DB) {
+  const r = await DB.prepare('SELECT data FROM team').all().catch(() => null);
+  return [...new Set((r?.results || []).map((x) => String(parse(x.data).name || '').replace(/\s+/g, ' ').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+}
+
+/** The names the naming box suggests: People, then anyone staff have named already */
+export async function knownNames(DB) {
+  await ensureMediaIndex(DB);
+  const team = await peopleNames(DB);
+  const r = await DB.prepare('SELECT DISTINCT people FROM media_items WHERE people IS NOT NULL AND people <> \'[]\' LIMIT 1000').all().catch(() => null);
+  const named = [...new Set((r?.results || []).flatMap((x) => listOf(x.people)))].filter((n) => !team.includes(n)).sort((a, b) => a.localeCompare(b));
+  return [...team, ...named];
+}
+
+/**
+ * Staff say who's in a photo or video → { id, people, auto }. The index's own names typed back are the index's again
+ * (followed as People changes); anything else is kept as staff gave it, [] for nobody, through every pass.
+ */
+export async function setPeople(DB, id, names, { by = null, now = Date.now() } = {}) {
+  await ensureMediaIndex(DB);
+  const row = await DB.prepare('SELECT id, base, who, description, tags FROM media_items WHERE id = ?').bind(String(id || '')).first();
+  if (!row) throw Object.assign(new Error('That photo isn’t in the index'), { status: 404 });
+  const clean = cleanNames(names, await peopleNames(DB));
+  const auto = listOf(row.who);
+  const same = clean.length === auto.length && clean.every((x, i) => x === auto[i]);
+  const people = same ? null : JSON.stringify(clean);
+  await DB.prepare('UPDATE media_items SET people = ?, people_by = ?, people_at = ?, words = ?, updated_at = ? WHERE id = ?')
+    .bind(people, people == null ? null : by, people == null ? null : iso(now), wordsOf({ ...row, people }), iso(now), row.id).run();
+  return { id: row.id, people: namesOf({ ...row, people }), auto: people == null };
+}
 
 const SOURCE_WORDS = { site: 'website', stream: 'video', drive: 'archive drive', jobtread: 'jobtread', youtube: 'youtube video', inbox: 'sent in team' };
 /** The words a row is found by, before any AI description: its album, its stage and where it is */
@@ -144,10 +290,12 @@ export const libName = (key) => LIB_NAMES[key] || (key.startsWith('lib:gallery-'
  */
 export async function loadContext(DB) {
   const rows = async (sql) => { try { return (await DB.prepare(sql).all()).results || []; } catch { return []; } };
-  const [kidRows, eventRows, projectRows, bcRows, pastRows] = await Promise.all([
+  const [kidRows, eventRows, projectRows, bcRows, pastRows, teamRows, teamFiles] = await Promise.all([
     rows('SELECT slug, data FROM kids'), rows('SELECT slug, data FROM events'), rows('SELECT slug, data FROM community'),
     rows('SELECT id, kid_slug, kid_name, live_at, ended_at, live_video_uid, replay_uid, fb_permalink, data FROM broadcasts WHERE live_at IS NOT NULL'),
     rows("SELECT key, kind, slug, folder, close_on, close_how, job_id, made_by FROM past_jobs"),
+    // Who's in it: People, and the website's photos of them as the index has them (their file names)
+    rows('SELECT slug, data FROM team'), rows("SELECT id, name FROM media_items WHERE source = 'site' AND id LIKE 'img:team/%'"),
   ]);
   const { broadcastOf } = await import('./_media.js');
   const broadcasts = bcRows.map(broadcastOf).filter((b) => !b.test);
@@ -179,10 +327,12 @@ export async function loadContext(DB) {
   const pastJobs = new Set(pastRows.filter((r) => r.job_id).map((r) => r.job_id));
   const eventOfGallery = new Map();
   for (const r of eventRows) { const e = parse(r.data); for (const p of e.photos || []) if (/^gallery\//.test(p.id || '')) eventOfGallery.set(p.id, `event:${r.slug}`); }
-  return { albums, curated, streamRef, plans, records, kids, past, pastJobs, broadcasts, eventOfGallery };
+  return { albums, curated, streamRef, plans, records, kids, past, pastJobs, broadcasts, eventOfGallery, names: namesContext(teamRows, teamFiles) };
 }
 
-const albumOfKey = (ctx, key) => ctx.albums.get(key) || (key ? { key, name: libName(key), public: !/^jt:/.test(key) } : null);
+/** A library folder's own words, beyond its name */
+const LIB_WORDS = { 'lib:team': 'headshot portrait' };
+const albumOfKey = (ctx, key) => ctx.albums.get(key) || (key ? { key, name: libName(key), public: !/^jt:/.test(key), kindWord: LIB_WORDS[key] } : null);
 
 // ─── The website's images ───────────────────────────────────────────
 
@@ -218,7 +368,7 @@ export function siteItem(img, ctx) {
     // (a finished makeover's page photos are its reveal's: After; a kid's still being built, the family's portraits: none)
     stage: shown?.role === 'pair-before' || shown?.role === 'before' ? 'Before' : shown?.role === 'pair-after' || (shown?.role === 'photo' && ctx.albums.get(shown.album)?.finished) ? 'After' : null,
     taken_at: null, added_at: img.uploaded || (at ? iso(at) : null), size: null, width: null, height: null, seconds: null, mime: 'image/jpeg',
-    ref: null, title: null, alt: shown?.alt || null, gate, why, prio: shown ? (shown.alt ? 9 : 1) : 4,
+    ref: null, title: null, alt: shown?.alt || null, gate, why, prio: shown ? (shown.alt ? 9 : 1) : top === 'team' ? 1 : 4,
   };
 }
 
@@ -403,7 +553,8 @@ export function driveItem(f, path, ctx) {
     seconds: f.videoMediaMetadata?.durationMillis ? Math.round(f.videoMediaMetadata.durationMillis / 1000) : null,
     mime: f.mimeType, ref: null, title: null, alt: null, gate,
     why: priv ? 'In a folder about home visits, applications or papers' : gate === 'staff' ? 'A Before or unsorted video' : null,
-    prio: gate === 'check' ? 2 : stage === 'After' ? 3 : 5,
+    // (headshots first: Peter, Nov 30 2026)
+    prio: kind === 'photo' && isHeadshot({ path, name: f.name }) ? 1 : gate === 'check' ? 2 : stage === 'After' ? 3 : 5,
   };
 }
 
@@ -461,19 +612,24 @@ export function jtItem(f, job, album, stageGuess = null) {
 
 // ─── Writing ────────────────────────────────────────────────────────
 
-const COLS = ['id', 'source', 'kind', 'album', 'album_name', 'name', 'path', 'stage', 'taken_at', 'added_at', 'size', 'width', 'height', 'seconds', 'mime', 'ref', 'title', 'alt', 'base', 'gate', 'why', 'prio', 'extra'];
-/** A short fingerprint of everything a listing says about a row: unchanged rows aren't written again */
+const COLS = ['id', 'source', 'kind', 'album', 'album_name', 'name', 'path', 'stage', 'taken_at', 'added_at', 'size', 'width', 'height', 'seconds', 'mime', 'ref', 'title', 'alt', 'base', 'gate', 'why', 'prio', 'extra', 'who'];
+/**
+ * A short fingerprint of everything a listing says about a row: unchanged rows aren't written again. (Who's in it
+ * counts only when there's someone: the 80,000 rows without anyone kept the fingerprints they had before it, Nov 30
+ * 2026, so the website's 16,000 images weren't all written again in one turn)
+ */
 export function hashOf(item) {
-  const s = COLS.map((c) => item[c] ?? '').join('\u0001');
+  const s = COLS.filter((c) => c !== 'who' || item.who).map((c) => item[c] ?? '').join('\u0001');
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
   return (h >>> 0).toString(36);
 }
-/** The row as written: its album's name and the words it's found by */
+/** The row as written: its album's name, the words it's found by, who's in it */
 export function finish(item, ctx) {
   const album = albumOfKey(ctx, item.album);
   const out = { ...item, album_name: album?.name || null };
   out.base = baseWords(item, album);
+  out.who = whoOf(item, ctx);
   return out;
 }
 
@@ -486,7 +642,7 @@ export async function writeItems(DB, items, { pass = null, now = Date.now() } = 
   const have = new Map();
   for (let i = 0; i < items.length; i += 90) {
     const ids = items.slice(i, i + 90).map((x) => x.id);
-    const r = await DB.prepare(`SELECT id, hash, description, tags FROM media_items WHERE id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all();
+    const r = await DB.prepare(`SELECT id, hash, description, tags, people FROM media_items WHERE id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all();
     for (const row of r.results || []) have.set(row.id, row);
   }
   const stmts = [];
@@ -497,7 +653,7 @@ export async function writeItems(DB, items, { pass = null, now = Date.now() } = 
     const was = have.get(it.id);
     if (was && was.hash === hash) { if (pass) seenIds.push(it.id); continue; }
     wrote++;
-    const words = [it.base, norm(was?.description || ''), was?.tags || ''].filter(Boolean).join(' ');
+    const words = wordsOf({ base: it.base, who: it.who, people: was?.people, description: was?.description, tags: was?.tags });
     // An alt text from the page is the description; a photo without one waits for the describer
     const described = it.alt && it.source === 'site' ? iso(now) : null;
     stmts.push(DB.prepare(`INSERT INTO media_items (${COLS.join(', ')}, words, hash, seen, updated_at, described_at) VALUES (${COLS.map(() => '?').join(', ')}, ?, ?, ?, ?, ?)

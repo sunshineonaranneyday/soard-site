@@ -30,7 +30,7 @@ import { SCREEN_MODEL, screenPhoto, AiDown, Refused } from './_photo-screen.js';
 import { viaGateway, aiCapped } from './_ai.js';
 import { answerOf } from './_vendor-read.js';
 import { driveToken } from './_past-photos.js';
-import { norm, ensureMediaIndex } from './_media-index.js';
+import { norm, ensureMediaIndex, wordsOf } from './_media-index.js';
 import { CF_HASH } from '../../public/admin/media-shared.js';
 import { previewKey } from '../../workers/media-inbox/src/previews.js';
 
@@ -117,7 +117,7 @@ export async function describePicture(env, pic) {
 
 /** The photos that still need words or the check, most wanted first */
 export async function todo(DB, limit) {
-  const r = await DB.prepare(`SELECT id, source, kind, gate, ref, base, description, tags, described_at, check_state, tries FROM media_items
+  const r = await DB.prepare(`SELECT id, source, kind, gate, ref, base, who, people, description, tags, described_at, check_state, tries FROM media_items
     WHERE kind = 'photo' AND tries < ? AND (described_at IS NULL OR (gate = 'check' AND check_state IS NULL))
     ORDER BY prio, added_at DESC LIMIT ?`).bind(MAX_TRIES, limit).all();
   return r.results || [];
@@ -146,7 +146,7 @@ export async function describeOne(env, row, { fetchImpl = fetch, now = Date.now(
     return { id: row.id, error: 'nothing read' };
   }
   const description = set.description ?? row.description;
-  const words = [row.base, norm(description || ''), set.tags ?? row.tags ?? ''].filter(Boolean).join(' ');
+  const words = wordsOf({ ...row, description, tags: set.tags ?? row.tags });
   const cols = Object.keys(set);
   await DB.prepare(`UPDATE media_items SET ${cols.map((c) => `${c} = ?`).join(', ')}, words = ? WHERE id = ?`).bind(...cols.map((c) => set[c]), words, row.id).run();
   return { id: row.id, ...set };

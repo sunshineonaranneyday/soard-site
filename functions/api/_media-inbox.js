@@ -65,7 +65,7 @@ import { STAFF_DOMAIN } from './_board-roles.js';
 import { accessToken } from './_google-calendar.js';
 import { DRIVE_READ_SCOPE } from './_drive-search.js';
 import { guessFromName, jpegFacts, heicExifPlace, heicExifFacts, movieSpot, homesAt } from '../../public/admin/kid-guess.js';
-import { ensureMediaIndex, writeItems, finish, loadContext, kindOf, norm, libName } from './_media-index.js';
+import { ensureMediaIndex, writeItems, finish, loadContext, kindOf, norm, libName, wordsOf } from './_media-index.js';
 import { STREAM_CODE } from '../../public/admin/media-shared.js';
 import { previewKey } from '../../workers/media-inbox/src/previews.js';
 import { cleanPatches, packPatches, bucketReader } from './_media-clean.js';
@@ -131,7 +131,7 @@ async function nameMessage(DB, messageId, name) {
   for (const r of (await DB.prepare("SELECT * FROM media_items WHERE source = 'inbox' AND json_extract(extra, '$.message') = ?").bind(messageId).all()).results || []) {
     const extra = { ...parse(r.extra || '{}'), from: shown, channel: by };
     const base = finish({ ...r, title: `From ${shown}`, path: by === 'email' ? 'Emailed in' : 'Texted in', extra: JSON.stringify(extra) }, ctx).base;
-    const words = [base, norm(r.description || ''), r.tags || ''].filter(Boolean).join(' ');
+    const words = wordsOf({ ...r, base });
     await DB.prepare('UPDATE media_items SET title = ?, path = ?, extra = ?, base = ?, words = ?, hash = NULL, updated_at = ? WHERE id = ?')
       .bind(`From ${shown}`, by === 'email' ? 'Emailed in' : 'Texted in', JSON.stringify(extra), base, words, iso(), r.id).run();
   }
@@ -690,7 +690,7 @@ export async function moveItems(DB, ids, album, { open = false } = {}) {
     if (!r) continue;
     const gate = open ? 'open' : r.gate;
     const base = finish({ ...r, album, gate, why: open ? null : r.why }, ctx).base;
-    const words = [base, norm(r.description || ''), r.tags || ''].filter(Boolean).join(' ');
+    const words = wordsOf({ ...r, base });
     await DB.prepare('UPDATE media_items SET album = ?, album_name = ?, gate = ?, why = ?, base = ?, words = ?, hash = NULL, updated_at = ? WHERE id = ?')
       .bind(album, a?.name || libName(album), gate, open ? null : r.why, base, words, iso(), id).run();
     n++;
