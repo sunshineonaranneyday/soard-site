@@ -452,6 +452,18 @@ try {
       let now = await site(m.id);
       ok(now.minutes === 'approved' && now.sections[1].items[1].notes === V45, `the site: approved, “forty-five” (${now.minutes}, ${now.sections[1].items[1].notes})`);
       await shot(A, `l2-twotab-${width}`);
+      // (round 16 polish: the Board sees it switch in Every file, and its siblings, each label on one line while there's
+      // room, measured: its height against one line of its font, and what's in its row beside it)
+      const seenSwitches = await A.evaluate(() => [...document.querySelectorAll('.bf-seen')].map((b) => {
+        const t = b.querySelector('.bf-seen__t');
+        const r = t.getBoundingClientRect();
+        const line = parseFloat(getComputedStyle(t).lineHeight) || parseFloat(getComputedStyle(t).fontSize) * 1.3;
+        const row = b.closest('.bf-file')?.getBoundingClientRect();
+        return { label: t.textContent.trim(), lines: Math.round(r.height / line), right: Math.round(b.getBoundingClientRect().right), rowRight: row ? Math.round(row.right) : 0 };
+      }));
+      ok(seenSwitches.length > 0 && seenSwitches.every((x) => x.lines === 1 && x.right <= x.rowRight), `the Board sees it switch’s label on one line, inside its row (${JSON.stringify(seenSwitches)})`);
+      await A.evaluate(() => document.querySelector('.bf-seen')?.scrollIntoView({ block: 'center' }));
+      await shot(A, `l2-seen-${width}`);
       // a private note on the same item still saves
       await A.evaluate(() => { const x = [...document.querySelectorAll('.bd-menu > summary')].find((e) => (e.getAttribute('aria-label') || '') === 'More for The 2027 budget'); x?.scrollIntoView({ block: 'center' }); x?.click(); });
       await sleep(400);

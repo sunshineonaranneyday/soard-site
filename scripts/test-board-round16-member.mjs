@@ -648,6 +648,8 @@ const READS = {
 const WORDS = (await import('../public/admin/board/unread.js')).UNREAD_WORDS;
 const PLACE = (await import('../public/admin/board/unread.js')).UNREAD_PLACE;
 const SAVE_WORDS = /see what was saved/i;
+/* r16: beside Try again the words end at what happened, the button doing the rest (round 16 polish) */
+const TRY_WORDS = 'The makeovers couldn’t load just now.';
 /** What a route draws, as a person reads it: its lines (folds open, clock times masked), what says it couldn't load */
 const look = (p, sel = 'main') => p.evaluate((sel) => {
   for (const d of document.querySelectorAll('main details:not([open])')) d.open = true;
@@ -687,11 +689,11 @@ try {
   // ─── M2: Makeovers reads its own parts again ───
   await step('M2: Makeovers’ own reads failing, then over: back on the tab after ten seconds it reads them again, and is as it is with nothing failing', async () => {
     const CASES = [
-      ['applicants', '#/families', [[SAM, 1280], [MARIA, 390]], (F) => F.lines.some((l) => l === WORDS.projects)],
-      ['applicants', '#/families/acctIris01', [[MARIA, 390], [MARIA, 1280]], (F) => F.lines.some((l) => l === WORDS.projects) && F.lines.includes('That family didn’t open')],
+      ['applicants', '#/families', [[SAM, 1280], [MARIA, 390]], (F) => F.lines.some((l) => l === TRY_WORDS)],
+      ['applicants', '#/families/acctIris01', [[MARIA, 390], [MARIA, 1280]], (F) => F.lines.some((l) => l === TRY_WORDS) && F.lines.includes('That family didn’t open')],
       ['projects', '#/families', [[SAM, 390], [SAM, 1280]], (F) => F.lines.some((l) => /JobTread can’t be reached right now/.test(l))],
       ['scores', '#/families/list', [[SAM, 390], [SAM, 1280]], (F) => F.said.some(([x]) => x === 'scores')],
-      ['applicants', '#/', [[SAM, 1280], [MARIA, 390]], (F) => F.lines.some((l) => l.startsWith(WORDS.projects))],
+      ['applicants', '#/', [[SAM, 1280], [MARIA, 390]], (F) => F.lines.some((l) => l.startsWith(TRY_WORDS))],
     ];
     for (const [read, hash, widths, failing] of CASES) {
       for (const [who, w] of widths) {
@@ -741,7 +743,7 @@ try {
       const problems = [];
       if (raw.status !== 503 || rawBody.error !== WORDS.projects) problems.push(`the route answered ${raw.status} ${say(rawBody)}`);
       if (F.lines.some((l) => SAVE_WORDS.test(l))) problems.push(`a save’s words: ${say(F.lines.filter((l) => SAVE_WORDS.test(l)))}`);
-      if (!F.lines.includes(WORDS.projects)) problems.push(`no look’s words: ${say(F.lines.slice(0, 10))}`);
+      if (!F.lines.includes(TRY_WORDS) || F.lines.some((l) => /Reload in a moment/.test(l))) problems.push(`no look’s words, ending at what happened: ${say(F.lines.slice(0, 10))}`);
       if (F.tries !== 1) problems.push(`Try again offered ${F.tries} times`);
       if (lostLines(C, B).length || newLines(C, B).length) problems.push(`after Try again, not as with nothing failing: gone ${say(lostLines(C, B).slice(0, 5))}, new ${say(newLines(C, B).slice(0, 5))}`);
       if (F.sideways > 0) problems.push(`${F.sideways}px sideways`);
@@ -1029,16 +1031,74 @@ try {
       if (!meta.board) problems.push('Home’s Makeovers board is gone');
       for (const [name, L] of [['Home', home], ['Makeovers', fam]]) {
         if (!L.lines.includes(NOTE)) problems.push(`${name} doesn’t say Makeovers’ words`);
-        if (!L.said.some(([x, t]) => x === 'projects' && t === WORDS.projects)) problems.push(`${name} doesn’t say the makeovers couldn’t load`);
+        /* r16: where the families are drawn, only Makeovers' JobTread sentence, never "The makeovers couldn't load" (polish) */
+        if (L.said.some(([, t]) => t === WORDS.projects)) problems.push(`${name} says the makeovers couldn’t load over the families drawn`);
+        if (L.lines.filter((l) => l === NOTE).length !== 1) problems.push(`${name} says Makeovers’ words ${L.lines.filter((l) => l === NOTE).length} times`);
         if (!L.said.some(([x, t]) => x === 'projects' && t === PLACE['projects:steps'])) problems.push(`${name}’s track counts JobTread’s steps: ${say(L.lines.slice(0, 30))}`);
         if (!L.lines.some((l) => /Iris Example|Jay Example/.test(l))) problems.push(`${name}: the families are gone`);
         if (L.said.some(([x]) => x !== 'projects')) problems.push(`${name}: another part says it couldn’t load: ${say(L.said)}`);
       }
       if (!/couldn’t load just now/i.test(meta.tile)) problems.push(`the Makeovers underway tile, from the projects: “${meta.tile}”`);
-      if (!one.said.some(([x]) => x === 'projects')) problems.push('a family’s page doesn’t say it');
+      if (one.said.some(([, t]) => t === WORDS.projects)) problems.push('a family’s page says the makeovers couldn’t load over their way');
       if (!item.said.some(([x, t]) => x === 'projects' && t === WORDS.projects)) problems.push(`the meeting’s item (JobTread’s projects alone): ${say(item.said)}`);
       if (home.sideways > 0) problems.push(`${home.sideways}px sideways`);
       ok(!problems.length, `M9 ${who16(who)} ${w}: ${problems.length ? problems.join('; ') : `fine (${hits} reads failed; Home’s board drawn, “${NOTE.slice(0, 40)}…”, tile “${meta.tile}”)`}`);
+    }
+  });
+
+  // ─── M10: the polish, measured ───
+  await step('M10: the polish: Home’s JobTread note as far from the board as Makeovers’; the tile’s counts together, the reveal days’ note after them; Try again beside words that end at what happened', async () => {
+    const NOTE = 'JobTread can’t be reached right now, so each family’s step is their application’s.';
+    // (the space from the last note over the board to the board's first column heading)
+    const noteGap = (p, sel) => p.evaluate((sel) => {
+      const root = document.querySelector(sel);
+      const board = root?.querySelector('.lc-board');
+      const head = board?.querySelector('.bk-col__head');
+      const notes = [...(root?.querySelectorAll('.lc-note') || [])].filter((n) => n.compareDocumentPosition(board) & Node.DOCUMENT_POSITION_FOLLOWING);
+      return head && notes.length ? Math.round(head.getBoundingClientRect().top - notes.at(-1).getBoundingClientRect().bottom) : null;
+    }, sel);
+    for (const [who, w] of WIDTHS) {
+      failOnly(READS.projects);
+      const p = await tab(who, w, 900);
+      await open(p, '#/');
+      await sleep(1600);
+      const home = await noteGap(p, '#makeovers');
+      await p.evaluate(() => document.getElementById('makeovers')?.scrollIntoView({ block: 'start' }));
+      await shot(p, `m10-home-jobtread-${w}`);
+      await go(p, '#/families');
+      await sleep(1500);
+      const fam = await noteGap(p, '.bf');
+      await shot(p, `m10-families-jobtread-${w}`);
+      failNone();
+      await close(p);
+      ok(home != null && fam != null && Math.abs(home - fam) <= 2, `M10 ${who16(who)} ${w}: Home’s JobTread note stands ${home}px off the board’s headings, Makeovers’ ${fam}px`);
+      // The tile, the reveal days not read: its counts together, the note after them
+      failOnly(READS.reveals);
+      const q = await tab(who, w, 900);
+      await open(q, '#/');
+      await sleep(1600);
+      const tile = await q.evaluate(() => {
+        const t = [...document.querySelectorAll('.bp-fig')].find((e) => /^Makeovers underway/i.test(e.innerText.trim()));
+        if (!t) return null;
+        const parts = [...t.querySelectorAll('.bp-fig__sub, .bp-fig__note')].map((e) => ({ text: e.innerText.trim(), unread: e.dataset.unread || '', top: Math.round(e.getBoundingClientRect().top) }));
+        return parts;
+      });
+      await q.evaluate(() => document.querySelector('.bp-figs')?.scrollIntoView({ block: 'start' }));
+      await shot(q, `m10-tile-reveals-${w}`);
+      failNone();
+      await close(q);
+      const lostAt = (tile || []).findIndex((x) => x.unread === 'reveals');
+      ok(tile && lostAt === tile.length - 1 && tile.slice(0, lostAt).every((x) => x.top < tile[lostAt].top) && tile.some((x) => /awaiting funding/.test(x.text)), `M10 ${who16(who)} ${w}: the tile’s counts together, the reveal days’ note after them (${say(tile)})`);
+      // Try again beside words that end at what happened
+      failOnly(READS.applicants);
+      const r = await tab(who, w, 900);
+      await open(r, '#/families');
+      await sleep(1500);
+      const words = await r.evaluate(() => [...document.querySelectorAll('main [role="alert"]')].map((e) => e.innerText.replace(/\s+/g, ' ').trim()));
+      await shot(r, `m10-tryagain-${w}`);
+      failNone();
+      await close(r);
+      ok(words.length === 1 && words[0] === 'The makeovers couldn’t load just now. Try again', `M10 ${who16(who)} ${w}: Try again beside “The makeovers couldn’t load just now.” (${say(words)})`);
     }
   });
 
