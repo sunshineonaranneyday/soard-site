@@ -124,9 +124,10 @@ export function kanbanLine(projects) {
 /**
  * A makeover's reveal on its card: the day and time once it's set, else the part of the month, else "date to come"
  * (none while it's awaiting funding: its column says why). `reveals`: numbers.reveals. Also Home's Makeovers card
- * (./lifecycle.js). `lost`: the makeovers not read just now (the reveals, or JobTread's projects that match a card to its
- * reveal; ./unread.js failed(data, 'projects')): no reveal said on the card at all, never "date to come" for a day not
- * known, as the page says in its place that they couldn't load (Board QA round 15)
+ * (./lifecycle.js). `lost`: the reveal days not read just now, or JobTread's projects that match a card to its reveal
+ * (./unread.js failed(data, 'reveals'), failed(data, 'projects')): no reveal said on the card at all, never "date to
+ * come" for a day not known, as the page says in its place that they couldn't load (Board QA round 15; round 16, the
+ * reveal days a part of their own)
  */
 export function revealTag(b, reveals = [], lost = false) {
   if (b.kind === 'community') return html`<span class="bk-card__reveal is-quiet">Community project</span>`;
@@ -139,12 +140,13 @@ export function revealTag(b, reveals = [], lost = false) {
 
 /**
  * The board itself. `reveals` are numbers.reveals (a kid's reveal on their card); `variant` is home, agenda or
- * screen; `links` makes each card open its page (never on the screen).
+ * screen; `links` makes each card open its page (never on the screen). `revealsLost`: the reveal days not read just
+ * now, every card drawn with no day said on it (./revealTag; the item says so beside it, ./unread.js LIVE_BESIDE)
  */
-export function Kanban({ projects, reveals = [], variant = 'home', links = variant !== 'screen' }) {
+export function Kanban({ projects, reveals = [], variant = 'home', links = variant !== 'screen', revealsLost = false }) {
   if (!projects) return html`<p class="bk-none">The makeovers from JobTread aren’t available right now.</p>`;
   const cols = columnsOf(projects);
-  const reveal = (b) => revealTag(b, reveals);
+  const reveal = (b) => revealTag(b, reveals, revealsLost);
   // The screen's cards are wide and short: the crop is that shape, around the face, so nobody's head is cut off
   const photoSize = variant === 'screen' ? 'w=720,h=300,fit=cover,gravity=face' : 'w=560,h=380,fit=cover,gravity=face';
   const card = (b) => {
@@ -261,9 +263,10 @@ export function useFitted(fit, deps) {
  * The makeovers on the meeting's screen: the stages as one track left to right toward the reveal, each with how many
  * and its families under it, photo first and as big as the screen allows. Every card fits without scrolling: the
  * more families, the more rows (one, two or three), and a stage with none is a sliver of the track, not a column.
- * Past what fits at a size the room can read, each stage shows its soonest reveals and "+N more"
+ * Past what fits at a size the room can read, each stage shows its soonest reveals and "+N more". `revealsLost`: the
+ * reveal days not read just now, no day said on a card (never "Date to come"), as ./Kanban
  */
-export function Pipeline({ projects, reveals = [] }) {
+export function Pipeline({ projects, reveals = [], revealsLost = false }) {
   const vw = typeof innerWidth === 'number' ? innerWidth : 1600;
   const vh = typeof innerHeight === 'number' ? innerHeight : 900;
   // (its names and tags measured once it's drawn, and again only when the families or the screen's size change)
@@ -334,6 +337,7 @@ export function Pipeline({ projects, reveals = [] }) {
   const monthOf = (w) => (/^\d{4}-\d{2}$/.test(String(w?.month || '')) ? new Date(`${w.month}-15T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' }) : '');
   const when = (b) => {
     if (b.kind === 'community') return tag('bs-pipe__when is-quiet', 'Community project', 'Community');
+    if (revealsLost) return null;
     const r = revealOf(b);
     // (the day alone on a small card: the reveals slide has its time)
     if (r?.confirmed && r.date) {

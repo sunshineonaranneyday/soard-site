@@ -36,6 +36,9 @@ import { maybeReadGifts } from '../functions/api/_board-gifts.js';
 import { FIELD_JOB_STATUS } from '../functions/api/_reveals.js';
 import { cleanMeeting } from '../public/admin/board-shared.js';
 import { deflateRawSync } from 'node:zlib';
+import { inOneAtlantaDay } from './lib/atlanta-day.mjs';
+
+await inOneAtlantaDay(10); // (a run of up to 10 minutes stays on one day in Atlanta, the day it dates what it makes by)
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const OUT = join(ROOT, 'test-results/board-round15-member/');
@@ -660,7 +663,11 @@ try {
   await step('R1: Makeovers with the reveals not read, then JobTread’s projects in the page’s read: it says so in its place, no card says “Reveal date to come”, every card is there', async () => {
     for (const [read, label] of [['reveals', 'the reveals'], ['projects', 'JobTread’s projects']]) {
       for (const [who, w] of WIDTHS) {
-        await compare(`r1-${read}`, { who, w, hash: '#/families', read: READS[read], part: 'projects', words: WORDS.projects, place: '.bf',
+        /* r16: the reveal days are their own part (Board QA round 16, finding 5): the reveals not read say the reveal days
+           couldn't load, never the makeovers */
+        /* r16: with the page's own read of JobTread's projects not read (the families' read JobTread), Makeovers draws every
+           family and says each card is the family's own, never "The makeovers couldn't load" over them (round 16 polish) */
+        await compare(`r1-${read}`, { who, w, hash: '#/families', read: READS[read], part: read === 'reveals' ? 'reveals' : 'projects', words: read === 'reveals' ? WORDS.reveals : PLACE['projects:cards'], place: '.bf',
           // (what goes: the reveals on the cards; with the projects, the kid pages' names and photos the cards had)
           gone: (l) => /^Reveal /.test(l) || (read === 'projects' && /^(Maya|Leo|M|L|Someone Else|SE)$/.test(l)),
           gained: (l) => read === 'projects' && /^(Maya Example|ME|Leo Example)$/.test(l),

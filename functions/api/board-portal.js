@@ -59,7 +59,7 @@
  * (theirs alone, simulated members) they check in and vote as themselves.
  */
 
-import { portalData, portalWords, setActionDone, signDoc, signWithCopy, noteOpened, boardFiles, ensureSchema, boardIcs, ID, liveView, liveCheckIn, liveVote, saveReport, saveSlideOrder, saveMotion, attachToItem, detachFromItem, listMeetings, saveSettings, errorAnswer, watchPress } from './_board.js';
+import { portalData, portalWords, setActionDone, signDoc, signWithCopy, noteOpened, boardFiles, ensureSchema, boardIcs, ID, liveView, liveCheckIn, liveVote, saveReport, saveSlideOrder, saveMotion, attachToItem, detachFromItem, listMeetings, saveSettings, errorAnswer, watchPress, LOOK_DOWN } from './_board.js';
 import { readBoardWords } from './_board-file-words.js';
 import { isBoardAdmin } from './_board-roles.js';
 import { secretarySends } from './_board-minutes.js';
@@ -92,14 +92,17 @@ const later = async (context, p) => { if (context.waitUntil) context.waitUntil(p
 // (a 503 is ours and in words: a read that decides something didn't answer, so nothing was done, and the page offers Try
 // again: a founder whose check of who runs Board failed is never told the page is for the board. Board QA round 9. Each
 // press says the database not answering in its own words, a program's own error is "Something went wrong": the same
-// answer as Board's, from one place, ./_board.js errorAnswer. Board QA round 13)
-const fromError = (err) => errorAnswer(err);
+// answer as Board's, from one place, ./_board.js errorAnswer. Board QA round 13; a look in its own words, ./pageError)
 // (a press: the database failing in it said in its words by default, never "Something went wrong", so no press is left
 // out. Board QA round 14)
 const pressError = (err) => errorAnswer(err, { press: true });
 // The page's read of People that didn't answer: the sign-in's words with Try again, never a board page with an empty
-// directory or members missing their emails (Board QA round 10)
-const pageError = (err) => (err?.unread && [PEOPLE_DOWN, PEOPLE_DOWN_SENT].includes(err.message) ? fail(SIGN_IN_DOWN, 503) : fromError(err));
+// directory or members missing their emails (Board QA round 10). Any other look (a GET: the page, the families, a
+// family, the meeting as it's held, the secretary's notes, the files' words, a calendar file) that the database didn't
+// answer says so in that look's words, a 503 the page offers Try again for, never a save's words (Board QA round 16)
+const pageError = (err, look = LOOK_DOWN.page) => (err?.unread && [PEOPLE_DOWN, PEOPLE_DOWN_SENT].includes(err.message) ? fail(SIGN_IN_DOWN, 503) : errorAnswer(err, { look }));
+/** Which look a GET is, by its query (./LOOK_DOWN's words) */
+const lookOf = (q) => LOOK_DOWN[['notes', 'words', 'families', 'family', 'live', 'ics'].find((k) => q.has(k)) || 'page'];
 /** The page that sent this was opened by someone else (another sign-in in this browser since), never by them before their own rename */
 const notMe = async (env, as, member) => !!as && !(await sameMember(env.DB, String(as), member.slug));
 
@@ -171,7 +174,7 @@ export async function onRequestGet(context) {
       // (each part whose read failed: the page's, and what's beside it, ../../public/admin/board/unread.js)
       unread: { ...(data.unread || {}), ...extrasUnread, ...(org?.unread ? { facts: true } : {}), ...unread } }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (err) {
-    return pageError(err);
+    return pageError(err, lookOf(new URL(context.request.url).searchParams));
   }
 }
 

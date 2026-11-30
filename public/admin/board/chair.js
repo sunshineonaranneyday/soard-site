@@ -23,7 +23,7 @@ import { meetingName, timeRange, clock, presentersOf, sectionPlan, agendaItems, 
 import { longDate, dayText } from './parts.js';
 import { Report, Motion } from '../board-report.js';
 import { dueText } from './review.js';
-import { failed, CouldntLoad } from './unread.js';
+import { failed, CouldntLoad, beforeTryAgain } from './unread.js';
 
 const html = htm.bind(h);
 const API = '/api/board-portal';
@@ -146,7 +146,7 @@ function NoteBox({ meetingId, itemId, title, note, who, onSaved }) {
   }, []);
   const id = `cr-n-${itemId}`;
   const status = st === 'saving' ? 'Saving…' : st === 'waiting' ? 'Saving in a moment' : st === 'saved' ? (sent.current ? 'Saved' : 'Note taken off') : st
-    ? html`<span class="cr-err" role="alert">Not saved: ${st} <button type="button" class="cr-linkbtn" onClick=${save}>Try again</button></span>` : '';
+    ? html`<span class="cr-err" role="alert">Not saved: ${beforeTryAgain(st)} <button type="button" class="cr-linkbtn" onClick=${save}>Try again</button></span>` : '';
   if (!open) {
     return note?.text
       ? html`<div class="cr-note"><p class="cr-label">Your note</p><p class="cr-note__text">${note.text}</p><button type="button" class="cr-linkbtn" onClick=${() => setOpen(true)}>Change your note</button></div>`

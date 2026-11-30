@@ -34,6 +34,9 @@ import { saveScorecard } from '../functions/api/_applicant-scores.js';
 import { DEFAULT_SERVICE_AREA } from '../functions/api/_application-form.js';
 import { criteriaOf, rubricOfSeason } from '../public/admin/scoring-shared.js';
 import { FIELD_JOB_STATUS } from '../functions/api/_reveals.js';
+import { inOneAtlantaDay } from './lib/atlanta-day.mjs';
+
+await inOneAtlantaDay(10); // (a run of up to 10 minutes stays on one day in Atlanta, the day it dates what it makes by)
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const OUT = process.env.OUT_DIR || join(ROOT, 'test-results/board-family-map/');

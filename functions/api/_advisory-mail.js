@@ -27,7 +27,8 @@
  * the question, because mail scanners open links: a person's press is a POST.
  */
 
-import { sendEmails, sendEmailItems, EMAIL_FROM, SITE_ORIGIN, isEmail } from './_broadcast-notify.js';
+import { sendEmails, sendEmailItems, EMAIL_FROM, SITE_ORIGIN, isEmail, emailConfigured } from './_broadcast-notify.js';
+import { endSentence, andWords, signInNotSent } from '../../public/admin/advisory-words.js';
 import * as shell from './_email-shell.js';
 import { activeAdvisors, peopleRows, privateEmails, readState, boardAdmins, signInWhy, moveStateEntry, readDown, PEOPLE_DOWN, PEOPLE_DOWN_SENT } from './_board-roles.js';
 import { ensureAdvisory, getSettings, INTRO_STATUSES, HOSTED_STATUSES, LINKS_TABLE, askOut, oweStatement, unoweStatement, setIntroStatus, setHosted, ASK_NOT_OUT, CHANGE_DOWN } from './_advisory.js';
@@ -88,10 +89,17 @@ export const welcomedSlugs = async (DB) => {
   return Object.fromEntries(Object.entries(log.welcomed || {}).filter(([slug, v]) => hadIt(v, emails[slug])).map(([slug]) => [slug, true]));
 };
 /**
- * Every address with a welcome had, on its way or waiting, or the name kept for their emails (./_people-address.js never
- * gives a new person one of these)
+ * Every address with a welcome had, on its way, waiting or that didn't go (unsent), or the name kept for their emails
+ * (./_people-address.js never gives a new person one of these)
  */
-export const mailSlugs = async (DB) => { const log = await readState(DB, LOG); return [...Object.keys(log.welcomed || {}), ...Object.keys(log.waiting || {}), ...Object.keys(log.names || {})]; };
+export const mailSlugs = async (DB) => { const log = await readState(DB, LOG); return [...Object.keys(log.welcomed || {}), ...Object.keys(log.waiting || {}), ...Object.keys(log.unsent || {}), ...Object.keys(log.names || {})]; };
+/*
+ * unsent: { slug: { at, to, why: 'refused' | 'setup', via? } }, a welcome that didn't go and never goes by itself: the
+ * email service's own no, or email not set up (sendOutcome). Written in the same statement that puts its claim back
+ * (markClaim), so their row on Run it and Waiting on you say it, in the words the press used, with the row's button once
+ * it can go, until one goes after it (Advisory Board QA round 28: one refused at the heartbeat put their row back to a
+ * plain "Send the sign-in email" with nothing said)
+ */
 
 /*
  * One entry of the mail record (welcomed, waiting, nudgedAt) changed in place by D1 itself, never the whole record
@@ -216,8 +224,12 @@ const sentAt = (v) => (typeof v === 'string' ? v : v?.at || '');
  *              the same key, while Resend still keeps it (KEY_DAY_MS); past that it's never sent again by itself
  *   'owed'     Resend's 5xx or 429 (a gateway's in front of it included): it didn't reach Resend. It stays owed, past a
  *              day too, and goes once when it can
- *   'refused'  Resend's own 4xx (not 429), or email not set up: nothing went, said as a refusal, never tried again
- * (setup: the refusal is email not being set up on the site)
+ *   'refused'  Resend's own 4xx (not 429): nothing went, said as a refusal, never tried again by itself
+ *   'setup'    email not set up on the site: nothing went, said as that ("The site's email isn't set up"), never as the
+ *              email service's no and never with "check their email on People" (Advisory Board QA round 28), never
+ *              tried again by itself
+ * Either of the last two is recorded as didn't go, with why, wherever it's found (a press or the heartbeat), and staff
+ * see it on Run it with Send it again once it can go (sendAgainLists): never only a count (round 28)
  */
 const resendStatus = (e) => Number(/^Resend (\d+):/.exec(String(e))?.[1]) || 0;
 const unset = (e) => /RESEND_API_KEY not set/.test(String(e));
@@ -226,9 +238,10 @@ export function sendOutcome(r) {
   const errors = (r.errors || []).map(String);
   if (errors.some((e) => !resendStatus(e) && !unset(e))) return 'lost';
   if (errors.some((e) => resendStatus(e) >= 500 || resendStatus(e) === 429)) return 'owed';
-  return 'refused';
+  return errors.some(unset) ? 'setup' : 'refused';
 }
-const notSetUp = (r) => (r.errors || []).some(unset);
+/** A send that didn't go and won't by itself: Resend's own no, or email not set up */
+const didntGo = (how) => how === 'refused' || how === 'setup';
 const KEY_DAY_MS = 23 * 60 * 60 * 1000; // Resend keeps an idempotency key a day: one asked again later could make a second
 /** A key of its own for an email sent again once its old key is past its day, or on purpose (Send it again) */
 const freshKey = (key, now) => `${String(key).replace(/:re\d+$/, '')}:re${now}`;
@@ -278,7 +291,7 @@ export async function queueWelcome(DB, slug, { by = '', now = Date.now(), greet 
  */
 export async function renameMemberStatements(DB, from, to) {
   await readState(DB, LOG); // (makes the table: nothing at the old address, nothing moves)
-  return ['welcomed', 'waiting', 'names'].map((group) => moveStateEntry(DB, LOG, group, from, to));
+  return ['welcomed', 'waiting', 'unsent', 'names'].map((group) => moveStateEntry(DB, LOG, group, from, to));
 }
 
 /**
@@ -287,6 +300,7 @@ export async function renameMemberStatements(DB, from, to) {
  */
 export async function forgetMember(DB, slug) {
   await removeEntry(DB, 'waiting', slug);
+  await removeEntry(DB, 'unsent', slug);
 }
 
 /**
@@ -330,15 +344,16 @@ export const greetingOf = (a, decided) => (Object.hasOwn(decided || {}, a.slug) 
 export const hasOrGoing = (v, now, email) => hadIt(v, email) || (!!v?.sending && Date.parse(v.sending) > now - SENDING_STALE_MS);
 /** Each address's welcome record as it is ({ slug: { at, to } | { sending } }), for a check against an address it'll have */
 export const welcomeRecords = async (DB) => (await readState(DB, LOG)).welcomed || {};
-/** The same, with the welcomes written down as waiting for the heartbeat ({ slug: { at, by } }), in one read */
-export const welcomeLog = async (DB) => { const log = await readState(DB, LOG); return { welcomed: log.welcomed || {}, waiting: log.waiting || {} }; };
+/** The same, with the welcomes written down as waiting for the heartbeat ({ slug: { at, by } }) and those that didn't go, in one read */
+export const welcomeLog = async (DB) => { const log = await readState(DB, LOG); return { welcomed: log.welcomed || {}, waiting: log.waiting || {}, unsent: log.unsent || {} }; };
 /**
  * One member's sign-in email as their row on Members shows it: { at } when they had it at the address they have now,
  * { going: true } while one is on its way (a press, Add or the heartbeat), { unsure: true } when one may not have gone
  * and never goes by itself (Advisory Board QA round 27: their row says so, and Send it again sends it with a new key),
- * else {}
+ * { notSent: { why, at } } when the last one didn't go (the email service's no, or email not set up: `u`, their unsent
+ * entry, round 28), else {}
  */
-export const welcomeOf = (v, email, now = Date.now(), w = null, emailsOn = true) => {
+export const welcomeOf = (v, email, now = Date.now(), w = null, emailsOn = true, u = null) => {
   if (v?.sending && Date.parse(v.sending) > now - SENDING_STALE_MS) return { going: true };
   const had = hadIt(v, email) ? { at: sentAt(v), ...(v?.unconfirmed ? { unconfirmed: true } : {}) } : null;
   // owed: a send that started and didn't finish (written down with its key, or a claim left past its window), which the
@@ -346,7 +361,10 @@ export const welcomeOf = (v, email, now = Date.now(), w = null, emailsOn = true)
   const started = (w?.key ? !had || (!!w.after && had.at === w.after) : !!v?.sending && !had) && !!ownAddress({ email });
   if (started && welcomeKeyState(w, v, email, now) === 'unsure') return { ...(had || {}), unsure: true };
   const owed = started && (w?.key ? w.hand || emailsOn : emailsOn);
-  return { ...(had || {}), ...(owed ? { owed: true } : {}) };
+  // (the last one didn't go: said on their row until one goes, never a plain "Send the sign-in email": round 28. One had
+  // at this address since it is newer, and stands)
+  const notSent = !owed && u && typeof u === 'object' && u.at && (!had?.at || Date.parse(u.at) > Date.parse(had.at)) ? { why: u.why === 'setup' ? 'setup' : 'refused', at: u.at } : null;
+  return { ...(had || {}), ...(owed ? { owed: true } : {}), ...(notSent ? { notSent } : {}) };
 };
 
 const para = (text) => shell.paragraphs(text);
@@ -363,8 +381,9 @@ const para = (text) => shell.paragraphs(text);
 export function leadNotice(kind, { name, intro, hosted, note, term, ref }) {
   const who = name || 'An Advisory Board member';
   const words = {
-    intro: { subject: `${firstOf(who)} made an introduction`, line: `${who} introduced ${intro?.name || 'someone'}${intro?.company ? ` at ${intro.company}` : ''}.` },
-    host: { subject: `${firstOf(who)} wants to host a fundraiser`, line: `${who} asked to host: ${hosted?.title || ''}. It needs a yes or a not now.` },
+    // (a name, a company or a title typed by the member ends these sentences: endSentence, never "Inc.." or "?.")
+    intro: { subject: `${firstOf(who)} made an introduction`, line: endSentence(`${who} introduced ${intro?.name || 'someone'}${intro?.company ? ` at ${intro.company}` : ''}`) },
+    host: { subject: `${firstOf(who)} wants to host a fundraiser`, line: `${endSentence(`${who} asked to host: ${hosted?.title || ''}`)} It needs a yes or a not now.` },
     answer: { subject: `${firstOf(who)} can help with this month’s ask`, line: `${who} said yes to this month’s ask.${note ? ` They wrote: “${note}”` : ''}` },
     renew: { subject: `${firstOf(who)} renewed`, line: `${who} renewed for another year, through ${longDay(term?.ends) || 'next year'}.` },
   }[kind];
@@ -414,7 +433,9 @@ export async function sendNotice(env, key, { now = Date.now() } = {}) {
     const rows = ((await twice(() => env.DB.prepare('SELECT * FROM advisory_outbox WHERE (key = ?1 OR idem = ?2 OR substr(idem, 1, length(?2) + 1) = ?2 || \':\') AND sent_at IS NULL AND outcome IS NULL').bind(key, idem).all()))?.results || []).map(rowOf);
     if (!rows.length) return { sent: 0 };
     const r = await sendOwed(env, rows, { now, make: async (x) => ({ item: { ...noticeItem(x), to: x.email || (await leadOf(env, await getSettings(env.DB))).email }, replyTo: '' }) });
-    await remember(env.DB, { kind: `notice-${String(key).split(':')[1]}`, to: 'lead', sent: r.sent }, now).catch(() => {});
+    // (What's gone out lists one that went, never one that didn't: one refused, or with email not set up, is on Run it
+    // under Waiting on you with why, and one that goes later the heartbeat lists: Advisory Board QA round 28)
+    if (r.sent) await remember(env.DB, { kind: `notice-${String(key).split(':')[1]}`, to: 'lead', sent: r.sent }, now).catch(() => {});
     return r;
   } catch (e) { console.error('[advisory-mail] notice', e?.message || e); return { sent: 0 }; }
 }
@@ -570,9 +591,10 @@ export async function answerFromLink(DB, token, { answer, note = '' }, { now = D
     // (whoever runs the group told, owed in this same write, naming the person this write is guarded on: Advisory Board
     // QA round 25; keyed by the ask, the member and the answer, so the same answer again sends nothing: round 26)
     const owed = answerNotice({ askId: link.askId, slug: link.slug, name: link.person.name, answer, note: text });
+    const guard = { now, guard: "EXISTS (SELECT 1 FROM advisory_answers a WHERE a.ask_id = ? AND a.at = ? AND a.via = 'email' AND a.answer = ? AND a.slug = (SELECT l.slug FROM advisory_links l WHERE l.hash = ?))", binds: [link.askId, at, answer, link.hash] };
     let r;
     try {
-      r = (await DB.batch([stmt, ...owed.statements(DB, { now, guard: "EXISTS (SELECT 1 FROM advisory_answers a WHERE a.ask_id = ? AND a.at = ? AND a.via = 'email' AND a.answer = ? AND a.slug = (SELECT l.slug FROM advisory_links l WHERE l.hash = ?))", binds: [link.askId, at, answer, link.hash] })]))[0];
+      r = (await DB.batch([stmt, ...owed.statements(DB, guard), arrivedStatement(DB, link, at, guard)]))[0];
     } catch (e) {
       // (its answer lost, or it never ran: looked for, by what this write alone wrote. There, it's answered as taken)
       const had = await DB.prepare("SELECT 1 AS x FROM advisory_answers WHERE ask_id = ? AND at = ? AND via = 'email' AND answer = ? AND slug = (SELECT slug FROM advisory_links WHERE hash = ?)")
@@ -583,6 +605,22 @@ export async function answerFromLink(DB, token, { answer, note = '' }, { now = D
     if (Number(r?.meta?.changes) > 0) return { askId: link.askId, slug: link.slug, name: link.person.name, answer, note: text, notice: owed.key };
   }
   throw linkRefused('moving');
+}
+
+/**
+ * An answer pressed in the ask's email is that email arriving: their email for this ask is marked had, in the answer's
+ * own write (guarded by it), so it's never "may not have gone" and never offered to send again (Advisory Board QA round
+ * 28: Rex answered from it, it was marked may not have gone a day on, and Send it again sent him a second). Theirs: the
+ * row naming them (msg.slug) or kept at their address now, found from the link's own row (it moves with a rename)
+ */
+const arrivedStatement = (DB, link, at, { guard, binds }) => DB.prepare(`UPDATE advisory_outbox SET sent_at = ?, outcome = 'sent'
+    WHERE kind = 'ask' AND ref = ? AND sent_at IS NULL AND (outcome IS NULL OR outcome = 'unsure')
+      AND (json_extract(msg, '$.slug') = (SELECT l.slug FROM advisory_links l WHERE l.hash = ?)
+        OR email = (SELECT lower(trim(e.email)) FROM reveal_board_emails e WHERE e.slug = (SELECT l.slug FROM advisory_links l WHERE l.hash = ?)))
+      AND ${guard}`).bind(at, link.askId, link.hash, link.hash, ...binds);
+/** Whether a member answered this ask from its email's own link (which only the email they got has) */
+async function arrivedAsk(DB, askId, slug) {
+  return !!(await DB.prepare("SELECT 1 AS x FROM advisory_answers WHERE ask_id = ? AND slug = ? AND via = 'email'").bind(askId, slug).first());
 }
 
 export function askEmail(ask, first, { yes, no }) {
@@ -621,43 +659,65 @@ const many = (n) => (n === 1 ? '1 Advisory Board member' : `${n} Advisory Board 
 const firstWord = (name) => String(name || '').trim().split(/\s+/)[0] || '';
 
 /**
- * Owed emails sent (`rows`, as their claim wrote them): each made (`make(row)` → { item } or { skip, name }), claimed
- * for this send, sent under its own key, and marked with its send. Each step is tried twice; one that still fails leaves
- * the email owed, for the heartbeat, and never sends anything twice. How long an owed email may wait is one rule, the
- * welcome's too (sendOutcome; Advisory Board QA round 27): a try whose answer was lost may have reached Resend, so it's
- * asked again only under the same key while Resend keeps it (KEY_DAY_MS), and past that it's never sent again by itself
- * ('unsure': staff see it, and Send it again sends it with a new key, sendAgain); one that never reached Resend (its 5xx
- * or 429, or claimed and never tried) stays owed past a day and goes once when it can, with a new key once its old one
- * is past its day; Resend's own no, or email not set up, is a refusal, never tried again. An email Resend took whose mark
- * didn't save stays owed: the heartbeat asks Resend again under the same key, which sends nothing again, then marks it.
- * → { sent, owed, had, skipped: [{ name, why }], refused: [{ name, setup }], unsure: [{ name, key }] }
+ * Owed emails sent (`rows`, as their claim wrote them): each made as it goes (`make(row)` → { item, replyTo? } |
+ * { skip, name } | { arrived }), claimed for this send, sent under its own key, and marked with its send. Each step is
+ * tried twice; one that still fails leaves the email owed, for the heartbeat, and never sends anything twice. How long an
+ * owed email may wait is one rule, the welcome's too (sendOutcome; Advisory Board QA round 27): a try whose answer was
+ * lost may have reached Resend, so it's asked again only under the same key while Resend keeps it (KEY_DAY_MS), and past
+ * that it's never sent again by itself ('unsure': staff see it, and Send it again sends it with a new key, sendAgain); one
+ * that never reached Resend (its 5xx or 429, or claimed and never tried) stays owed past a day and goes once when it can,
+ * with a new key once its old one is past its day. Resend's own no, or email not set up, didn't go: written down with why
+ * (msg.refused), never tried again by itself, and on Run it with Send it again once it can go (sendAgainLists; Advisory
+ * Board QA round 28: one refused at the heartbeat was marked refused and nothing more, staff never told). An email Resend
+ * took whose mark didn't save stays owed: the heartbeat asks Resend again under the same key, which sends nothing again,
+ * then marks it.
+ * An email to an Advisory Board member goes to the address they have as it goes, which `make` reads (round 28: an email
+ * is owed to a person, never to an address): one whose address changed on People since it was owed is claimed at the new
+ * one in this try's own claim, as an email of its own at Resend, under a key of its own (the same key with another address
+ * is one Resend answers as had). One whose answer came through the email's own link went (`arrived`): marked had, never
+ * "may not have gone".
+ * → { sent, owed, had, went: [name], owedNames: [name], skipped: [{ name, why, key }], refused: [{ name, full, setup, key }],
+ *   unsure: [{ name, full, key }] }
  */
 async function sendOwed(env, rows, { now = Date.now(), make, replyTo = null }) {
   const DB = env.DB;
-  const out = { sent: 0, owed: 0, had: 0, skipped: [], refused: [], unsure: [] };
+  const out = { sent: 0, owed: 0, had: 0, went: [], owedNames: [], skipped: [], refused: [], unsure: [] };
   const at = isoOf(now);
+  const owe = (row, made = {}) => { out.owed += 1; out.owedNames.push(nameOfRow(row, made)); };
   for (const row of rows) {
     let made;
-    try { made = await twice(() => make(row)); } catch (e) { console.error('[advisory-mail] an owed email couldn’t be made (the heartbeat sends it)', row.key, e?.message || e); out.owed += 1; continue; }
+    try { made = await twice(() => make(row)); } catch (e) { console.error('[advisory-mail] an owed email couldn’t be made (the heartbeat sends it)', row.key, e?.message || e); owe(row); continue; }
+    if (made.arrived) {
+      // (their answer came through this email's own link: it arrived, whatever its tries' answers said)
+      await twice(() => DB.prepare("UPDATE advisory_outbox SET sent_at = ?, outcome = 'sent' WHERE idem = ? AND sent_at IS NULL AND (outcome IS NULL OR outcome = 'unsure')").bind(at, row.idem).run())
+        .catch((e) => console.error('[advisory-mail] an email that arrived not marked (the heartbeat marks it)', row.key, e?.message || e));
+      out.had += 1;
+      continue;
+    }
     if (made.skip) {
-      // (never went: said why, and never tried again)
+      // (never went: said why, never tried again by itself, and on Run it unless nothing could send it: sendAgainLists)
       await twice(() => DB.prepare('UPDATE advisory_outbox SET outcome = ? WHERE idem = ? AND sent_at IS NULL AND outcome IS NULL').bind(`skipped:${made.skip}`, row.idem).run())
         .catch((e) => console.error('[advisory-mail] a skipped email not noted', row.key, e?.message || e));
-      out.skipped.push({ name: made.name || '', why: made.skip });
+      out.skipped.push({ name: made.name || '', why: made.skip, key: row.key });
       continue;
     }
     // The claim, as this try starts: marked as one that may reach Resend (lost_at, kept from an earlier try whose answer
-    // was lost), and, when no try of it has reached Resend and its key is past its day, given a new key. Each email is
-    // found by its key at Resend (idem), which a rename moving the row to its new address never changes
+    // was lost), and, when no try of it has reached Resend and its key is past its day, given a new key. At the address
+    // it goes to now (a member's, read as it goes): one that moved is a new email there, its tries begun afresh. Each
+    // email is found by its key at Resend (idem), which a rename moving the row to its new address never changes: the
+    // key it was owed under, or one this very claim gave it (tried again when its answer was lost, it finds itself)
+    const to = TO_MEMBERS.has(row.kind) ? plain(made.item.to) : row.email;
     let claim;
     try {
       claim = await twice(() => DB.prepare(`UPDATE advisory_outbox SET
-          idem = CASE WHEN lost_at IS NULL AND tried_at < ?1 THEN ?2 ELSE idem END,
-          tried_at = CASE WHEN lost_at IS NULL AND tried_at < ?1 THEN ?3 ELSE COALESCE(tried_at, ?3) END,
-          lost_at = COALESCE(lost_at, ?3)
-        WHERE idem = ?4 AND sent_at IS NULL AND outcome IS NULL RETURNING idem, tried_at, lost_at`)
-        .bind(isoOf(now - KEY_DAY_MS), freshKey(row.idem, now), at, row.idem).first());
-    } catch (e) { console.error('[advisory-mail] an owed email not claimed (the heartbeat sends it)', row.key, e?.message || e); out.owed += 1; continue; }
+          email = ?5,
+          idem = CASE WHEN email IS NOT ?5 THEN ?6 WHEN lost_at IS NULL AND tried_at < ?1 THEN ?2 ELSE idem END,
+          tried_at = CASE WHEN email IS NOT ?5 OR (lost_at IS NULL AND tried_at < ?1) THEN ?3 ELSE COALESCE(tried_at, ?3) END,
+          lost_at = CASE WHEN email IS NOT ?5 THEN ?3 ELSE COALESCE(lost_at, ?3) END,
+          tries = CASE WHEN email IS NOT ?5 THEN 0 ELSE tries END
+        WHERE idem IN (?4, ?2, ?6) AND sent_at IS NULL AND outcome IS NULL RETURNING idem, tried_at, lost_at`)
+        .bind(isoOf(now - KEY_DAY_MS), freshKey(row.idem, now), at, row.idem, to, keyAt(row, to)).first());
+    } catch (e) { console.error('[advisory-mail] an owed email not claimed (the heartbeat sends it)', row.key, e?.message || e); owe(row, made); continue; }
     // (had it already, or a newer one is owed in its place)
     if (!claim) { out.had += 1; continue; }
     const idem = claim.idem;
@@ -671,42 +731,57 @@ async function sendOwed(env, rows, { now = Date.now(), make, replyTo = null }) {
       continue;
     }
     const r = await sendEmailItems(env, [made.item], { from: FROM, replyTo: made.replyTo ?? replyTo, tags: tag(TAGS[row.kind] || 'advisory-update'), idempotencyKey: idem });
-    const how = sendOutcome(r);
+    let how = sendOutcome(r);
+    // (email not set up, for one an earlier try of which may have reached Resend: Resend was never asked this time, so
+    // whether it went can't be told. It stays owed under its key, never "didn't go" of one that may have: round 28)
+    if (how === 'setup' && claim.lost_at !== at) how = 'owed';
     if (how === 'went') {
       out.sent += 1;
+      out.went.push(name);
       await twice(() => DB.prepare("UPDATE advisory_outbox SET sent_at = ?, outcome = 'sent' WHERE idem = ?").bind(at, idem).run())
         .catch((e) => console.error('[advisory-mail] an email went but wasn’t marked (the heartbeat marks it, sending nothing again)', row.key, e?.message || e));
-    } else if (how === 'refused') {
-      // Resend's own no, or email not set up: nothing went, and nothing sends it by itself. Said as a refusal
-      out.refused.push({ name, full: row.msg?.name || made.name || name, setup: notSetUp(r) });
-      await twice(() => DB.prepare("UPDATE advisory_outbox SET outcome = 'refused', lost_at = CASE WHEN lost_at = ? THEN NULL ELSE lost_at END WHERE idem = ? AND sent_at IS NULL AND outcome IS NULL").bind(at, idem).run())
+    } else if (didntGo(how)) {
+      // Resend's own no, or email not set up: nothing went, and nothing sends it by itself. Written down with why and
+      // where it was to go, said as that, and on Run it to send again once it can go
+      out.refused.push({ name, full: row.msg?.name || made.name || name, setup: how === 'setup', key: row.key });
+      await twice(() => DB.prepare(`UPDATE advisory_outbox SET outcome = 'refused', lost_at = CASE WHEN lost_at = ? THEN NULL ELSE lost_at END,
+          msg = CASE WHEN msg IS NULL OR json_valid(msg) THEN json_set(COALESCE(msg, '{}'), '$.refused', json(?)) ELSE msg END
+        WHERE idem = ? AND sent_at IS NULL AND outcome IS NULL`).bind(at, JSON.stringify({ why: how, at, to: made.item.to }), idem).run())
         .catch((e) => console.error('[advisory-mail] a refused email not noted', row.key, e?.message || e));
     } else if (how === 'owed') {
       // (Resend's 5xx or 429: this try never reached it. Its mark of one that may have comes off, an earlier one stays)
-      out.owed += 1;
+      owe(row, made);
       await twice(() => DB.prepare('UPDATE advisory_outbox SET lost_at = CASE WHEN lost_at = ? THEN NULL ELSE lost_at END, tries = tries + 1 WHERE idem = ? AND sent_at IS NULL').bind(at, idem).run())
         .catch((e) => console.error('[advisory-mail] an owed email’s try not noted', row.key, e?.message || e));
     } else {
       // (no answer: it may have gone. The heartbeat asks again under the same key, which sends it only if it didn't)
-      out.owed += 1;
+      owe(row, made);
     }
   }
   return out;
 }
+/**
+ * The key at Resend for an owed email to a member at `to`: the ask's, from the ask and the address (as it was always
+ * keyed: one back at its first address is the same email again, which Resend sends once); any other's, its own with the
+ * address it goes to now
+ */
+const keyAt = (row, to) => (row.kind === 'ask' ? `advisory-ask:${row.ref}:${to}` : `${String(row.idem).replace(/:re\d+$/, '').replace(/:to:[^:]*$/, '')}:to:${to}`);
 /** Who an owed email is to, for staff's words: the member as the row names them, else whoever runs the group */
 function nameOfRow(row, made = {}) {
   if (row.kind === 'notice') return 'whoever runs the group';
   return firstWord(row.msg?.name || row.msg?.first || made.name || '') || 'the Advisory Board member';
 }
-/** " The email service refused the email to Rex, so it didn't go. Check their email on People." ('' for none) */
-export function refusedWords(list = []) {
+/**
+ * " The email service refused the email to Rex, so it didn't go. Check their email on People." ('' for none). Email not
+ * set up: " The site's email isn't set up, so the email to Ona and Rex didn't go." (was: said once it is set up)
+ */
+export function refusedWords(list = [], { was = false } = {}) {
   if (!list.length) return '';
   const names = andWords(list.map((x) => x.name));
-  if (list.every((x) => x.setup)) return ` The site’s email isn’t set up, so the email to ${names} didn’t go.`;
+  if (list.every((x) => x.setup)) return ` The site’s email ${was ? 'wasn’t' : 'isn’t'} set up, so the email to ${names} didn’t go.`;
   return list.length === 1 ? ` The email service refused the email to ${names}, so it didn’t go. Check their email on People.`
     : ` The email service refused the emails to ${names}, so they didn’t go. Check their emails on People.`;
 }
-const andWords = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
 /** " The email to Rex may not have gone." (unsure: sendOwed's) */
 const unsureWords = (list = []) => (list.length ? ` The email to ${andWords(list.map((x) => x.name))} may not have gone: ${list.length === 1 ? 'it’s' : 'they’re'} on Run it to send again.` : '');
 
@@ -716,26 +791,60 @@ const SKIP_WORDS = { left: 'not on the Advisory Board by then', moving: 'a chang
   none: 'no email of their own on file', group: 'their email on file is a SOARD group inbox', staff: 'their email on file is a SOARD staff address', bad: 'their email on file isn’t a whole address', address: 'their email on file isn’t their own',
   // (what happened to it: Advisory Board QA round 27)
   refused: 'the email service refused it', setup: 'the site’s email isn’t set up', unsure: 'it may not have gone' };
+/** The skips that are about a member's address: one can go once they have an address of their own */
+const ADDRESS_WHYS = new Set(['none', 'group', 'staff', 'bad', 'address']);
 /** "Hal has no email of their own on file" (why: addressWhy) */
 const whyNotWords = (name, why) => ({ group: `${name}’s email on file is a SOARD group inbox`, staff: `${name}’s email on file is a SOARD staff address`, bad: `${name}’s email on file isn’t a whole address` }[why] || `${name} has no email of their own on file`);
 
 /**
- * One member's monthly ask, made as it goes: their link (written at the address they have now, linkFor) and their
- * greeting. `ask`: the ask's row ({ id, sent_at, closed_at, data }). → { item } | { skip, name }
+ * Who an owed email to an Advisory Board member is for, as things are as it goes (`onBoard`: activeAdvisors, read then):
+ * the member the row names, at the address they have now (Advisory Board QA round 28: an email is owed to a person, never
+ * to an address; Rex's email changed on People between the press and the send, and his ask was "not on the Advisory Board
+ * by then"). An update: whoever's introduction or fundraiser it is now (its record moves with them in a rename). Any
+ * other: the member at the address it was owed at (a rename moves their record, never their email), else the one at
+ * the web address the row names (their email changed). → the member, or null when they've left the Advisory Board
  */
-async function askItem(env, row, { ask, preferred, now }) {
+async function memberOf(DB, row, onBoard) {
+  if (row.kind === 'update') {
+    const [, kind, id] = String(row.key).split(':');
+    const owner = (await DB.prepare(`SELECT slug FROM ${kind === 'hosted' ? 'advisory_hosted' : 'advisory_intros'} WHERE id = ?`).bind(id).first())?.slug;
+    if (owner) return onBoard.find((a) => a.slug === owner) || null;
+  }
+  const slug = String(row.msg?.slug || (row.kind === 'gift' ? row.ref : '') || '');
+  const here = (a) => !!row.email && plain(a.email) === plain(row.email);
+  return onBoard.find((a) => a.slug === slug && here(a)) || onBoard.find(here) || (slug ? onBoard.find((a) => a.slug === slug) : null) || null;
+}
+
+/**
+ * One member's monthly ask, made as it goes, to them at the address they have now (`member`, memberOf): their link
+ * (written at that address, linkFor) and their greeting. `ask`: the ask's row ({ id, sent_at, closed_at, data }).
+ * → { item } | { skip, name } | { arrived } (they answered from it: it went)
+ */
+async function askItem(env, row, { ask, preferred, now, member: m0 }) {
   if (!ask || !ask.sent_at || ask.closed_at) return { skip: 'closed', name: row.msg?.name };
-  // (owed before the rule was kept, to an address that isn't theirs: never their personal link to a shared inbox)
-  if (addressWhy(row.email)) return { skip: 'address', name: row.msg?.name };
-  const link = await linkFor(env.DB, ask.id, { slug: row.msg?.slug || '', email: row.email }, now);
-  if (!link.t) return { skip: link.why, name: row.msg?.name };
+  let member = m0;
+  let link = null;
+  for (let i = 0; i < 2; i++) {
+    if (!member) return { skip: 'left', name: row.msg?.name };
+    if (await arrivedAsk(env.DB, ask.id, member.slug)) return { arrived: true, name: row.msg?.name };
+    // (only to an address of their own, the welcome's rule: never their personal link to a shared inbox)
+    if (!ownAddress(member)) return { skip: addressWhy(member.email), name: row.msg?.name };
+    link = await linkFor(env.DB, ask.id, { slug: member.slug, email: member.email }, now);
+    if (link.t || link.why !== 'left') break;
+    // (nobody at that address as their link was written: they left, or their email changed again just then. Read again,
+    // so "not on the Advisory Board by then" is said only of someone who really left)
+    member = await memberOf(env.DB, row, await activeAdvisors(env.DB));
+  }
+  // (still changing: said as that, and on Run it to send again)
+  if (!link.t) return { skip: link.why === 'left' ? 'busy' : link.why, name: row.msg?.name };
+  const to = ownAddress(member);
   // (renamed on People as it went: the name kept for their emails moved with them)
   let names = preferred;
-  if (row.msg?.slug && link.slug !== row.msg.slug) names = await preferredNames(env.DB).catch(() => preferred);
+  if (link.slug !== (row.msg?.slug || '')) names = await preferredNames(env.DB).catch(() => preferred);
   const at = (d) => `${SITE_ORIGIN}/api/advisory-action?t=${encodeURIComponent(link.t)}&do=${d}`;
   let d = {};
   try { d = JSON.parse(ask.data || '{}') || {}; } catch { d = {}; }
-  return { item: { to: row.email, ...askEmail({ title: String(d.title || ''), body: String(d.body || ''), link: d.link || '' }, greetingOf({ name: row.msg?.name || '', ...link.person, slug: link.slug }, names), { yes: at('yes'), no: at('no') }) } };
+  return { item: { to, ...askEmail({ title: String(d.title || ''), body: String(d.body || ''), link: d.link || '' }, greetingOf({ name: row.msg?.name || '', ...link.person, slug: link.slug }, names), { yes: at('yes'), no: at('no') }) } };
 }
 
 /**
@@ -757,14 +866,17 @@ export function askWords(r, { out = true } = {}) {
   if (!r.sent) return `${out ? 'The ask is out. Its email goes to' : 'Its email goes to'} ${many(r.owed)} in a few minutes.${rest}`;
   return `${out ? 'The ask is out. ' : ''}It went to ${many(r.sent)}; ${more ? `${r.owed} more` : `the other ${r.owed}`} ${r.owed === 1 ? 'gets' : 'get'} it in a few minutes.${rest}`;
 }
+/** A press's answer from what its emails came to (sendOwed) */
+const askResult = (r) => ({ sent: r.sent, owed: r.owed, ...(r.skipped.length ? { skipped: r.skipped } : {}), ...(r.refused.length ? { refused: r.refused } : {}), ...(r.unsure.length ? { unsure: r.unsure } : {}) });
 
 /**
  * The monthly ask put out (`out`), and with the emails on, emailed to the Advisory Board; or one already out, emailed
  * (Email it: `out` false). What the emails need is read first (who they go to, how each is greeted, who replies are to),
  * then one write puts it out and claims an email for each member (./_advisory.js askOut: its `mailed`, which the card's
- * "Email it" comes from), then each goes under its own key ('advisory-ask:<ask>:<address>') and is marked with its send.
- * The write failing: 503, nothing changed. Landed, whatever fails after it is said as what was done (200), and the
- * heartbeat sends what's still owed, once. → { ask, sent: { off } | { already } | { sent, owed, skipped }, said }
+ * "Email it" comes from), then each goes under its own key ('advisory-ask:<ask>:<address>') and is marked with its send,
+ * to each member at the address they have as it goes (makerFor). The write failing: 503, nothing changed. Landed,
+ * whatever fails after it is said as what was done (200), and the heartbeat sends what's still owed, once. Emailed
+ * before: only to those it didn't reach (askAgain). → { ask, sent: { off } | { already } | { sent, owed, skipped }, said }
  */
 export async function askPress(env, id, { emails, out = true, now = Date.now() } = {}) {
   const DB = env.DB;
@@ -774,14 +886,18 @@ export async function askPress(env, id, { emails, out = true, now = Date.now() }
     return { ask, sent: { off: true }, said: askWords({ off: true }, { out }) };
   }
   // Everything the emails need, read before the write: a read that fails changes nothing, and says so
-  let settings; let had; let members; let preferred; let reply;
+  let settings; let had; let onBoard; let members; let preferred; let reply; let before;
   try {
     settings = await getSettings(DB);
-    had = (await mailLog(DB)).some((l) => l.kind === 'ask' && l.id === id && l.sent > 0);
+    // (emailed before: each member's email for it as that press claimed it, and what it came to)
+    before = ((await DB.prepare("SELECT * FROM advisory_outbox WHERE kind = 'ask' AND ref = ?").bind(id).all()).results || []).map(rowOf);
+    // (one emailed before its emails were kept, whose log alone says so)
+    had = !before.length && (await mailLog(DB)).some((l) => l.kind === 'ask' && l.id === id && l.sent > 0);
     // (only to a member's own address, the welcome's rule: never their personal yes/no link to a SOARD group inbox, which
     // the whole group reads, or a staff address. The card and its confirm say who it skips, and why, from the same rule:
     // Advisory Board QA round 26)
-    members = had ? [] : (await activeAdvisors(DB)).filter((a) => ownAddress(a));
+    onBoard = had ? [] : await activeAdvisors(DB);
+    members = onBoard.filter((a) => ownAddress(a));
     preferred = had ? {} : await preferredNames(DB);
     reply = had ? null : await replyTo(env, settings);
   } catch (e) {
@@ -793,6 +909,8 @@ export async function askPress(env, id, { emails, out = true, now = Date.now() }
     const { ask } = out ? await askOut(DB, id, { now }) : { ask: null };
     return { ask, sent: { already: true }, said: askWords({ already: true }, { out }) };
   }
+  // (emailed before: only those it didn't reach go now, to just them: Advisory Board QA round 28)
+  if (before.length) return askAgain(env, id, before, { out, now, onBoard, preferred, reply, settings });
   const rows = members.map((a) => {
     const to = ownAddress(a);
     return { key: `ask:${id}:${to}`, kind: 'ask', ref: id, email: to, msg: { slug: a.slug, name: a.name }, idem: `advisory-ask:${id}:${to}` };
@@ -804,25 +922,74 @@ export async function askPress(env, id, { emails, out = true, now = Date.now() }
   }
   const w = await askOut(DB, id, { now, out, mail: { owe: (guard, binds) => rows.map((r) => oweStatement(DB, r, { now, guard, binds })) } });
   if (!w.mailing) return { ask: w.ask, sent: { already: true }, said: askWords({ already: true }, { out }) };
-  const row = { id, sent_at: w.ask.sentAt, closed_at: w.ask.closedAt || null, data: JSON.stringify({ title: w.ask.title, body: w.ask.body, link: w.ask.link }) };
-  const r = await sendOwed(env, rows, { now, replyTo: reply, make: (x) => askItem(env, x, { ask: row, preferred, now }) });
-  const result = { sent: r.sent, owed: r.owed, ...(r.skipped.length ? { skipped: r.skipped } : {}), ...(r.refused.length ? { refused: r.refused } : {}), ...(r.unsure.length ? { unsure: r.unsure } : {}) };
+  const { make } = makerFor(env, rows, { settings, now, preferred, reply });
+  const r = await sendOwed(env, rows, { now, replyTo: reply, make });
+  const result = askResult(r);
   // (the log staff read: one that doesn't save is never in the way of the answer)
   await noteAsk(DB, { id, title: w.ask.title }, result, now).catch((e) => console.error('[advisory-mail] the ask’s log', e?.message || e));
   return { ask: w.ask, sent: result, said: askWords(result, { out }) };
 }
 /**
- * The ask's line in the mail log, for staff to read ("What's gone out"): sent counts only what went or goes in a few
- * minutes, never one refused or that may not have gone (Advisory Board QA round 27), which are named
+ * An ask emailed before, pressed again (Email it from a tab opened before, or Put it out again): it goes to just the
+ * members it didn't reach who are still on the Advisory Board (Resend's own no, email not set up, skipped as it went),
+ * each owed again in the write that puts it out (or keeps it out), each under a new key, at the address they have now.
+ * "The Advisory Board already had this email" only when nobody it was for is left without it: one that may not have
+ * gone is said as that, and sent again from Run it (Advisory Board QA round 28)
+ */
+async function askAgain(env, id, before, { out, now, onBoard, preferred, reply, settings }) {
+  const DB = env.DB;
+  const missed = [];
+  const unsure = [];
+  let owed = 0;
+  for (const row of before) {
+    // (had it)
+    if (row.sent_at || row.outcome === 'sent') continue;
+    // (not on the Advisory Board now: nobody's to send)
+    if (!(await memberOf(DB, row, onBoard))) continue;
+    // (still owed: it goes by itself, in a few minutes, and is said so)
+    if (!row.outcome) owed += 1;
+    else if (row.outcome === 'unsure') unsure.push({ name: nameOfRow(row) }); else missed.push(row);
+  }
+  const fresh = missed.map((row) => ({ ...row, idem: freshKey(row.idem, now), outcome: null, tried_at: null, lost_at: null, tries: 0 }));
+  const keep = (guard, binds) => missed.map((row, i) => oweAgainStatement(DB, row, fresh[i].idem, { guard, binds }));
+  const landed = async () => ((await DB.prepare("SELECT key, idem FROM advisory_outbox WHERE kind = 'ask' AND ref = ?").bind(id).all()).results || [])
+    .some((x) => fresh.some((f) => f.key === x.key && f.idem === x.idem));
+  const w = await askOut(DB, id, { now, out, ...(missed.length ? { again: { statements: keep, landed } } : {}) });
+  if (!missed.length) {
+    if (owed) return { ask: out ? w.ask : null, sent: { sent: 0, owed, ...(unsure.length ? { unsure } : {}) }, said: askWords({ sent: 0, owed, unsure }, { out }) };
+    if (unsure.length) return { ask: out ? w.ask : null, sent: { sent: 0, owed: 0, unsure }, said: `${out ? 'It’s on the page.' : 'Nothing went out.'}${unsureWords(unsure)}` };
+    return { ask: out ? w.ask : null, sent: { already: true }, said: askWords({ already: true }, { out }) };
+  }
+  const { make } = makerFor(env, fresh, { settings, now, preferred, reply });
+  const r = await sendOwed(env, fresh, { now, replyTo: reply, make });
+  const result = { ...askResult(r), owed: r.owed + owed, ...(unsure.length ? { unsure: [...(r.unsure || []), ...unsure] } : {}) };
+  await noteAsk(DB, { id, title: w.ask.title }, result, now).catch((e) => console.error('[advisory-mail] the ask’s log', e?.message || e));
+  return { ask: out ? w.ask : null, sent: result, said: askWords(result, { out }) };
+}
+/**
+ * One email that didn't go, or may not have, owed again as a statement for a write: a new key, its tries begun afresh,
+ * what it came to taken off (hand: a person's press, so it goes with the Advisory Board's emails off too). Only while it
+ * is as it was read (`row`: its key at Resend and its outcome)
+ */
+const oweAgainStatement = (DB, row, idem, { hand = false, guard = '1', binds = [] } = {}) => DB.prepare(`UPDATE advisory_outbox SET idem = ?, outcome = NULL, tried_at = NULL, lost_at = NULL, tries = 0,
+    msg = CASE WHEN json_valid(msg) THEN ${hand ? "json_set(json_remove(msg, '$.refused'), '$.hand', json('true'))" : "json_remove(msg, '$.refused')"} ELSE msg END
+  WHERE key = ? AND idem = ? AND outcome = ? AND sent_at IS NULL AND ${guard}`).bind(idem, row.key, row.idem, row.outcome, ...binds);
+/**
+ * The ask's line in the mail log, for staff to read ("What's gone out"): an email is listed once, when it went (Advisory
+ * Board QA round 28: one owed at the press was counted there and again when the heartbeat sent it, and one refused at
+ * the heartbeat stayed counted), or with a line saying it didn't. sent counts only what went at this press; one owed now
+ * the heartbeat lists when it goes; one refused, skipped or that may not have gone is named, with why
  */
 async function noteAsk(DB, ask, r, now) {
   const not = [...(r.skipped || []).map((x) => ({ name: x.name, why: x.why })), ...(r.refused || []).map((x) => ({ name: x.full || x.name, why: x.setup ? 'setup' : 'refused' })), ...(r.unsure || []).map((x) => ({ name: x.full || x.name, why: 'unsure' }))];
   const notSent = not.length ? ` Not sent to ${not.map((x) => `${x.name} (${SKIP_WORDS[x.why] || 'not sent'})`).join(', ')}.` : '';
-  const went = r.sent + r.owed;
+  // (all of it owed: nothing has gone yet, so nothing is listed)
+  if (!r.sent && !not.length) return;
   await remember(DB, {
-    kind: went ? 'ask' : 'ask-failed', id: ask.id, title: ask.title, sent: went, ...(r.owed ? { owed: r.owed } : {}),
+    kind: r.sent ? 'ask' : 'ask-failed', id: ask.id, title: ask.title, sent: r.sent, ...(r.owed ? { owed: r.owed } : {}),
     ...(not.length ? { skipped: not } : {}),
-    ...(went ? (notSent ? { what: `This month’s ask: ${ask.title}.${notSent}` } : {}) : { what: `This month’s ask didn’t send: ${ask.title}.${notSent}` }),
+    // (its title ends the sentence with its own ? or !, never a second: endSentence)
+    ...(r.sent || r.owed ? (notSent ? { what: `This month’s ask: ${endSentence(ask.title)}${notSent}` } : {}) : { what: `This month’s ask didn’t send: ${endSentence(ask.title)}${notSent}` }),
   }, now);
 }
 /**
@@ -850,10 +1017,10 @@ export function hostWords(hosted) {
 const giftWords = (n) => ({ subject: 'A gift came through your page', heading: 'A gift came through your page', line: `${n === 1 ? 'Someone' : `${n} people`} gave through your page. Thank you for sharing it.` });
 /** The group reached the goal: a thank-you to everyone, with no kid named */
 const goalWords = () => ({ subject: 'You reached the goal', heading: 'You reached the goal', line: 'You did it. Together you have raised enough to fund a makeover. There’s more to come at the next meeting.' });
-/** An email to one member, from the words its row keeps */
-const memberItem = (row) => {
+/** An email to one member at `to` (their address as it goes), from the words its row keeps */
+const memberItem = (row, to = row.email) => {
   const { subject, heading, line } = row.msg || {};
-  return { to: row.email, subject, text: `${line}\n\n${PAGE}`, html: shell.emailShell({ preheader: line, eyebrow: 'Advisory Board', heading, bodyHtml: para(line) + shell.button('Open your page', PAGE, 'primary', { big: true }) }) };
+  return { to, subject, text: `${line}\n\n${PAGE}`, html: shell.emailShell({ preheader: line, eyebrow: 'Advisory Board', heading, bodyHtml: para(line) + shell.button('Open your page', PAGE, 'primary', { big: true }) }) };
 };
 
 /**
@@ -861,9 +1028,11 @@ const memberItem = (row) => {
  * email with it (Advisory Board QA round 25: the status saved, a read after it for the email failed, staff were told
  * "nothing was changed", and the email never went). The reads the email needs come first: what's owed for it already,
  * and with the emails on, the member and their email, and who replies are to. Then one write: the status, and the update
- * owed ('update:<kind>:<id>', keyed by the record, the status and that change), in place of one owed for an older change
- * that hasn't gone (only the newest goes: one email saying where it stands now). Then it goes, and is marked. Pressed
- * again with no change, one an earlier change left owed goes (it's owed by the write, never by `changed`).
+ * owed ('update:<kind>:<id>', keyed by the record, the status and that change, naming the member it's for), in place of
+ * one owed for an older change that hasn't gone (only the newest goes: one email saying where it stands now). Then it
+ * goes, to them at the address they have as it goes (round 28: their email changed on People mid-press, and it went to
+ * the old one), and is marked. Pressed again with no change, one an earlier change left owed goes (it's owed by the
+ * write, never by `changed`).
  * → { record, changed, sent: null | { sent, owed, none?, first }, said }
  */
 export async function statusPress(env, kind, id, body, { by = '', settings, now = Date.now() } = {}) {
@@ -883,11 +1052,8 @@ export async function statusPress(env, kind, id, body, { by = '', settings, now 
     if (!changed && !owedNow) return [];
     const onBoard = await activeAdvisors(DB);
     reply = await replyTo(env, settings);
-    if (!changed) {
-      // (pressed again with no change: the one an earlier change left owed goes, to them as they are now)
-      member = onBoard.find((a) => plain(a.email) === owedNow.email) || null;
-      return [];
-    }
+    // (pressed again with no change: the one an earlier change left owed goes, to them as they are when it goes)
+    if (!changed) return [];
     member = onBoard.find((a) => a.slug === next.slug) || null;
     // (only to their own address, the welcome's rule: Advisory Board QA round 26)
     if (!member || !ownAddress(member)) {
@@ -895,7 +1061,7 @@ export async function statusPress(env, kind, id, body, { by = '', settings, now 
       return owedNow ? [unoweStatement(DB, key, { guard, binds })] : [];
     }
     const to = ownAddress(member);
-    row = { key, kind: 'update', ref: id, email: to, msg: { ...(kind === 'intro' ? introWords(next) : hostWords(next)), first: firstWord(member.name) }, idem: `advisory-update:${kind}:${id}:${next.status}:${next.updatedAt}` };
+    row = { key, kind: 'update', ref: id, email: to, msg: { ...(kind === 'intro' ? introWords(next) : hostWords(next)), first: firstWord(member.name), slug: member.slug }, idem: `advisory-update:${kind}:${id}:${next.status}:${next.updatedAt}` };
     return [oweStatement(DB, row, { now, guard, binds, replace: true })];
   };
   const set = kind === 'intro' ? setIntroStatus : setHosted;
@@ -907,22 +1073,28 @@ export async function statusPress(env, kind, id, body, { by = '', settings, now 
     return { record, changed: w.changed, sent, said: none ? `${member ? whyNotWords(firstWord(member.name) || 'They', addressWhy(member.email)) : `${firstWord(member?.name || '') || 'They'} isn’t on the Advisory Board now`}, so no email went.` : '' };
   }
   const first = going.msg?.first || firstWord(member?.name || '') || 'The Advisory Board member';
-  const r = await sendOwed(env, [going], { now, replyTo: reply, make: async (x) => (member && ownAddress(member) === x.email ? { item: memberItem(x) } : { skip: 'left', name: first }) });
+  // (made as it goes, by the one rule the heartbeat's sends have: to whoever's it is, at the address they have then)
+  const { make } = makerFor(env, [going], { settings, now, reply });
+  const r = await sendOwed(env, [going], { now, replyTo: reply, make });
   const sent = { sent: r.sent, owed: r.owed, first, ...(r.skipped.length ? { skipped: r.skipped } : {}), ...(r.refused.length ? { refused: r.refused.length } : {}), ...(r.unsure.length ? { unsure: r.unsure.length } : {}) };
   // (the log staff read: one that doesn't save is never in the way of the answer)
   if (r.sent) await remember(DB, { kind: 'advisory-update', sent: r.sent }, now).catch((e) => console.error('[advisory-mail] the log', e?.message || e));
   // (Resend's own no, or email not set up: a refusal in words, never "in a few minutes": Advisory Board QA round 27)
+  const skip = r.skipped[0];
   return { record, changed: w.changed, sent, said: r.sent ? `${first} was emailed.` : r.owed ? `${first}’s email goes in a few minutes.`
     : r.refused.length ? refusedWords(r.refused.map((x) => ({ ...x, name: first }))).trim()
       : r.unsure.length ? unsureWords([{ name: first }]).trim()
-        : r.skipped.length ? `${first} isn’t on the Advisory Board at that email now, so no email went.` : '' };
+        : !skip ? ''
+          : skip.why === 'left' ? `${first} isn’t on the Advisory Board now, so no email went.`
+            : ADDRESS_WHYS.has(skip.why) ? `${whyNotWords(first, skip.why)}, so no email went.`
+              : `The email to ${first} didn’t go (${SKIP_WORDS[skip.why] || 'it couldn’t go'}). It’s under Waiting on you to send again.` };
 }
 
 /**
  * The heartbeat: every Advisory Board email still owed (claimed with what made it owed, and not marked had), sent once.
- * One to members waits while their emails are off; an ask that has closed, or a member no longer on the Advisory Board
- * at that email, comes off with why. A row a press claimed this minute is left to that press. Never throws for one email:
- * each is its own (sendOwed). → { sent, owed, skipped }
+ * One to members waits while their emails are off; an ask that has closed, or a member no longer on the Advisory Board,
+ * comes off with why. A row a press claimed this minute is left to that press. Never throws for one email: each is its own
+ * (sendOwed). One that didn't go is written down with why, for Run it. → { sent, owed, skipped, refused }
  */
 export async function sendOwedMail(env, { now = Date.now(), only = null } = {}) {
   const DB = env.DB;
@@ -934,67 +1106,156 @@ export async function sendOwedMail(env, { now = Date.now(), only = null } = {}) 
   // (one a person sent again by hand goes with the switch off too, as their press said: sendAgain)
   const due = rows.filter((r) => settings.emails || !TO_MEMBERS.has(r.kind) || r.msg?.hand);
   if (!due.length) return { sent: 0, owed: rows.length, off: true };
-  const { make, lead } = await makerFor(env, due, { settings, now });
-  const r = await sendOwed(env, due, { now, replyTo: lead.email, make });
+  const { make } = makerFor(env, due, { settings, now });
+  const r = await sendOwed(env, due, { now, make });
   // (the log staff read: one that doesn't save is never in the way)
   if (r.sent) await remember(DB, { kind: due.every((x) => x.kind === 'ask') ? 'ask-owed' : 'advisory-update', sent: r.sent, what: `${r.sent === 1 ? 'An Advisory Board email that was waiting' : `${r.sent} Advisory Board emails that were waiting`} went out` }, now)
     .catch((e) => console.error('[advisory-mail] the log', e?.message || e));
   return { sent: r.sent, owed: r.owed + rows.length - due.length, ...(r.skipped.length ? { skipped: r.skipped.length } : {}), ...(r.refused.length ? { refused: r.refused.length } : {}), ...(r.unsure.length ? { unsure: r.unsure.length } : {}) };
 }
-/** How each owed email is made as it goes (`rows`: the ones going now), with what it needs read once */
-async function makerFor(env, rows, { settings, now }) {
+/**
+ * How each owed email is made as it goes (`rows`: the ones going now): what it needs read as the first one is made, never
+ * before (a press's write is in by then: a read failing there leaves the email owed, for the heartbeat, never the press
+ * said as failed), each read once. To a member: whoever it's for as things are then (memberOf), at the address they have
+ * then. `preferred` and `reply`: how members are greeted and who replies go to, when a press read them before its write
+ */
+function makerFor(env, rows, { settings, now, preferred = null, reply = null }) {
   const DB = env.DB;
-  const onBoard = rows.some((r) => TO_MEMBERS.has(r.kind)) ? await activeAdvisors(DB) : [];
-  const askIds = [...new Set(rows.filter((r) => r.kind === 'ask').map((r) => r.ref))];
+  const once = (fn) => { let p = null; return () => (p ||= Promise.resolve().then(fn).catch((e) => { p = null; throw e; })); };
+  const board = once(() => activeAdvisors(DB));
   const asks = {};
-  for (const askId of askIds) asks[askId] = await DB.prepare('SELECT id, sent_at, closed_at, data FROM advisory_asks WHERE id = ?').bind(askId).first();
-  const preferred = askIds.length ? await preferredNames(DB) : {};
-  const lead = await leadOf(env, settings);
+  const askOf = (id) => (asks[id] ||= once(() => DB.prepare('SELECT id, sent_at, closed_at, data FROM advisory_asks WHERE id = ?').bind(id).first()))();
+  const names = preferred ? async () => preferred : once(() => preferredNames(DB));
+  const lead = once(() => leadOf(env, settings));
+  const replyOf = async () => (reply != null ? reply : (await lead()).email);
   const make = async (row) => {
-    if (row.kind === 'ask') return askItem(env, row, { ask: asks[row.ref], preferred, now });
-    if (row.kind === 'notice') return { item: { ...noticeItem(row), to: row.email || lead.email }, replyTo: '' };
-    // (to a member as they are now: still on the Advisory Board at that email)
-    if (!onBoard.some((a) => ownAddress(a) === row.email)) return { skip: 'left', name: row.msg?.first || '' };
-    return { item: memberItem(row) };
+    if (row.kind === 'notice') return { item: { ...noticeItem(row), to: row.email || (await lead()).email }, replyTo: '' };
+    const m = await memberOf(DB, row, await board());
+    if (row.kind === 'ask') return { ...(await askItem(env, row, { ask: await askOf(row.ref), preferred: await names(), now, member: m })), replyTo: await replyOf() };
+    if (!m) return { skip: 'left', name: row.msg?.first || '' };
+    const to = ownAddress(m);
+    if (!to) return { skip: addressWhy(m.email), name: row.msg?.first || firstWord(m.name) };
+    return { item: memberItem(row, to), replyTo: await replyOf() };
   };
-  return { make, lead };
+  return { make };
 }
 
-/**
- * Advisory Board emails that may not have gone (a try's answer was lost, and Resend no longer keeps its key: 'unsure'),
- * for staff to see on Run it with Send it again (Advisory Board QA round 27: nothing owed is ever lost silently).
- * → [{ key, kind, ref, name, at }]
+/*
+ * The emails staff can send again from Run it (Advisory Board QA rounds 27 and 28): one that may not have gone (a try's
+ * answer was lost, and Resend no longer keeps its key: 'unsure'), and one that didn't go (Resend's own no, email not set
+ * up, or skipped as it went for anything but its ask closing or its member leaving). Nothing is offered that can't be
+ * sent any more: an ask that has closed, a member no longer on the Advisory Board, or one whose answer came through the
+ * email's own link (it arrived). Every one of them is on Run it, under Waiting on you and where it belongs
  */
-export async function unsureMail(DB) {
-  await ensureAdvisory(DB);
-  const rows = ((await DB.prepare("SELECT * FROM advisory_outbox WHERE outcome = 'unsure' AND sent_at IS NULL ORDER BY owed_at LIMIT 50").all()).results || []).map(rowOf);
-  // (one to a member who has since left the Advisory Board, or whose email changed, is nobody's to send again)
-  const on = rows.some((r) => TO_MEMBERS.has(r.kind)) ? new Set((await activeAdvisors(DB)).map((a) => ownAddress(a)).filter(Boolean)) : new Set();
-  return rows.filter((r) => !TO_MEMBERS.has(r.kind) || on.has(r.email)).map((r) => ({ key: r.key, kind: r.kind, ref: r.ref, name: nameOfRow(r), at: r.lost_at || r.tried_at || r.owed_at }));
+const SEND_AGAIN = "sent_at IS NULL AND (outcome = 'unsure' OR outcome = 'refused' OR (outcome LIKE 'skipped:%' AND outcome NOT IN ('skipped:left', 'skipped:closed')))";
+/** The rows of `rows` that can still be sent again, each with the member it's for now (`member`) */
+async function sendable(env, rows) {
+  const DB = env.DB;
+  const asks = {};
+  for (const id of new Set(rows.filter((r) => r.kind === 'ask').map((r) => r.ref))) asks[id] = await DB.prepare('SELECT id, sent_at, closed_at FROM advisory_asks WHERE id = ?').bind(id).first();
+  const onBoard = rows.some((r) => TO_MEMBERS.has(r.kind)) ? await activeAdvisors(DB) : [];
+  const out = [];
+  for (const r of rows) {
+    if (r.kind === 'ask' && (!asks[r.ref]?.sent_at || asks[r.ref]?.closed_at)) continue;
+    const member = TO_MEMBERS.has(r.kind) ? await memberOf(DB, r, onBoard) : null;
+    if (TO_MEMBERS.has(r.kind) && !member) continue;
+    if (r.kind === 'ask' && await arrivedAsk(DB, r.ref, member.slug)) continue;
+    out.push({ ...r, member });
+  }
+  return out;
 }
 /**
- * Send it again: one email that may not have gone, sent now with a new key (its old one may have reached Resend and is
- * past its day, so only a new one goes for sure; a person's press, so it goes with the switch off too). The new key and
- * the email owed again are one write, before it goes; then it goes and is marked, as every owed email (sendOwed). →
- * { sent, owed, refused, skipped, gone } and `said`, in plain words
+ * → { unsure: [{ key, kind, ref, name, at }], unsent: [{ key, keys, kind, ref, why, names, name, said, canGo, at }] }
+ * unsent: those that didn't go, one line for each email and why (the same email, ask or notice, refused for several, or
+ * with email not set up for all of them, one line), in the words the press said it in (refusedWords; why's own words for a
+ * skip). canGo: whether Send it again can send it now (email not set up: only once it is; a skip for their address: once
+ * they have their own)
  */
-export async function sendAgain(env, key, { now = Date.now() } = {}) {
+export async function sendAgainLists(env) {
   const DB = env.DB;
   await ensureAdvisory(DB);
-  const was = rowOf(await DB.prepare("SELECT * FROM advisory_outbox WHERE key = ? AND outcome = 'unsure' AND sent_at IS NULL").bind(String(key || '')).first());
-  if (!was) return { gone: true, said: 'That email isn’t waiting to be sent again any more. The page shows where it stands now.' };
-  const settings = await getSettings(DB);
-  const { make, lead } = await makerFor(env, [was], { settings, now });
-  const idem = freshKey(was.idem, now);
-  const row = await DB.prepare("UPDATE advisory_outbox SET idem = ?, outcome = NULL, tried_at = NULL, lost_at = NULL, tries = 0, msg = CASE WHEN json_valid(msg) THEN json_set(msg, '$.hand', json('true')) ELSE msg END WHERE key = ? AND idem = ? AND outcome = 'unsure' AND sent_at IS NULL RETURNING *")
-    .bind(idem, was.key, was.idem).first();
-  if (!row) return { gone: true, said: 'That email isn’t waiting to be sent again any more. The page shows where it stands now.' };
-  const r = await sendOwed(env, [rowOf(row)], { now, replyTo: lead.email, make });
-  const name = nameOfRow(was);
-  const said = r.sent ? `Sent to ${name}.` : r.owed ? `The email to ${name} goes in a few minutes.` : r.refused.length ? refusedWords(r.refused).trim()
-    : r.skipped.length ? `It didn’t go (${SKIP_WORDS[r.skipped[0].why] || 'it can’t go now'}).` : 'It’s on its way already.';
-  if (r.sent) await remember(DB, { kind: was.kind === 'ask' ? 'ask-owed' : 'advisory-update', sent: r.sent, what: `An Advisory Board email that may not have gone, sent again to ${name}` }, now).catch(() => {});
-  return { sent: r.sent, owed: r.owed, refused: r.refused.length, skipped: r.skipped.length, said };
+  const rows = ((await DB.prepare(`SELECT * FROM advisory_outbox WHERE ${SEND_AGAIN} ORDER BY owed_at LIMIT 100`).all()).results || []).map(rowOf);
+  const ok = await sendable(env, rows);
+  const ready = emailConfigured(env);
+  const unsure = ok.filter((r) => r.outcome === 'unsure').map((r) => ({ key: r.key, kind: r.kind, ref: r.ref, name: nameOfRow(r), at: r.lost_at || r.tried_at || r.owed_at }));
+  const unsent = [];
+  const groups = new Map();
+  for (const r of ok.filter((x) => x.outcome !== 'unsure')) {
+    const why = r.outcome === 'refused' ? (r.msg?.refused?.why === 'setup' ? 'setup' : 'refused') : r.outcome.slice('skipped:'.length);
+    const name = nameOfRow(r);
+    const canGo = why === 'setup' ? ready : ADDRESS_WHYS.has(why) ? !!ownAddress(r.member) : true;
+    const at = r.msg?.refused?.at || r.tried_at || r.owed_at;
+    const same = `${r.kind}|${r.ref}|${why}`;
+    if ((why === 'refused' || why === 'setup') && groups.has(same)) { const g = groups.get(same); g.keys.push(r.key); g.names.push(name); continue; }
+    const g = { key: r.key, keys: [r.key], kind: r.kind, ref: r.ref, why, names: [name], canGo, at };
+    groups.set(same, g);
+    unsent.push(g);
+  }
+  for (const g of unsent) {
+    g.name = andWords(g.names);
+    g.said = g.why === 'refused' || g.why === 'setup' ? refusedWords(g.names.map((name) => ({ name, setup: g.why === 'setup' })), { was: g.why === 'setup' && ready }).trim()
+      : `The email to ${g.name} didn’t go: ${SKIP_WORDS[g.why] || 'it couldn’t go'}.`;
+  }
+  return { unsure, unsent };
+}
+/** Advisory Board emails that may not have gone, for staff to see on Run it with Send it again (sendAgainLists). → [{ key, kind, ref, name, at }] */
+export const unsureMail = async (DB) => (await sendAgainLists({ DB })).unsure;
+const AGAIN_NOT_SENT = 'The site’s database didn’t answer just now, so nothing was sent. Please try again in a moment.';
+const AGAIN_UNSURE = 'The site’s database didn’t answer just now, so we can’t tell yet whether it’s on its way. If it is, it goes by itself in a few minutes. This page shows where it stands.';
+/** What a Send it again came to, in plain words (`r`: sendOwed's) */
+function againWords(r) {
+  const parts = [];
+  if (r.sent) parts.push(`Sent to ${andWords(r.went)}.`);
+  if (r.owed) parts.push(`The email to ${andWords(r.owedNames)} goes in a few minutes.`);
+  if (r.refused.length) parts.push(refusedWords(r.refused).trim());
+  if (r.skipped.length) parts.push(`It didn’t go${r.sent || r.owed || r.refused.length ? ` to ${andWords(r.skipped.map((x) => firstWord(x.name) || 'them'))}` : ''} (${SKIP_WORDS[r.skipped[0].why] || 'it can’t go now'}).`);
+  if (r.unsure.length) parts.push(unsureWords(r.unsure).trim());
+  return parts.join(' ') || 'It’s on its way already.';
+}
+/**
+ * Send it again: emails that may not have gone, or didn't go (`keys`, one line's on Run it), sent now, each with a new key
+ * (an old one may have reached Resend and is past its day, so only a new one goes for sure; a person's press, so it goes
+ * with the switch off too), to each member at the address they have now. Only what can still go (sendable). The new keys
+ * and the emails owed again are one write, before they go; one whose answer is lost is looked at, as a welcome's claim is
+ * (Advisory Board QA round 28: it had landed, and the press said "That didn't go through"): landed, they go now; not, 503,
+ * nothing sent; the look failing too, 503, can't tell yet. Then they go and are marked, as every owed email (sendOwed). →
+ * { sent, owed, refused, skipped, gone } and `said`, in plain words
+ */
+export async function sendAgain(env, keys0, { now = Date.now() } = {}) {
+  const DB = env.DB;
+  await ensureAdvisory(DB);
+  const keys = [...new Set([keys0].flat().map((k) => String(k || '')).filter(Boolean))].slice(0, 50);
+  const gone = { gone: true, said: 'That email isn’t waiting to be sent again any more. The page shows where it stands now.' };
+  if (!keys.length) return gone;
+  const marks = keys.map(() => '?').join(', ');
+  // (everything it needs read first: one that fails changes nothing, and says so)
+  let list; let settings;
+  try {
+    settings = await getSettings(DB);
+    const rows = ((await DB.prepare(`SELECT * FROM advisory_outbox WHERE key IN (${marks}) AND ${SEND_AGAIN}`).bind(...keys).all()).results || []).map(rowOf);
+    list = await sendable(env, rows);
+  } catch (e) { console.error('[advisory-mail] send it again: a read before its write', e?.message || e); throw e?.unread ? e : readDown(AGAIN_NOT_SENT, e); }
+  if (!list.length) return gone;
+  const fresh = list.map((r) => {
+    const { refused: _, ...msg } = r.msg || {};
+    return { ...r, idem: freshKey(r.idem, now), outcome: null, tried_at: null, lost_at: null, tries: 0, msg: { ...msg, hand: true } };
+  });
+  let mine;
+  try {
+    const res = await DB.batch(list.map((r, i) => oweAgainStatement(DB, r, fresh[i].idem, { hand: true })));
+    mine = fresh.filter((_, i) => Number(res[i]?.meta?.changes) > 0);
+  } catch (e) {
+    console.error('[advisory-mail] send it again: its write’s answer lost, or it never ran (looked at)', e?.message || e);
+    let now2;
+    try { now2 = (await DB.prepare(`SELECT key, idem FROM advisory_outbox WHERE key IN (${marks})`).bind(...keys).all()).results || []; } catch (e2) { throw Object.assign(readDown(AGAIN_UNSURE, e2), { unsure: true }); }
+    mine = fresh.filter((f) => now2.some((x) => x.key === f.key && x.idem === f.idem));
+    if (!mine.length) throw readDown(AGAIN_NOT_SENT, e);
+  }
+  if (!mine.length) return gone;
+  const { make } = makerFor(env, mine, { settings, now });
+  const r = await sendOwed(env, mine, { now, make });
+  if (r.sent) await remember(DB, { kind: mine.every((x) => x.kind === 'ask') ? 'ask-owed' : 'advisory-update', sent: r.sent, what: `${r.sent === 1 ? 'An Advisory Board email' : `${r.sent} Advisory Board emails`} sent again, to ${andWords(r.went)}` }, now).catch(() => {});
+  return { sent: r.sent, owed: r.owed, refused: r.refused.length, skipped: r.skipped.length, said: againWords(r) };
 }
 
 /**
@@ -1013,7 +1274,7 @@ export async function giftOwed(env, fresh, { now = Date.now(), settings = null, 
     // (keyed by the gifts themselves: the same gifts seen twice are one note)
     const ids = [...(f.ids || [])].sort().join(',');
     const h = (await hashOf(ids)).slice(0, 24);
-    out.push(oweStatement(env.DB, { key: `gift:${to}:${h}`, kind: 'gift', ref: slug, email: to, msg: { ...giftWords(f.n), first: firstOf(a.name) }, idem: `advisory-gift:${to}:${h}` }, { now }));
+    out.push(oweStatement(env.DB, { key: `gift:${to}:${h}`, kind: 'gift', ref: slug, email: to, msg: { ...giftWords(f.n), first: firstOf(a.name), slug: a.slug }, idem: `advisory-gift:${to}:${h}` }, { now }));
   }
   return out;
 }
@@ -1039,7 +1300,7 @@ export async function goalOwed(env, settings, { raised = 0, now = Date.now() } =
   if (settings.emails) {
     for (const a of (await activeAdvisors(env.DB)).filter((x) => ownAddress(x))) {
       const to = ownAddress(a);
-      out.push(oweStatement(env.DB, { key: `goal:${term}:${to}`, kind: 'goal', ref: term, email: to, msg: { ...goalWords(), first: firstOf(a.name) }, idem: `advisory-goal:${term}:${to}` }, { now }));
+      out.push(oweStatement(env.DB, { key: `goal:${term}:${to}`, kind: 'goal', ref: term, email: to, msg: { ...goalWords(), first: firstOf(a.name), slug: a.slug }, idem: `advisory-goal:${term}:${to}` }, { now }));
     }
   }
   const lead = await leadOf(env, settings);
@@ -1082,7 +1343,7 @@ export function welcomeMessage(first, leadName = '') {
  *   it); 'owed': the email service gave no answer that says either way (a 5xx, a dropped connection): it may have gone,
  *   and the heartbeat sends it under its own key, which never sends a second (Advisory Board QA round 26); 'check':
  *   People or their email couldn't be read just now (never taken for "no email": the heartbeat sends it). refused: the
- *   email service's own no, so nothing went and nothing sends it by itself
+ *   email service's own no, or email not set up (setup), so nothing went and nothing sends it by itself
  */
 export async function welcomeOnJoin(env, slug, { by = '', now = Date.now(), fetchImpl = fetch, greet = null } = {}) {
   const settings = await getSettings(env.DB);
@@ -1111,7 +1372,9 @@ export async function welcomeOnJoin(env, slug, { by = '', now = Date.now(), fetc
     if (r.sent) return { sent: r.sent };
     // (no answer that says: owed, with its key, for the heartbeat. Resend's own no: said as one, nothing owed)
     if (r.owed) return { waiting: true, why: 'owed' };
-    if (r.refused) return { refused: true };
+    // (setup: the site's email isn't set up, said as that, with nothing to press, never the email service's no: the
+    // page says it in public/admin/advisory-words.js signInNotSent's words, Advisory Board QA round 28)
+    if (r.refused) return { refused: true, ...(r.setup ? { setup: true } : {}) };
     // (two at once: the other one has it, or is sending it)
     if (r.going || r.had) return { already: true };
     // (one that may not have gone, a day ago: never sent again by itself; their row on Run it says so, with Send it again)
@@ -1163,14 +1426,17 @@ export async function sendWaitingWelcomes(env, { now = Date.now() } = {}) {
   }
   // (each with the name and the key it was written down with)
   let sent = 0;
+  let refused = 0;
   for (const [kind, slugs] of Object.entries(ready)) {
     if (!slugs.length) continue;
     const greet = Object.fromEntries(slugs.map((slug) => [slug, waiting[slug]?.greet]).filter(([, g]) => typeof g === 'string'));
     const r = await sendWelcome(env, { by: 'the site', slugs, now, greet, anyway: true, again: kind === 'again', via: 'site', owedAs: Object.fromEntries(slugs.map((slug) => [slug, waiting[slug]])) });
     sent += r.sent || 0;
     unsure += r.unsure || 0;
+    // (one refused, or with email not set up, is written down on their row as that, for Run it: never only this count)
+    refused += r.refused || 0;
   }
-  return { sent, waiting: Object.keys((await readState(env.DB, LOG)).waiting || {}).length, ...(unsure ? { unsure } : {}) };
+  return { sent, waiting: Object.keys((await readState(env.DB, LOG)).waiting || {}).length, ...(unsure ? { unsure } : {}), ...(refused ? { refused } : {}) };
 }
 
 /**
@@ -1188,7 +1454,7 @@ export async function sendWaitingWelcomes(env, { now = Date.now() } = {}) {
  * with the claim at the new one sent again (Advisory Board QA round 21). → whether a claim of theirs was found and
  * marked: none, nothing is marked, and the claim lapses in ten minutes for the heartbeat
  */
-async function markClaim(DB, a, now, to, value, { unowe = false, lost = '' } = {}) {
+async function markClaim(DB, a, now, to, value, { unowe = false, lost = '', notSent = null } = {}) {
   await logRow(DB);
   const sending = new Date(now).toISOString();
   const keyOf = `(SELECT j.key FROM json_each(board_state.data, '$."welcomed"') AS j WHERE json_type(j.value) = 'object' AND json_extract(j.value, '$.sending') = ?1 AND lower(json_extract(j.value, '$.sendingTo')) = ?2 ORDER BY j.key = ?3 DESC LIMIT 1)`;
@@ -1199,9 +1465,14 @@ async function markClaim(DB, a, now, to, value, { unowe = false, lost = '' } = {
   // (lost: its answer was lost, so it may have reached Resend: when, kept on its waiting entry, the earliest of them, so
   // it's asked again only under the same key while Resend keeps it: Advisory Board QA round 27)
   const lostAt = `'$."waiting".' || json_quote(${keyOf}) || '.lost'`;
-  if (lost) set = `json_set(${set}, ${lostAt}, ifnull(json_extract(data, ${lostAt}), ?7))`;
+  const more = [];
+  if (lost) { more.push(lost); set = `json_set(${set}, ${lostAt}, ifnull(json_extract(data, ${lostAt}), ?${6 + more.length}))`; }
+  // (notSent: it didn't go, and why, kept in this same write for their row and Waiting on you: Advisory Board QA round 28.
+  // One that goes later is newer than it, which is all their row needs: welcomeOf)
+  const unsentAt = `'$."unsent".' || json_quote(${keyOf})`;
+  if (notSent) { more.push(JSON.stringify(notSent)); set = `json_set(${set}, ${unsentAt}, json(?${6 + more.length}))`; }
   const r = await DB.prepare(`UPDATE board_state SET data = ${set}, updated_at = ?5 WHERE key = ?6 AND json_valid(data) AND ${keyOf} IS NOT NULL`)
-    .bind(sending, plain(to), a.slug, JSON.stringify(value ?? null), new Date().toISOString(), LOG, ...(lost ? [lost] : [])).run();
+    .bind(sending, plain(to), a.slug, JSON.stringify(value ?? null), new Date().toISOString(), LOG, ...more).run();
   return Number(r?.meta?.changes) > 0;
 }
 
@@ -1215,8 +1486,8 @@ async function markClaim(DB, a, now, to, value, { unowe = false, lost = '' } = {
  * claim back and takes the owed entry off.
  * anyway: sent with the switch off (a person's press, or the heartbeat finishing one). again: to one who had it AGAIN_MS
  * ago or more. hand: a person's press (its owed entry goes with the switch off too). owedAs: { slug: waiting entry } the
- * heartbeat is sending. → { sent, failed, owed, refused, going, had, unknown?, unmarked? } (going: one on its way already;
- * had: had it)
+ * heartbeat is sending. → { sent, failed, owed, refused, setup?, refusedNames?, going, had, unknown?, unmarked? } (going: one on
+ * its way already; had: had it; setup: how many of those refused were email not set up)
  */
 export async function sendWelcome(env, { by = '', slugs = null, now = Date.now(), greet = {}, anyway = false, again = false, who = '', hand = false, owedAs = {}, fresh = false, via = '' } = {}) {
   const DB = env.DB;
@@ -1284,7 +1555,7 @@ export async function sendWelcome(env, { by = '', slugs = null, now = Date.now()
       stop = stop || notSent(e);
       continue;
     }
-    if (claimed) mine.push({ ...a, was: before, key });
+    if (claimed) mine.push({ ...a, was: before, key, lost });
     else if (hadIt(before, to) && !(before?.sending && Date.parse(before.sending) > now - SENDING_STALE_MS)) had += 1;
     else if (hasOrGoing(before, now, to)) going += 1;
     // (their record changed between the read and the claim. Their email changed on People: said so, never as the email
@@ -1297,18 +1568,35 @@ export async function sendWelcome(env, { by = '', slugs = null, now = Date.now()
   let sent = 0;
   let owedN = 0;
   let refused = 0;
+  let setup = 0;
+  const refusedNames = [];
+  const sentNames = [];
   const unmarked = [];
   for (const a of mine) {
     const to = plain(a.email);
+    // (their email changed on People since it was claimed, so nobody has this address now: never sent to the address
+    // they left. Put back, still owed with its key, so it goes to the one they have now, as every Advisory Board email
+    // does: Advisory Board QA round 28. Found by the address, which a rename or a swap of web addresses never moves off
+    // them; a read that fails is no reason to hold it)
+    const there = await DB.prepare('SELECT 1 AS x FROM reveal_board_emails WHERE lower(trim(email)) = ? LIMIT 1').bind(to).first().then((x) => !!x, () => true);
+    if (!there) {
+      owedN += 1;
+      await markClaim(DB, a, now, to, sentAt(a.was) ? a.was : null).catch((e) => console.error('[advisory-mail] a welcome whose email changed wasn’t put back (it can go again in ten minutes)', a.slug, e?.message || e));
+      continue;
+    }
     // Each welcome its own Resend call under its own key (as the board's sends are, ./_board.js sendOnce): the same
     // welcome asked for twice within a day (the press, then the heartbeat after one that didn't say) goes once, and
     // Resend's 409 for one it has already is a welcome that went. One sent on purpose again (Send it again on their row)
     // is a welcome of its own: keyed by the one before it, at this address. Keyed by the address it goes to, never their
     // web address: renamed on People while it was going, it's still the same welcome to the same person (round 18)
     const r = await sendEmailItems(env, [{ to: a.email, ...welcomeMessage(greetingOf(a, preferred), lead.name) }], { from: FROM, replyTo: lead.email, tags: tag('advisory-welcome'), idempotencyKey: a.key });
-    const how = sendOutcome(r);
+    let how = sendOutcome(r);
+    // (email not set up, for one whose earlier try under this key may have reached Resend: whether it went can't be told,
+    // so it stays owed, never "didn't go": round 28)
+    if (how === 'setup' && a.lost) how = 'owed';
     if (how === 'went') {
       sent += 1;
+      sentNames.push(a.name);
       // A welcome that went is a welcome that went: its mark not saving never makes it read as one that didn't. It
       // stays claimed and owed, and the heartbeat's send of it, once the claim is ten minutes old, asks Resend under the
       // same key, which sends nothing again and answers as before: then it's marked
@@ -1320,20 +1608,25 @@ export async function sendWelcome(env, { by = '', slugs = null, now = Date.now()
       }
     } else {
       // (owed: put back as it was, still written down as waiting with its key, so the heartbeat sends it at its next
-      // beat; its answer lost, when, so it's asked again only while Resend keeps its key. Refused: put back, and taken
-      // off as owed. One that doesn't save is a claim that lapses in ten minutes, owed all the same, and never stops the
-      // rest of these going)
-      if (how === 'refused') refused += 1; else owedN += 1;
-      await markClaim(DB, a, now, to, sentAt(a.was) ? a.was : null, { unowe: how === 'refused', lost: how === 'lost' ? at : '' })
+      // beat; its answer lost, when, so it's asked again only while Resend keeps its key. Refused, or email not set up:
+      // put back, taken off as owed, and written down as didn't go, with why, in the same write, for their row and
+      // Waiting on you (Advisory Board QA round 28). One that doesn't save is a claim that lapses in ten minutes, owed all
+      // the same, and never stops the rest of these going)
+      const no = didntGo(how);
+      if (no) { refused += 1; if (how === 'setup') setup += 1; refusedNames.push(firstWord(a.name) || a.name); } else owedN += 1;
+      await markClaim(DB, a, now, to, sentAt(a.was) ? a.was : null, { unowe: no, lost: how === 'lost' ? at : '', notSent: no ? { at, to, why: how, ...(via ? { via } : {}) } : null })
         .catch((e) => console.error('[advisory-mail] a welcome that didn’t go wasn’t put back (it can go again in ten minutes)', a.slug, e?.message || e));
     }
   }
-  // (the log of what went is for staff to read: one that doesn't save never makes the welcomes read as not sent)
-  if (mine.length) {
-    await remember(DB, { kind: 'welcome', by, sent, failed: failed + refused, ...(owedN ? { owed: owedN } : {}), ...(who ? { who } : {}) }, now)
+  // (the log of what went is for staff to read: one that doesn't save never makes the welcomes read as not sent. It
+  // lists a welcome once, when it went: never one refused or with email not set up, and one owed now is listed when the
+  // heartbeat sends it: Advisory Board QA round 28)
+  if (sent) {
+    const named = who || (sentNames.length <= 3 ? andWords(sentNames) : many(sent));
+    await remember(DB, { kind: 'welcome', by, sent, ...(named ? { who: named } : {}) }, now)
       .catch((e) => console.error('[advisory-mail] welcome log', e?.message || e));
   }
-  return { sent, failed, owed: owedN, refused, going, had, ...(unknown ? { unknown } : {}), ...(unmarked.length ? { unmarked } : {}), ...(unsure ? { unsure } : {}), ...(changed ? { changed } : {}) };
+  return { sent, failed, owed: owedN, refused, ...(setup ? { setup } : {}), ...(refused ? { refusedNames } : {}), going, had, ...(unknown ? { unknown } : {}), ...(unmarked.length ? { unmarked } : {}), ...(unsure ? { unsure } : {}), ...(changed ? { changed } : {}) };
 }
 /** Whether their email on People is another than `to` now (a read that fails: can't tell, so not said) */
 async function emailChanged(DB, slug, to) {
@@ -1353,7 +1646,12 @@ export function welcomesSaid(r) {
   if (r.sent) parts.push(`Sent to ${many(r.sent)}.`);
   if (r.owed) parts.push(r.sent ? `${r.owed === 1 ? 'One more goes' : `${r.owed} more go`} in a few minutes.` : `It goes to ${many(r.owed)} in a few minutes.`);
   if (r.going) parts.push(`${r.going === 1 ? 'One was' : `${r.going} were`} already on ${r.going === 1 ? 'its' : 'their'} way.`);
-  if (r.refused) parts.push(`The email service refused ${r.refused === 1 ? 'one' : r.refused}, so ${r.refused === 1 ? 'it' : 'those'} didn’t go. Check their emails on People, then try again.`);
+  // (from why, in the one place's words: email not set up is said as that, never the email service's no: round 28)
+  if (r.refused) {
+    parts.push(r.refusedNames?.length === r.refused ? signInNotSent({ names: r.refusedNames, setup: r.setup === r.refused })
+      : r.setup === r.refused ? `The site’s email isn’t set up, so ${r.refused === 1 ? 'one' : r.refused} didn’t go.`
+        : `The email service refused ${r.refused === 1 ? 'one' : r.refused}, so ${r.refused === 1 ? 'it' : 'those'} didn’t go. Check their emails on People, then try again.`);
+  }
   if (r.changed) parts.push(`${r.changed === 1 ? 'One person’s email' : `${r.changed} people’s emails`} changed on People just now, so ${r.changed === 1 ? 'it wasn’t' : 'those weren’t'} sent. Check ${r.changed === 1 ? 'it' : 'them'} and press again.`);
   if (r.unsure) parts.push(`${r.unsure === 1 ? 'One' : r.unsure} may not have gone: ${r.unsure === 1 ? 'it’s' : 'they’re'} on ${r.unsure === 1 ? 'their row' : 'their rows'} below to send again.`);
   if (r.failed) parts.push(`${r.failed === 1 ? 'One' : r.failed} didn’t go just now. Try again in a moment.`);
@@ -1373,8 +1671,8 @@ async function signedInEver(DB, slug) {
  * (Peter, Nov 18 2026). As Board's: never to someone who has signed in already, and never twice within AGAIN_MS
  * ("Send it again" after that). It goes only once the sign-in knows their address, so its link works when it lands:
  * the list is brought up to date first if it doesn't yet.
- * → { sent: 1, again, at } | { owed: 1 } (no answer that says: it goes by itself, under its key) | { refused: 1 } (Resend's
- *   own no) | { failed: 1 } | { gone } | { noEmail, why: 'none' | 'bad' | 'group' | 'staff' } | { signedIn }
+ * → { sent: 1, again, at } | { owed: 1 } (no answer that says: it goes by itself, under its key) | { refused: 1, setup? }
+ *   (Resend's own no, or email not set up) | { failed: 1 } | { gone } | { noEmail, why: 'none' | 'bad' | 'group' | 'staff' } | { signedIn }
  *   | { going } | { tooSoon, at } | { notReady, why: 'sign-in' (Cloudflare, minutes) | 'setup' (Board → Members says what's left) }
  */
 export async function sendWelcomeTo(env, slug, { by = '', now = Date.now(), fetchImpl = fetch } = {}) {
@@ -1403,9 +1701,10 @@ export async function sendWelcomeTo(env, slug, { by = '', now = Date.now(), fetc
   const r = await sendWelcome(env, { by, slugs: [slug], now, anyway: true, again: true, hand: true, fresh: true, via: 'run-it', who: me.name, greet: decided ? { [slug]: greet } : {} });
   // (it went, whatever doesn't save after it: a mark that didn't save is left owed, for the heartbeat to write)
   if (r.sent) return { sent: 1, again: !!state.at, at: new Date(now).toISOString() };
-  // (no answer that says: owed, with its key, and the heartbeat sends it in a few minutes. Resend's own no: said)
+  // (no answer that says: owed, with its key, and the heartbeat sends it in a few minutes. Resend's own no, or email not
+  // set up (setup): said from why, in public/admin/advisory-words.js signInNotSent's words, round 28)
   if (r.owed) return { owed: 1 };
-  if (r.refused) return { refused: 1 };
+  if (r.refused) return { refused: 1, ...(r.setup ? { setup: true } : {}) };
   if (r.going) return { going: true };
   // (their email on People changed between the reads and the claim: nothing was sent, said so. Resend was never asked)
   if (r.changed) return { changed: 1 };

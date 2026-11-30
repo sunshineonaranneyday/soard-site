@@ -40,7 +40,7 @@ import {
   signInKnown, minutesTarget, meetingOver, meetingHeld, inviteIsRecord, shareWaits, cleanTemplate, followAddresses,
   noInviteFor, waitsForApproval, minutesApprover, heldOn, chairReviewDay, approvedFileOf, FILE_STAYS, askedOf, heldNoSend,
   UNSURE_SAVED, sendUntilAnswered, uploadId, uploadKey,
-  minutesKept, MINUTES_STAY,
+  minutesKept, MINUTES_STAY, minutesDocOf, minutesToSign,
 } from './board-shared.js';
 import { openScreen, mirrorUrl, useScreen, usePages, stepKey, useCover } from './board-present.js';
 import { printMinutesTemplate, downloadMinutesDocx, withStated, typedOver } from './board-minutes-template.js';
@@ -256,8 +256,10 @@ const GOES_AGAIN = 'It goes again once you change something or press Try again.'
  *              approved, minutes approved that aren't in Board): puts that back as the site has it now (j.meeting) →
  *              what didn't happen, in words ("Not on the board page"), said with the site's why. Never sent again as it
  *              went, and the rest saves at once, so nothing typed after it waits behind it. '' for anything else
- * → { st: { s: saved | unsaved | saving | error | gone, at, why }, save({ own, again }), soon(ms), savedAt(at), cancel(),
+ * → { st: { s: saved | unsaved | saving | asking | error | gone, at, why }, save({ own, again }), soon(ms), savedAt(at), cancel(),
  *     stop(): never again, stopped(): whether it has stopped (left without saving, deleted, or stopped) }
+ *   `asking`: a save that met another is waiting on its question (send's `asking(true)`), said as not saved yet, never
+ *   "Saving…" behind the question (Board QA round 16)
  *   save() → the last answer (null when nothing went). `again`: pressed (Try again, ⌘S), so it goes even as it came back
  *   no before. `own(j)`: a change pressed (Share, Mark them approved), which goes as pressed, and says for itself what a
  *   save that doesn't go means for it, in place of "Not saved", the first time one doesn't
@@ -303,7 +305,8 @@ function useAutosave({ pending, contents = null, check = null, send, took, where
       put('saving');
       k.busy = (async () => {
         const went = now();
-        const j = await f.send();
+        // (a question open on the way, a save that met another: the line says it isn't saved yet, never "Saving…")
+        const j = await f.send({ asking: (on) => { if (!k.dropped) put(on ? 'asking' : 'saving'); } });
         // (what went: a merge with a save made meanwhile changes it on the way)
         const sent = typeof j.sent === 'string' ? j.sent : went;
         k.busy = null;
@@ -387,7 +390,7 @@ function useAutosave({ pending, contents = null, check = null, send, took, where
     }
     const soon = (ms = 1200) => {
       if (k.dropped || !fns.current.pending() || asHeld()) return;
-      if (k.s !== 'saving') put('unsaved');
+      if (k.s !== 'saving' && k.s !== 'asking') put('unsaved');
       clearTimeout(k.timer);
       k.timer = setTimeout(save, ms);
     };
@@ -422,10 +425,33 @@ function useAutosave({ pending, contents = null, check = null, send, took, where
   return { st, save, soon, savedAt: savedNow, cancel, stop, stopped };
 }
 
+/**
+ * A meeting's save that met the site's copy (its 409: `theirs`), merged with this page's (`mine`) from the copy it went
+ * from (`was`), item by item (mergeMeeting): `ask`, the clashes to ask about, and `merged(prefer)`, the copy to send once
+ * that's answered ('mine' or 'theirs'). Minutes approved on the site (minutesKept): what they state can never take what
+ * was typed here, whichever way a question went, so a clash in it is never asked. It goes as typed, and the site refuses
+ * it in MINUTES_STAY's words, so the page shows the read-only view with what was typed kept in "Typed here and not saved"
+ * (MeetingEditor's refused), as when the other tab only approved them; the rest saves after. Only a clash in what
+ * approved minutes don't state (a private note, a to-do) asks, and its answer is only for that. Board QA round 16, Nov
+ * 29 2026: "Keep what’s here, or take the other tab’s?" of words the site then refused either way
+ */
+export function siteMerge(was, mine, theirs) {
+  const kept = minutesKept(theirs);
+  return {
+    ask: mergeMeeting(was, kept ? withStated(mine, theirs) : mine, theirs).clashes,
+    // (approved on the site: what they state as typed here whatever was answered, withStated over the merge that keeps this page's)
+    merged: (prefer = 'mine') => {
+      const out = mergeMeeting(was, mine, theirs, { prefer }).merged;
+      return kept && prefer !== 'mine' ? withStated(out, mergeMeeting(was, mine, theirs).merged) : out;
+    },
+  };
+}
+
 /** The line that says whether it's saved, at the top of a meeting and the agenda template: `saved` says a save that went */
 function SaveState({ st, save, saved = null }) {
   return html`<span class=${`bm-saved ${st.s === 'error' || st.s === 'gone' ? 'is-error' : st.s === 'saved' ? 'is-quiet' : ''}`} role="status" aria-live="polite" tabindex="-1">
     ${st.s === 'saving' ? 'Saving…'
+      : st.s === 'asking' ? 'Not saved yet'
       : st.s === 'unsaved' ? 'Saving in a moment'
       : st.s === 'gone' ? html`<span title=${st.why}>Not saved: deleted</span>`
       : st.s === 'error' ? html`<span title=${st.why}>Not saved</span> <button type="button" class="btn btn-ghost btn-sm" onClick=${async () => { await save({ again: true }); requestAnimationFrame(() => document.querySelector('.bm-saved')?.focus()); }}>Try again</button>`
@@ -463,7 +489,7 @@ export function MeetingEditor({ meeting, ctx, step: asked }) {
     pending: () => editable(mRef.current) !== editable(saved.current),
     contents: () => editable(mRef.current),
     check: () => (mRef.current.date ? '' : 'A meeting needs a date'),
-    send: async () => {
+    send: async ({ asking = () => {} } = {}) => {
       let sent = editable(mRef.current);
       sentBoard.current = boardOf(mRef.current);
       let j = await call({ action: 'save-meeting', meeting: mRef.current, base: base.current });
@@ -484,19 +510,23 @@ export function MeetingEditor({ meeting, ctx, step: asked }) {
         }
         const was = saved.current;
         const theirs = cleanMeeting(j.current);
-        const { clashes } = mergeMeeting(was, cleanMeeting(mRef.current), theirs);
+        // (a clash in what minutes approved on the site state is never asked: siteMerge)
+        const clashes = siteMerge(was, cleanMeeting(mRef.current), theirs).ask;
         let prefer = 'mine';
         if (clashes.length) {
           // (everyone whose save changed what clashes: the copy this page opened and each save since, every one with the
           // renames' addresses followed as the site follows them, so a rename's own rewrite is never a change of its own)
           const follow = (x) => (j.addressesNow ? cleanMeeting(followAddresses(x, j.addressesNow)) : x);
           const who = clashWho({ clashes, was: follow(opened), mine: cleanMeeting(mRef.current), saves: j.saves, savers: j.savers, by: j.current.updatedBy, shape: (d) => cleanMeeting(d), follow });
+          // (the save line says it isn't saved yet while the question is open, never "Saving…" behind it)
+          asking(true);
           const keepMine = await ask(clashQuestion({ by: j.current.updatedBy, me: data.me, what: 'this meeting', clashes, who, unknown: who === null }));
+          asking(false);
           if (!keepMine) prefer = 'theirs';
         }
         saved.current = theirs;
         base.current = j.current.updatedAt;
-        setM((x) => ({ ...x, ...serverSet(j.current), ...editableOf(mergeMeeting(was, cleanMeeting(x), theirs, { prefer }).merged) }));
+        setM((x) => ({ ...x, ...serverSet(j.current), ...editableOf(siteMerge(was, cleanMeeting(x), theirs).merged(prefer)) }));
         sent = editable(mRef.current);
         sentBoard.current = boardOf(mRef.current);
         j = await call({ action: 'save-meeting', meeting: mRef.current, base: base.current });
@@ -1476,7 +1506,7 @@ export function AgendaTemplate({ ctx }) {
     where: 'the agenda template', markDirty: (d, where) => markDirty?.(d, where), addToast,
     pending: () => templateKey(latest.current.sections) !== sent.current,
     contents: () => templateKey(latest.current.sections),
-    send: async () => {
+    send: async ({ asking = () => {} } = {}) => {
       let sections = latest.current.sections;
       let j = await call({ action: 'save-settings', settings: { template: sections }, base: base.current });
       // (saved meanwhile again while this one merged: merged again, a few times at most)
@@ -1503,7 +1533,10 @@ export function AgendaTemplate({ ctx }) {
           // renames' addresses followed as the site follows them, so a rename's own rewrite is never a change of its own)
           const follow = (x) => (j.addressesNow ? asMeeting(followAddresses({ sections: x.sections }, j.addressesNow).sections) : x);
           const who = clashWho({ clashes, was: follow(opened), mine: asMeeting(latest.current.sections), saves: j.saves, savers: j.savers, by: j.current.by, shape: (d) => asMeeting(d), follow });
+          // (the save line says it isn't saved yet while the question is open, never "Saving…" behind it: Board QA round 16)
+          asking(true);
           const keepMine = await ask(clashQuestion({ by: j.current.by, me: ctx.data?.me, what: 'the agenda template', clashes, who, unknown: who === null }));
+          asking(false);
           if (!keepMine) prefer = 'theirs';
         }
         seen.current = theirs;
@@ -2789,8 +2822,13 @@ function WrapUp({ m, set, ctx, act, save, saved, keepSaved, take }) {
   // the other side), and the day it was held, once it has been
   const ap = minutesApprover(m, data.meetings);
   const apDay = ap ? heldOn(ap) : '';
-  const signed = m.files.filter((f) => f.kind === 'signed').at(-1);
   const signature = data.minutesSigned?.[m.id] || null;
+  // The signed copy by the one rule the board page, Print it all and Documents go by (./board-shared.js minutesDocOf):
+  // `kept`, the one for the minutes as they stand and the signature now on record; any other is an earlier one, never
+  // ticked as the signed copy. Board QA round 16, Nov 29 2026: "Signed copy kept" beside minutes changed after it
+  const doc = minutesDocOf(m, signature);
+  const signed = doc.copy;
+  const kept = doc.current;
   // What the board suggested on the board page, where the secretary or a founder decides it
   const fixes = data.corrections?.[m.id] || [];
   const fixing = fixes.filter((c) => c.state === 'waiting').length;
@@ -2865,6 +2903,18 @@ function WrapUp({ m, set, ctx, act, save, saved, keepSaved, take }) {
     addToast('The signed copy is kept with the meeting', 'info');
   };
   const vf = viewerFiles([signed].filter(Boolean));
+  // (a signature on record, on the minutes as they stand: signed, its copy made from it after)
+  const sigOn = !!signature && !signature.changed;
+  // (signed again only once they're approved, and only while they can be: minutesToSign, as the board page asks)
+  const secretary = data.members.some((p) => p.seat === 'secretary');
+  const again = !secretary ? 'A new signed copy can go here.' : minutesToSign(m, signature) ? 'The secretary is asked to sign them again.'
+    : !approved ? 'Once they’re approved again, the secretary is asked to sign them.' : 'A new signed copy can go here.';
+  const earlierLink = signed && !kept ? html` <a class="link" ...${viewerLink(vf, 0)}>${doc.copyWords}</a>` : null;
+  const signedSub = kept ? html`<a class="link" ...${viewerLink(vf, 0)}>${fileTitle(signed.name)}</a>`
+    : sigOn ? html`The signed copy is being made.${earlierLink}`
+      : signature?.changed ? html`The minutes changed after they were signed. ${again}${earlierLink}`
+        : signed ? html`${signed.earlier === 'draft' ? 'The minutes were marked as draft after the signed copy was put in.' : 'The minutes changed after the signed copy was put in.'} ${again}${earlierLink}`
+          : secretary ? 'The secretary signs them on the board page once they’re approved, or a PDF or a photo can go here.' : 'The secretary’s signed minutes, as a PDF or a photo.';
   const [sIn, sShared, sApproved] = statesOf([hasMinutes, m.shared, approved]);
   // Who approves them, as true for this meeting: the meeting that has them on its agenda, still ahead; or held, and
   // they aren't marked approved (said plainly, with the day Mark them approved gives them); or none in Board yet. Each
@@ -2893,7 +2943,7 @@ function WrapUp({ m, set, ctx, act, save, saved, keepSaved, take }) {
       ${fixing || fixed ? html`<${Task} state=${fixing ? 'todo' : 'done'} title=${fixing ? `${plural(fixing, 'correction')} waiting` : `${plural(fixed, 'correction')} made`} sub=${fixing ? `${fixing === 1 ? 'A board member suggested it' : 'Board members suggested them'} on the board page. Decide ${fixing === 1 ? 'it' : 'them'} there.` : 'Suggested on the board page, and on the minutes now.'}>
         ${fixing ? html`<a class="btn btn-ghost btn-sm" href=${`/admin/board/#/meetings/${m.id}`}>Open the board page</a>` : null}
       </${Task}>` : null}
-      <${Task} state=${signed ? 'done' : 'todo'} title=${signature && !signature.changed ? `Signed by ${signature.name}` : signed ? 'Signed copy kept' : 'The signed copy (optional)'} sub=${signature?.changed ? 'The minutes changed after they were signed. The secretary is asked to sign them again.' : signed ? html`<a class="link" ...${viewerLink(vf, 0)}>${fileTitle(signed.name)}</a>` : signature ? 'The signed copy is being made.' : data.members.some((p) => p.seat === 'secretary') ? 'The secretary signs them on the board page once they’re approved, or a PDF or a photo can go here.' : 'The secretary’s signed minutes, as a PDF or a photo.'}>
+      <${Task} state=${sigOn || kept ? 'done' : 'todo'} title=${sigOn ? `Signed by ${signature.name}` : kept ? 'Signed copy kept' : 'The signed copy (optional)'} sub=${signedSub}>
         ${ahead ? html`<span class="bd-muted">After the meeting.</span>` : html`<label class="btn btn-ghost btn-sm bd-pick">${working === 'signed' ? 'Uploading…' : signed ? 'Replace it' : 'Upload it'}<input type="file" class="sr-only" accept=".pdf,.jpg,.jpeg,.png,.heic,.docx" onChange=${(e) => { takeSigned(e.target.files[0]); e.target.value = ''; }} /></label>`}
       </${Task}>
     </ol>

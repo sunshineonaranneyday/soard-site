@@ -38,6 +38,9 @@ import { maybeReadGifts } from '../functions/api/_board-gifts.js';
 import { FIELD_JOB_STATUS } from '../functions/api/_reveals.js';
 import { cleanMeeting } from '../public/admin/board-shared.js';
 import { deflateRawSync } from 'node:zlib';
+import { inOneAtlantaDay } from './lib/atlanta-day.mjs';
+
+await inOneAtlantaDay(25); // (a run of up to 25 minutes stays on one day in Atlanta, the day it dates what it makes by)
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const OUT = join(ROOT, 'test-results/board-round12-member/');
@@ -694,7 +697,10 @@ try {
       costs: (j) => JSON.stringify([j.numbers?.costs?.makeovers?.length, j.numbers?.costs?.waiting?.length, j.numbers?.operating]),
       /* r13: the month-end balances are a part of their own (`history`), their read failing marks it and the page opens */
       history: (j) => JSON.stringify((j.cashHistory || []).length),
-      projects: (j) => JSON.stringify([j.numbers?.projects?.building?.map((b) => b.name), j.numbers?.projects?.waiting?.length, j.numbers?.reveals?.length]),
+      /* r16: the reveal days are a part of their own, `reveals`: their read failing marks that, never the makeovers (Board
+         QA round 16, public/admin/board/unread.js UNREAD_WORDS.reveals) */
+      projects: (j) => JSON.stringify([j.numbers?.projects?.building?.map((b) => b.name), j.numbers?.projects?.waiting?.length]),
+      reveals: (j) => JSON.stringify(j.numbers?.reveals?.length),
       kids: (j) => JSON.stringify(j.numbers?.impact ? [j.numbers.impact.kids, j.numbers.impact.rooms, j.numbers.impact.byYear?.length] : null),
       gifts: (j) => JSON.stringify(j.gifts ? [j.gifts.count, j.gifts.total] : null),
       givers: (j) => JSON.stringify((j.gifts?.list || []).map((g) => g.name || g.company || 'anonymous')),
@@ -711,7 +717,7 @@ try {
     await read(ALEX);
     const base = DB._db.export();
     const fresh = async () => { curDB = await createD1({ bytes: base }); };
-    const WORDS = { history: 'The month-end balances couldn’t load just now', money: 'The money couldn’t load just now', projects: 'The makeovers couldn’t load just now', kids: 'The kids served couldn’t load just now', gifts: 'The major gifts couldn’t load just now', givers: 'The givers’ names couldn’t load just now', sources: 'The tax returns and audits couldn’t load just now', glance: 'The year at a glance, from the latest tax return, couldn’t load just now', events: 'The events couldn’t load just now', costs: 'What makeovers cost couldn’t load just now' };
+    const WORDS = { history: 'The month-end balances couldn’t load just now', money: 'The money couldn’t load just now', projects: 'The makeovers couldn’t load just now', kids: 'The kids served couldn’t load just now', gifts: 'The major gifts couldn’t load just now', givers: 'The givers’ names couldn’t load just now', sources: 'The tax returns and audits couldn’t load just now', glance: 'The year at a glance, from the latest tax return, couldn’t load just now', events: 'The events couldn’t load just now', costs: 'What makeovers cost couldn’t load just now', reveals: 'The reveal days couldn’t load just now' };
     for (const who of [SAM, ALEX]) {
       await fresh();
       const clean = await read(who);
@@ -745,9 +751,9 @@ try {
           await open(p, hash);
           await sleep(hash === '#/' ? 1500 : 1800);
           const text = await p.evaluate(() => document.querySelector('main')?.innerText.replace(/\s+/g, ' ') || '');
-          const where = { '#/': ['money', 'projects', 'kids', 'gifts', 'givers'], '#/financials': ['money', 'gifts', 'givers', 'sources', 'glance', 'costs'] }[hash] || ['money', 'projects', 'events'];
+          const where = { '#/': ['money', 'projects', 'reveals', 'kids', 'gifts', 'givers'], '#/financials': ['money', 'gifts', 'givers', 'sources', 'glance', 'costs'] }[hash] || ['money', 'projects', 'reveals', 'events'];
           for (const part of marked.filter((x) => where.includes(x))) if (!text.includes(WORDS[part])) unsaid.push(`k=${k} ${hash} ${part}`);
-          const zero = [[/\b0 kids served|0\s*kids served/, 'kids'], [/None right now/, 'projects'], [/No gifts of \$1,000 or more yet/, 'gifts'], [/\bAnonymous\b/, 'givers'], [/Nothing on the calendar yet|No events on the calendar/, 'events'], [/No reveals on the calendar yet/, 'projects']].filter(([re, part]) => marked.includes(part) && re.test(text));
+          const zero = [[/\b0 kids served|0\s*kids served/, 'kids'], [/None right now/, 'projects'], [/No gifts of \$1,000 or more yet/, 'gifts'], [/\bAnonymous\b/, 'givers'], [/Nothing on the calendar yet|No events on the calendar/, 'events'], [/No reveals on the calendar yet/, 'reveals']].filter(([re, part]) => marked.includes(part) && re.test(text));
           for (const [, part] of zero) zeros.push(`k=${k} ${hash} ${part}`);
           if (marked.includes('money') && hash === '#/' && /Cash in the bank/.test(text)) zeros.push(`k=${k} ${hash} money: a cash figure drawn`);
         }

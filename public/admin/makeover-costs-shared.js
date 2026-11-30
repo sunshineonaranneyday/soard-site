@@ -30,6 +30,25 @@ export const typeById = (id) => TYPES.find((t) => t.id === id) || TYPES[4];
 /** The operating balance SOARD keeps; what's over it can go to makeovers (Peter, Nov 4 2026: "its arbitrary") */
 export const OPERATING_BALANCE = 500000;
 /**
+ * What makeovers cost's reads beside JobTread's copy, each a part of the board page's numbers of its own
+ * (../../functions/api/_makeover-costs.js, functions/api/_board.js liveNumbers): the season's plan, the waiting
+ * families' scores, their applications (their names, rooms and scores' link), the sponsors' pledges and their names
+ * (Board QA round 16)
+ */
+export const COST_PARTS = ['seasonPlan', 'scores', 'applicants', 'pledges', 'sponsors'];
+/**
+ * What of What makeovers cost can be said with some of those parts not read (`unread`: the numbers' flags), one rule
+ * for its card, its item, the screen, Print and search: the recommended pipeline rests on the season's plan (`pipe`);
+ * who the money starts and in what order (each family covered or not, what the next one needs, what's left) on the
+ * scores, the applications and the pledges (`order`: the first of them not read, or ''). Everything else (the money
+ * free, what's underway, each family's likely cost, the completed makeovers) is drawn as read
+ * → { pipe, order, lost: [part] }
+ */
+export function costsKnown(unread) {
+  const u = unread || {};
+  return { pipe: !u.seasonPlan, order: ['scores', 'applicants', 'pledges'].find((p) => u[p]) || '', lost: COST_PARTS.filter((p) => u[p]) };
+}
+/**
  * The recommended pipeline: how many makeovers SOARD can build, not what the money allows today (funding follows as
  * the reserve builds). The pace: this year's reveals, done and still set for a day this year. The next season's
  * room: staff's plan for it (Applicants → Scores, "Makeovers in <year>") or else that pace, less what already carries

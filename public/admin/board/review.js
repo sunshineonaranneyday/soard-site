@@ -21,7 +21,7 @@ import { h, htm, useState, useEffect, useRef, useMemo } from '../vendor.js';
 import { money } from '../board-shared.js';
 import { dayText } from './parts.js';
 import { compact, Blank, budgetName } from './money.js';
-import { emptyRead } from './unread.js';
+import { emptyRead, beforeTryAgain } from './unread.js';
 
 const html = htm.bind(h);
 const API = '/api/board-portal';
@@ -199,7 +199,7 @@ function NoteEditor({ meetingId, itemId, k, line, note, onSaved, onClose }) {
   }, []);
   const done = async () => { if (await save()) onClose(); };
   const status = st === 'saving' ? 'Saving…' : st === 'waiting' ? 'Saving in a moment' : st === 'saved' ? (sent.current ? 'Saved' : 'Note taken off') : st
-    ? html`<span class="fr-note__err" role="alert">Not saved: ${st} <button type="button" class="fr-linkbtn" onClick=${save}>Try again</button></span>` : '';
+    ? html`<span class="fr-note__err" role="alert">Not saved: ${beforeTryAgain(st)} <button type="button" class="fr-linkbtn" onClick=${save}>Try again</button></span>` : '';
   const id = `${rowId(k)}-t`;
   return html`<div class="fr-note is-editing">
     <label class="sr-only" for=${id}>Your note on ${line}</label>

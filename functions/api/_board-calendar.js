@@ -147,7 +147,7 @@ async function handOver(DB, today) {
       // in Google Calendar either)
       const invite = same ? { ...cur.invite, replies: { ...(cur.invite.replies || {}), ...(cur.calendar.replies || {}) }, location: cur.invite.location || cur.invite.place, place: placeOf(cur) || cur.invite.place } : cur.invite;
       return { ...cur, calendar: null, invite };
-    });
+    }, { orNull: true });
     n += 1;
   }
   return n;
@@ -188,7 +188,7 @@ async function look(env, { fetchImpl, now, handOver: first }) {
       const ev = await res.json().catch(() => null);
       // Deleted in Google Calendar: the meeting stays, its invite doesn't (Send the invite puts it back)
       if (res.status === 404 || res.status === 410 || (res.ok && ev?.status === 'cancelled')) {
-        const done = await patchMeeting(env.DB, m.id, (cur) => (cur.invite?.eventId === inv.eventId ? { ...cur, invite: null, inviteGone: at } : cur));
+        const done = await patchMeeting(env.DB, m.id, (cur) => (cur.invite?.eventId === inv.eventId ? { ...cur, invite: null, inviteGone: at } : cur), { orNull: true });
         if (!done?.invite) counts.gone += 1;
         continue;
       }
@@ -201,12 +201,12 @@ async function look(env, { fetchImpl, now, handOver: first }) {
       if (drift && inv.putBackFor !== drift && !noInviteFor(m, now)) {
         // (People not answering the send: nothing went, and the look says so and stays due, so the next one puts it back)
         try { await sendInvite(env, m.id, { fetchImpl, now }); } catch (err) { if (err.extra?.sending) continue; if (err.unread) { unread = true; continue; } throw err; }
-        await patchMeeting(env.DB, m.id, (cur) => (cur.invite ? { ...cur, invite: { ...cur.invite, putBackAt: at, putBackFor: drift } } : cur));
+        await patchMeeting(env.DB, m.id, (cur) => (cur.invite ? { ...cur, invite: { ...cur.invite, putBackAt: at, putBackFor: drift } } : cur), { orNull: true });
         counts.putBack += 1;
         continue;
       }
       if ((drift || '') !== (inv.differs || '')) {
-        await patchMeeting(env.DB, m.id, (cur) => (cur.invite?.eventId === inv.eventId ? { ...cur, invite: { ...cur.invite, differs: drift } } : cur));
+        await patchMeeting(env.DB, m.id, (cur) => (cur.invite?.eventId === inv.eventId ? { ...cur, invite: { ...cur.invite, differs: drift } } : cur), { orNull: true });
       }
       // Who's on it now and how they answered, by board member
       const attendees = ev?.attendees || [];
@@ -217,7 +217,7 @@ async function look(env, { fetchImpl, now, handOver: first }) {
       }
       const emails = attendees.map((a) => normEmail(a.email)).filter(Boolean);
       if (JSON.stringify(replies) === JSON.stringify(inv.replies || {}) && JSON.stringify(emails) === JSON.stringify(inv.emails || [])) continue;
-      await patchMeeting(env.DB, m.id, (cur) => (cur.invite?.eventId === inv.eventId ? { ...cur, invite: { ...cur.invite, replies, emails, guests: emails.length } } : cur));
+      await patchMeeting(env.DB, m.id, (cur) => (cur.invite?.eventId === inv.eventId ? { ...cur, invite: { ...cur.invite, replies, emails, guests: emails.length } } : cur), { orNull: true });
       counts.replies += 1;
     } catch (err) {
       errors.push(`${meetingName(m)}: ${String(err.message).slice(0, 200)}`);
