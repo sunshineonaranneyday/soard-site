@@ -31,8 +31,8 @@ import { useKept, More } from './parts.js';
 import { Face, Score, asked, place, areaWords, byScore, day, cache, seasonsOf, Media, useLook, familyOf, TryAgain } from './family-parts.js';
 import { FamilyMap } from './family-map.js';
 import { STAGES, stageLabel, byStage, isFamily, stageKnown } from './stages.js';
-import { itemsOf, inSeason, sumLine, Track, LifeBoard, SeasonSwitch, StageChip, STAGE_SCHEME, Journey, toStep } from './lifecycle.js';
-import { CouldntLoad } from './unread.js';
+import { itemsOf, inSeason, sumLine, Track, LifeBoard, SeasonSwitch, StageChip, STAGE_SCHEME, Journey, toStep, JobsNote } from './lifecycle.js';
+import { CouldntLoad, beforeTryAgain } from './unread.js';
 
 const html = htm.bind(h);
 /** A score, or a blank said to a screen reader (scoring-shared.js fmtScore writes a dash for none) */
@@ -83,14 +83,13 @@ export function FamiliesPage({ view = 'board', open = '', projects = null, revea
         <a href="#/families/map" aria-current=${view === 'map' ? 'true' : null}>Map</a>
       </div>
     </header>
-    ${err ? html`<div role="alert"><p class="bf-err">${err}</p><p class="bp-btns bp-btns--tight"><${TryAgain} retry=${retry} /></p></div>` : !data ? html`<p class="bp-muted">Opening the families…</p>` : html`
+    ${err ? html`<div role="alert"><p class="bf-err">${beforeTryAgain(err)}</p><p class="bp-btns bp-btns--tight"><${TryAgain} retry=${retry} /></p></div>` : !data ? html`<p class="bp-muted">Opening the families…</p>` : html`
       <div class="bf-filters">
         <${SeasonSwitch} seasons=${seasons} season=${shownSeason} setSeason=${(y) => { setSeason(y); setStage(null); }} />
       </div>
       <p class="bf-sum">${nbw(sumLine(list, shownSeason, app)) || 'Nobody here.'}</p>
       <${Track} list=${list} application=${windowed} onStep=${view === 'board' ? toStep : view === 'list' ? (k) => setStage(k) : null} jobsLost=${data.jobs === false} />
-      ${!data.jobs ? html`<p class="lc-note" role="status" data-unread="projects">JobTread can’t be reached right now, so each family’s step is their application’s.</p>` : null}
-      ${lost ? html`<${CouldntLoad} part="projects" cls="lc-note" />` : null}
+      <${JobsNote} jobs=${data.jobs} lost=${lost} />
       ${revealsLost ? html`<${CouldntLoad} part="reveals" cls="lc-note" />` : null}
       ${view === 'map' ? html`<${FamilyMap} key="map" families=${families} boundary=${data.boundary} open=${open} tall=${true} scheme=${STAGE_SCHEME} level=${2} away=${list.filter((x) => !isFamily(x))} again=${again} scoresLost=${scoresLost} />`
       : view === 'board' ? html`<${LifeBoard} key=${shownSeason} list=${list} application=${windowed} reveals=${reveals} revealsLost=${tagsLost} />
@@ -147,7 +146,7 @@ export function FamilyPage({ id, reveals = [], again = 0, revealsLost = false, l
   if (err) {
     return html`<div class="bf">${back}<div class="bp-card bp-empty bp-gap" role=${err.gone ? null : 'alert'}>
       <h1 class="bp-h2">${err.gone ? 'That family isn’t on the board page' : 'That family didn’t open'}</h1>
-      <p class="bp-muted">${err.gone ? html`The link may be cut short or out of date. Every family is in <a class="bp-link" href="#/families">Makeovers</a>.` : err.text}</p>
+      <p class="bp-muted">${err.gone ? html`The link may be cut short or out of date. Every family is in <a class="bp-link" href="#/families">Makeovers</a>.` : beforeTryAgain(err.text)}</p>
       ${err.gone ? null : html`<p class="bp-btns"><${TryAgain} retry=${retry} /></p>`}
     </div></div>`;
   }
@@ -171,6 +170,9 @@ export function FamilyPage({ id, reveals = [], again = 0, revealsLost = false, l
   const crit = criteriaOf(rubric);
   const cards = (f.cards || []).filter((c) => c.done > 0);
   const scoresLost = !!f.unread?.scores;
+  // (their reveal day is found by their own page, never by JobTread's projects: only the reveal days not read leave it
+  // unsaid; their step not known is said in Makeovers' words, never "The makeovers couldn't load" over their way. Board QA
+  // round 16 polish)
   const avg = f.score?.criteria || {};
   const talk = new Set(f.score?.talk || []);
   return html`<div class="bf">
@@ -180,9 +182,8 @@ export function FamilyPage({ id, reveals = [], again = 0, revealsLost = false, l
       <div><h1 class="bp-h1">${f.name}</h1><p class="bf-head__meta"><${StageChip} f=${f} /> <span>${nbw([f.season ? `${f.season} season` : '', f.kind === 'organization' ? 'Community project' : ''].filter(Boolean).join(' · '))}</span>${f.page ? html` <a class="bp-link" href=${f.page} target="_blank" rel="noopener">Their page</a>` : null}</p></div>
       <div class="bf-head__score"><${Score} s=${f.score} big=${true} lost=${scoresLost} /></div>
     </header>
-    <${Journey} f=${f} reveals=${lost || revealsLost ? [] : reveals} known=${stageKnown(f, f.jobs)} />
+    <${Journey} f=${f} reveals=${revealsLost ? [] : reveals} known=${stageKnown(f, f.jobs)} />
     ${stageKnown(f, f.jobs) ? null : html`<p class="lc-note" role="status" data-unread="projects">JobTread can’t be reached right now, so their step is their application’s.</p>`}
-    ${lost ? html`<${CouldntLoad} part="projects" cls="lc-note" />` : null}
     ${revealsLost ? html`<${CouldntLoad} part="reveals" cls="lc-note" />` : null}
     <${Media} f=${f} />
     <div class="bf-split">

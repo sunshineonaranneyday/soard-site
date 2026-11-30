@@ -1019,8 +1019,6 @@ export const STYLES = `
   .agx-more .bf-file { flex-wrap: wrap; }
   .agx-more .bf-file__main { flex: 1 1 100%; }
   .agx-more .bf-file .bd-goes { flex: 0 1 auto; min-width: 0; margin-right: auto; }
-  .agx-more .bf-seen { width: 10.5rem; }
-  .agx-more .bf-seen__t { white-space: nowrap; }
   /* Dragging: the one moving fades, a bar shows where it would land */
   .agx-item.is-dragging, .agx-sec.is-dragging { opacity: 0.4; }
   .agx-item.drop-before::before, .agx-item.drop-after::after, .agx-end.drop-before::before, .agx-sec.drop-before::before, .agx-sec.drop-after::after { content: ''; position: absolute; left: 0.4rem; right: 0.4rem; height: 3px; border-radius: 3px; background: var(--color-text); pointer-events: none; }
@@ -1202,8 +1200,13 @@ export const STYLES = `
   .bf-file { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.5rem 0.5rem 0.85rem; border-top: 1px solid var(--color-border); }
   .bf-file:first-child { border-top: none; }
   .bf-file__main { flex: 1; min-width: 0; }
-  .bf-seen { display: inline-flex; align-items: center; gap: 0.45rem; flex: none; width: 8.8rem; height: 32px; padding: 0 0.7rem 0 0.45rem; border-radius: 999px; border: 1px solid var(--color-border); background: var(--color-bg-card); font: inherit; font-size: var(--fs-xs); font-weight: 650; color: var(--color-text); cursor: pointer; }
+  .bf-seen { display: inline-flex; align-items: center; gap: 0.45rem; flex: none; height: 32px; padding: 0 0.7rem 0 0.45rem; border-radius: 999px; border: 1px solid var(--color-border); background: var(--color-bg-card); font: inherit; font-size: var(--fs-xs); font-weight: 650; color: var(--color-text); cursor: pointer; }
   .bf-seen:focus-visible { outline: 2px solid var(--color-text); outline-offset: 2px; }
+  /* Its label on one line, as wide as the longer of its two ("Board sees it", "Staff only"), so the switch never wraps
+     its words while there's room and switching never moves what's beside it (Board QA round 16 polish: a fixed width
+     wrapped "Board sees it" in Every file at 1280) */
+  .bf-seen__t { display: inline-grid; white-space: nowrap; }
+  .bf-seen__t::after { content: 'Board sees it'; height: 0; overflow: hidden; visibility: hidden; }
   .bf-seen__track { position: relative; flex: none; width: 26px; height: 16px; border-radius: 999px; background: var(--tone-success-fg); transition: background 0.15s; }
   .bf-seen__dot { position: absolute; top: 2px; left: 12px; width: 12px; height: 12px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,0.25); transition: left 0.15s; }
   .bf-seen.is-staff .bf-seen__track { background: var(--color-border-strong); }
