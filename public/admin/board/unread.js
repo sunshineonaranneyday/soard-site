@@ -11,6 +11,7 @@
  */
 
 import { h, htm } from '../vendor.js';
+import { COST_PARTS } from '../makeover-costs-shared.js';
 
 const html = htm.bind(h);
 
@@ -52,21 +53,47 @@ export const UNREAD_WORDS = {
   costs: 'What makeovers cost couldn’t load just now. Reload in a moment.',
   meetingDates: 'The board meetings on the calendar couldn’t load just now. Reload in a moment.',
   glance: 'The year at a glance, from the latest tax return, couldn’t load just now. Reload in a moment.',
+  // Board QA round 16: the reveal days (the reveals' read) their own part, never all the makeovers: Home, Makeovers, the
+  // meeting's items, Print and the screen draw the makeovers that loaded and say only that the days couldn't load
+  // (functions/api/_board.js liveNumbers); the scores, a part of the families' own read (Makeovers' list and a family's
+  // page: functions/api/_board-families.js), never "Not scored yet" from a read that failed
+  reveals: 'The reveal days couldn’t load just now. Reload in a moment.',
+  scores: 'The scores couldn’t load just now. Reload in a moment.',
+  // …and the parts of the meeting as it's held (?live, functions/api/_board.js liveReads), each said where the screen
+  // and the meeting's page draw it, the rest of the meeting drawn: who's here and the votes; the last meeting, for the
+  // item that approves its minutes and "Since we last met"
+  here: 'Who’s here and the votes couldn’t load just now. Reload in a moment.',
+  prior: 'The last meeting couldn’t load just now. Reload in a moment.',
+  // …and What makeovers cost's reads beside JobTread's copy, each its own part (functions/api/_makeover-costs.js): the
+  // waiting families' scores are `scores` too
+  applicants: 'The families’ applications couldn’t load just now, so some names and rooms aren’t shown. Reload in a moment.',
+  pledges: 'The sponsors’ pledges couldn’t load just now, so none is taken off here. Reload in a moment.',
+  sponsors: 'The sponsors’ names couldn’t load just now. Reload in a moment.',
+  seasonPlan: 'The makeovers planned for next season couldn’t load just now, so the recommended pipeline isn’t said here. Reload in a moment.',
 };
 /**
  * The parts of today's numbers (functions/api/_board.js liveNumbers `unread`, and the month-end balances portalData adds
  * to them): named apart from every part of the page's own read, so one never stands for the other (Board QA round 15:
  * the numbers' list of the meetings failing was marked as the page's meetings)
  */
-export const NUMBERS_PARTS = ['money', 'costs', 'projects', 'kids', 'events', 'meetingDates', 'history'];
+export const NUMBERS_PARTS = ['money', 'costs', ...COST_PARTS, 'projects', 'reveals', 'kids', 'events', 'meetingDates', 'history'];
 /**
  * Which parts of a meeting's numbers each live item draws from (an item's `live` kind): its place says the first of
  * them that failed, and draws nothing of it. The meeting's page, Print it all and the screen all go by this one list
  * (./portal.js LiveBlock, ./print.js liveBox, ./screen.js liveSlide)
  */
-export const LIVE_PARTS = { cash: ['money'], costs: ['money', 'costs'], projects: ['projects'], reveals: ['projects'], events: ['events'], meetings: ['meetingDates'] };
+export const LIVE_PARTS = { cash: ['money'], costs: ['money', 'costs'], projects: ['projects'], reveals: ['reveals'], events: ['events'], meetings: ['meetingDates'] };
 /** The part a live item of `kind` can't draw from in `n` (a meeting's numbers: today's have their flags), or '' */
 export const liveLost = (kind, n) => (LIVE_PARTS[kind] || []).find((p) => n?.unread?.[p]) || '';
+/**
+ * The parts a live item draws beside its own, said in its place when they failed while the item is drawn: the makeovers
+ * (JobTread's projects) with each one's reveal day on its card, the reveal days not read leaving every card there with no
+ * day said on it, never "Reveal date to come" (Board QA round 16). The meeting's page, Print it all and the screen go by
+ * this one list too
+ */
+export const LIVE_BESIDE = { projects: ['reveals'], costs: COST_PARTS };
+/** The parts beside a live item of `kind` that failed in `n` → [part] */
+export const liveBeside = (kind, n) => (LIVE_BESIDE[kind] || []).filter((p) => n?.unread?.[p]);
 /**
  * Which parts failed in the page's data, or in a meeting's numbers (`n`: a meeting today or ahead has today's, and its
  * flags; a past meeting's locked numbers have none) → { money?: true, projects?: true, ... }
@@ -91,6 +118,23 @@ export const UNREAD_PLACE = {
   'settings:contact': 'The board’s settings couldn’t load just now, so who to tell isn’t said here.',
   // (Home's For you: the to-dos from the meetings and the reports to write for them, Board QA round 15)
   'meetings:todo': 'Your to-dos and reports couldn’t load just now. Reload in a moment.',
+  // (Home's Makeovers underway tile, where it says the next reveal: Board QA round 16)
+  'reveals:next': 'The reveal days couldn’t load just now.',
+  // (a family's score in a row of the list, on the map, under their name: the list and their page say it whole)
+  'scores:one': 'Score couldn’t load',
+  // (the meeting as it's held, round 16: the roll call's count, a vote's, the quorum beside the roll call, the item that
+  // approves the last minutes, "Since we last met")
+  'here:roll': 'Who’s here couldn’t load just now.',
+  'here:vote': 'The votes couldn’t load just now, so they aren’t counted here.',
+  'settings:quorum': 'The board’s settings couldn’t load just now, so the quorum isn’t said here.',
+  'prior:minutes': 'The last meeting’s minutes couldn’t load just now. Reload in a moment.',
+  'prior:since': 'The last meeting couldn’t load just now, so what’s happened since isn’t shown here. Reload in a moment.',
+  // (the makeovers' track, the steps only JobTread says, awaiting funding to build: Board QA round 16)
+  'projects:steps': 'JobTread’s steps couldn’t load just now.',
+  // (What makeovers cost's sentence, who the money starts: it rests on the order the families would be funded in)
+  'scores:order': 'The scores couldn’t load just now, so who the money starts, and in what order, isn’t said here. Reload in a moment.',
+  'applicants:order': 'The families’ applications couldn’t load just now, so who the money starts isn’t said here. Reload in a moment.',
+  'pledges:order': 'The sponsors’ pledges couldn’t load just now, so who the money starts isn’t said here. Reload in a moment.',
 };
 /** The words a place says for a part that failed (`of`: the place, ./UNREAD_PLACE) */
 export const unreadWords = (part, of = '') => UNREAD_PLACE[`${part}:${of}`] || UNREAD_WORDS[part] || '';
@@ -136,17 +180,17 @@ export const emptyRead = (data, part, list = null, n = null) => !failed(data, pa
  * every route with every part failing in turn against this list
  */
 export const ROUTE_PARTS = {
-  home: ['money', 'projects', 'kids', 'gifts', 'givers', 'history', 'meetings', 'docs', 'settings', 'presenting', 'corrections', 'minutesSigned', 'notesWaiting', 'review'],
+  home: ['money', 'projects', 'reveals', 'kids', 'gifts', 'givers', 'history', 'meetings', 'docs', 'settings', 'presenting', 'corrections', 'minutesSigned', 'notesWaiting', 'review'],
   meetings: ['meetings', 'presenting', 'settings'],
-  meeting: ['meetings', 'presenting', 'money', 'costs', 'projects', 'events', 'meetingDates', 'settings', 'lineNotes', 'corrections', 'minutesSigned', 'notesWaiting'],
+  meeting: ['meetings', 'presenting', 'money', 'costs', ...COST_PARTS, 'projects', 'reveals', 'events', 'meetingDates', 'settings', 'lineNotes', 'corrections', 'minutesSigned', 'notesWaiting'],
   report: ['meetings', 'presenting', 'money', 'lineNotes', 'myAsks', 'ownFiles'],
   review: ['meetings', 'review'],
-  financials: ['money', 'costs', 'history', 'gifts', 'givers', 'sources', 'glance', 'meetings', 'docs'],
+  financials: ['money', 'costs', ...COST_PARTS, 'history', 'gifts', 'givers', 'sources', 'glance', 'meetings', 'docs'],
   people: [],
   documents: ['docs', 'meetings', 'facts', 'kids', 'settings', 'paperWords'],
   paper: ['docs', 'mark', 'copies', 'signedBodies'],
-  families: ['projects'],
-  family: ['projects'],
+  families: ['projects', 'reveals'],
+  family: ['projects', 'reveals'],
 };
 /** A route's name in ./ROUTE_PARTS, from the page's route ({ page, id, sub }) */
 export const routeName = (r) => (r.sub === 'report' ? 'report' : r.sub === 'review' ? 'review' : r.page === 'meetings' ? (r.id ? 'meeting' : 'meetings')

@@ -27,7 +27,8 @@ import { h, htm, useState, useEffect, useMemo, useRef } from '../vendor.js';
 import { useKept } from './parts.js';
 import { plural, initialsOf } from '../board-shared.js';
 import { sized, revealTag, cardId } from './kanban.js';
-import { Face, asked, read, cache, seasonsOf, day, byScore } from './family-parts.js';
+import { Face, asked, cache, seasonsOf, day, byScore, useLook, TryAgain } from './family-parts.js';
+import { CouldntLoad, unreadWords } from './unread.js';
 import { FamilyMap } from './family-map.js';
 import { nbw } from './costs.js';
 import { STAGES, PHASES, STAGE_KEYS, STAGE_OF_JOB, stageInfo, stageLabel, phaseOf, keyOf, colorOf, inMotion, countsOf, phaseCount, shownStages, trackStages, windowWords, byStage, isFamily, UNDERWAY } from './stages.js';
@@ -117,14 +118,16 @@ export function sumLine(list, season, application) {
  * stretch as one count (./stages.js phaseCount), the same the line above says: Building is those being built, and the
  * ones approved or awaiting funding are said under it
  */
-export function Track({ list, application = null, onStep = null }) {
+export function Track({ list, application = null, onStep = null, jobsLost = false }) {
   const counts = countsOf(list);
-  const steps = trackStages(counts);
+  // (JobTread not read: the steps only it says, awaiting funding to build, aren't counted, never "0 in design" for a step
+  // not known; their place says so, and each family is at their application's step. Board QA round 16)
+  const steps = trackStages(counts).filter((s) => !(jobsLost && (s.key === 'funding' || UNDERWAY.has(s.key))));
   const phases = PHASES.map((p) => ({ ...p, steps: steps.filter((s) => s.phase === p.key), count: phaseCount(counts, p.key) }));
   const words = windowWords(application);
   return html`<div class="lc-track" style=${`grid-template-columns:${phases.map((p) => `${Math.max(1, p.steps.length)}fr`).join(' ')}`}>
     ${phases.map((p) => html`<section class=${`lc-phase is-${p.key}`} key=${p.key} aria-label=${p.label}>
-      <p class="lc-phase__head"><span><b class="lc-phase__n">${p.count.n}<span class="sr-only"> </span></b>${p.label}</span>${p.key === 'applying' && words ? html`<small class=${application?.open ? 'is-open' : ''}>${words}</small>` : null}${p.count.also.length ? html`<small class="lc-phase__also">${nbw(p.count.also.join(' · '))}</small>` : null}</p>
+      <p class="lc-phase__head"><span>${jobsLost && p.key === 'building' ? null : html`<b class="lc-phase__n">${p.count.n}<span class="sr-only"> </span></b>`}${p.label}</span>${jobsLost && p.key === 'building' ? html`<small class="lc-phase__also" data-unread="projects">${unreadWords('projects', 'steps')}</small>` : null}${p.key === 'applying' && words ? html`<small class=${application?.open ? 'is-open' : ''}>${words}</small>` : null}${p.count.also.length ? html`<small class="lc-phase__also">${nbw(p.count.also.join(' · '))}</small>` : null}</p>
       <ol class="lc-steps">${p.steps.map((s) => {
         const n = counts[s.key] || 0;
         const inner = html`<b>${n}</b><span>${s.label}</span>`;
@@ -226,18 +229,22 @@ export function SeasonSwitch({ seasons, season, setSeason }) {
   </div>`;
 }
 
-/** Home's card: everyone from application to reveal, as a board or on the map */
-export function MakeoversCard({ n }) {
-  const [fam, setFam] = useState(cache.list);
-  const [err, setErr] = useState('');
+/**
+ * Home's card: everyone from application to reveal, as a board or on the map. The families read again with the page's
+ * reads (`again`: ./family-parts.js useLook, as Makeovers reads them), so the two agree once a read that failed comes
+ * back; `revealsLost`: the reveal days not read just now (Board QA round 16: a part of their own), every makeover drawn
+ * with no day said on it, and that alone said
+ */
+export function MakeoversCard({ n, again = 0, revealsLost = false, lost = false }) {
+  const { got: fam, err: lookErr, retry } = useLook('families', again, { first: cache.list, keep: (j) => { cache.list = j; } });
+  const err = lookErr?.text || '';
   const [season, setSeason] = useKept('lc-season', 'now');
   const [view, setView] = useKept('lc-view', 'board');
-  useEffect(() => {
-    let live = true;
-    read('families').then((j) => { if (!live) return; if (!j.ok) { setErr(j.error); return; } cache.list = j; setFam(j); });
-    return () => { live = false; };
-  }, []);
-  const all = useMemo(() => itemsOf(fam, n.projects), [fam, n.projects]);
+  // (`lost`: JobTread's projects not read just now. The card stays, drawn from the families' own read, each family at
+  // their application's step when JobTread can't be reached, as Makeovers draws them; only what comes from the
+  // projects says it couldn't load: Board QA round 16, the whole card was "The makeovers couldn't load")
+  const projects = lost ? null : n.projects;
+  const all = useMemo(() => itemsOf(fam, projects), [fam, projects]);
   const seasons = useMemo(() => seasonsOf([...(fam?.families || []), ...(fam?.makeovers || [])]), [fam]);
   const app = fam?.application || null;
   const list = useMemo(() => inSeason(all, season, app), [all, season, app]);
@@ -256,13 +263,16 @@ export function MakeoversCard({ n }) {
         <button type="button" aria-pressed=${view === 'map'} onClick=${() => setView('map')}>Map</button>
       </div>
     </div>
-    ${err ? html`<p class="bf-err" role="alert">${err} The makeovers from JobTread are below.</p>` : null}
-    <p class="lc-sum">${fam ? nbw(sumLine(list, season, app)) || 'Nobody here.' : nbw('Opening the families…')}</p>
-    ${fam ? html`<${Track} list=${list} application=${season === 'now' || season === app?.year ? app : null} onStep=${view === 'board' ? toStep : null} />` : null}
+    ${err ? html`<div role="alert"><p class="bf-err">${err}${lost ? '' : ' The makeovers from JobTread are below.'}</p><p class="bp-btns bp-btns--tight"><${TryAgain} retry=${retry} /></p></div>` : null}
+    ${fam ? html`<p class="lc-sum">${nbw(sumLine(list, season, app)) || 'Nobody here.'}</p>` : err ? null : html`<p class="lc-sum">${nbw('Opening the families…')}</p>`}
+    ${fam ? html`<${Track} list=${list} application=${season === 'now' || season === app?.year ? app : null} onStep=${view === 'board' ? toStep : null} jobsLost=${fam.jobs === false} />` : null}
     ${fam && !fam.jobs ? html`<p class="lc-note" role="status" data-unread="projects">JobTread can’t be reached right now, so each family’s step is their application’s.</p>` : null}
+    ${lost ? html`<${CouldntLoad} part="projects" cls="lc-note" />` : null}
+    ${revealsLost ? html`<${CouldntLoad} part="reveals" cls="lc-note" />` : null}
     ${view === 'map' && fam
-      ? html`<${FamilyMap} key="lc-map" families=${families} boundary=${fam.boundary} scheme=${STAGE_SCHEME} away=${away} />`
-      : html`<${LifeBoard} key=${`${fam ? 'all' : 'jobs'}-${season}`} list=${list} application=${season === 'now' || season === app?.year ? app : null} reveals=${n.reveals || []} limit=${true} />`}
+      ? html`<${FamilyMap} key="lc-map" families=${families} boundary=${fam.boundary} scheme=${STAGE_SCHEME} away=${away} again=${again} scoresLost=${!!fam.unread?.scores} />`
+      // (nothing read to draw yet: no board, never "Nobody here" over the families still on their way or not read)
+      : fam || !lost ? html`<${LifeBoard} key=${`${fam ? 'all' : 'jobs'}-${season}`} list=${list} application=${season === 'now' || season === app?.year ? app : null} reveals=${n.reveals || []} revealsLost=${revealsLost || lost} limit=${true} />` : null}
   </section>`;
 }
 

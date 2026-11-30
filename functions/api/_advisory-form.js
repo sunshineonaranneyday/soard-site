@@ -164,7 +164,15 @@ const EITHER_TITLE = /^(?:don|major|master)$/i;
 const RANKS = `adm admiral cmdr cdr commander cdre commodore capt cpt captain col colonel ltc ltcol lt lieutenant ltjg lcdr
   maj ~major =gen general =brig brigadier bgen majgen ltgen ltg radm rdml vadm fadm sgt sergeant ssg ssgt sfc msg msgt
   gysgt mgysgt tsgt smsgt cmsgt cmsaf cmssf sgm sgtmaj csm sma cpl corporal lcpl pfc pvt private spc specialist ens ensign
-  cwo wo1 cw2 cw3 cw4 cw5 1lt 2lt 1stlt 2ndlt 1sg 1stsgt amn airman a1c sra seaman po1 po2 po3 cpo scpo mcpo mcpon =mg =bg`;
+  cwo wo1 cw2 cw3 cw4 cw5 1lt 2lt 1stlt 2ndlt 1sg 1stsgt amn airman a1c sra seaman po1 po2 po3 cpo scpo mcpo mcpon =mg =bg
+  2dlt pv1 pv2 gunny %chief ^wo ^sn ^sa ^sr ^ab`;
+// Round 28 (finding 4, the lead's rule: "CWO3 Jordan Ames", "SP4 Jordan Ames", "PV2 Jordan Ames" were planned at
+// cwo3-jordan-ames, sp4-jordan-ames, pv2-jordan-ames): every branch's numbered ranks and the pay grades, written by rule as
+// each branch writes them, "<letters>:<first>-<last>": the Navy's, Marines' and Coast Guard's chief warrant officers
+// (CWO2 to CWO5), the Army's (CW2 to CW5, WO1), its privates (PV1, PV2) and its specialists of old (SP4 to SP9), the Space
+// Force's specialists (Spc1 to Spc4), the Navy's petty officers (PO1 to PO3), and the pay grades (E-1 to E-9, W-1 to W-5,
+// O-1 to O-10). Typed with a hyphen or without, "E-7" as "E7"
+const RANK_GRADES = `cwo:2-5 cw:2-5 wo:1-1 pv:1-2 sp:4-9 spc:1-4 po:1-3 e:1-9 w:1-5 o:1-10`;
 // (and of more words, a space between, each typed with its dots or without: "Lt. Col.", "Rear Admiral", "Master Sgt.")
 const RANK_PHRASES = `lt_col lt_cmdr lt_cdr lt_gen lt_jg maj_gen brig_gen rear_adm vice_adm fleet_adm sgt_maj sgt_major 1st_lt 2nd_lt
   1st_sgt master_sgt staff_sgt gunnery_sgt gy_sgt tech_sgt first_sgt command_sgt_maj chief_master_sgt senior_master_sgt
@@ -177,39 +185,96 @@ const RANK_PHRASES = `lt_col lt_cmdr lt_cdr lt_gen lt_jg maj_gen brig_gen rear_a
   seaman_recruit first_lt second_lt general_of_the_army chief_of_staff sgt_1st_class sgt_first_class lance_cpl cmd_sgt_maj
   command_sgt_maj staff_sgt_maj master_gunnery_sgt senior_chief_po master_chief_po chief_po 1st_sgt_maj sergeant_1st_class
   petty_officer_1st_class petty_officer_2nd_class petty_officer_3rd_class airman_1st_class private_1st_class pfc_2
-  chief_warrant_officer_2 chief_warrant_officer_3 chief_warrant_officer_4 chief_warrant_officer_5 warrant_officer_1`;
+  chief_warrant_officer_2 chief_warrant_officer_3 chief_warrant_officer_4 chief_warrant_officer_5 warrant_officer_1
+  2d_lt 2d_lieutenant 2nd_lieutenant 1st_lieutenant sgt_major gunnery_sgt_major master_gunnery_sergeant brig_general
+  space_force_specialist chief_master_sergeant_of_the_air_force sergeant_major_of_the_army master_chief_petty_officer_of_the_navy`;
 let RANK_KIND = null;
 let RANK_SEQ = null;
+let RANK_GIVEN = null;
+let RANK_WORDS = null;
 const ranksBuild = () => {
   RANK_KIND = new Map();
-  for (const r of splitWords(RANKS)) {
-    const k = r.replace(/^=/, '');
+  const grades = splitWords(RANK_GRADES).flatMap((g) => {
+    const [, a, from, to] = g.match(/^(\w+):(\d+)-(\d+)$/u);
+    return Array.from({ length: Number(to) - Number(from) + 1 }, (_, n) => `${a}${Number(from) + n}`);
+  });
+  RANK_GIVEN = new Set();
+  for (const r of [...splitWords(RANKS), ...grades]) {
+    const k = r.replace(/^[=^%]/, '');
     // (a given or family name too, on the lists: a title only before a whole name, never the greeting's)
     const k2 = k.replace(/^~/, '');
-    RANK_KIND.set(k2, r.startsWith('=') ? 'marked' : (r.startsWith('~') || onTheLists(k2) || familyNameLast(k2) || familyFirst(k2)) ? 'named' : 'title');
+    RANK_KIND.set(k2, r.startsWith('=') ? 'marked' : r.startsWith('^') ? 'caps' : (r.startsWith('~') || r.startsWith('%') || onTheLists(k2) || familyNameLast(k2) || familyFirst(k2)) ? 'named' : 'title');
+    if (r.startsWith('%') || r.startsWith('^')) RANK_GIVEN.add(k2);
   }
   RANK_SEQ = new Set(splitWords(RANK_PHRASES).map((p) => p.replace(/_/g, ' ')));
+  // (round 28: every length the phrases have, longest first; and every word of them)
+  RUN_LENGTHS = [...new Set([...RANK_SEQ].map((p) => p.split(' ').length))].sort((a, b) => b - a);
+  RANK_WORDS = new Set([...RANK_SEQ].flatMap((p) => p.split(' ')));
 };
 // (a word that's one of the ranks, as typed: 'title', a title wherever it's typed; 'named', a name too, a title only before
 // a whole name and never the greeting's; '' for none. A marked one is a title with its dot ("Gen.", "Brig."), and in
 // capitals a name too ("MG", "BG", being initials as often); without either, nothing)
+// (round 28: "^" before one, letters of two that are a name, a word or initials as often ("SA", "SN", "AB", "WO", "SR"): a
+// rank only typed in capitals, and then a name too, as a marked one in capitals is; never with dots, "S.R." being initials and
+// "Sr." Sister or Senior. "%" before one, and "^": a name too, and a title only before a given name the lists know, "Chief
+// Jordan Ames", never before another title or a word that isn't a name, "Chief Justice", "Chief of Police", "SA de CV")
+// (whether one is a title only before a given name the lists know)
+const rankBeforeGiven = (raw) => { if (!RANK_GIVEN) ranksBuild(); return RANK_GIVEN.has(bare(raw)) && !!rankOf(raw) && !TITLE.test(raw); };
 const rankOf = (raw) => {
   if (!RANK_KIND) ranksBuild();
   const kind = RANK_KIND.get(bare(raw));
+  if (kind === 'caps') return /^\p{Lu}{2,3}$/u.test(raw) ? 'named' : '';
   if (kind !== 'marked') return kind || '';
+  // (initials with their dots are initials, never a rank: "M.G. Ames", "B.G. Smith")
+  if (/^(?:\p{L}\.)+\p{L}\.?$/u.test(raw)) return '';
   return /\.$/u.test(raw) ? 'title' : /^\p{Lu}{2,3}$/u.test(raw) ? 'named' : '';
 };
-/** (for the tests: the ranks, as RANKS writes them, and those of more words) */
-export const rankLists = () => ({ ranks: splitWords(RANKS), phrases: splitWords(RANK_PHRASES).map((p) => p.replace(/_/g, ' ')) });
+/** (for the tests: the ranks, as RANKS writes them, the numbered ones and pay grades, RANK_GRADES', and those of more words) */
+export const rankLists = () => {
+  if (!RANK_KIND) ranksBuild();
+  return { ranks: splitWords(RANKS), grades: [...RANK_KIND.keys()].filter((r) => /\d/u.test(r)), phrases: splitWords(RANK_PHRASES).map((p) => p.replace(/_/g, ' ')) };
+};
 // (a title before a name, TITLE's or a rank's; one that's a name too, RANK's or a rank's)
 const titleWord = (w) => TITLE.test(w) || !!rankOf(w);
 const rankName = (w) => RANK.test(w) || rankOf(w) === 'named';
 // (a rank typed as letters are after a name, with its dot or in capitals: "Jordan Ames LTC", "Ames, Jordan Col.")
-const rankAfter = (raw) => rankOf(raw) === 'title' && (/\.$/u.test(raw) || /^[\p{Lu}\d]{2,6}$/u.test(raw));
+// Round 28 (finding 4, the lead's rule: "Jordan Ames GySgt" was at jordan-ames-gysgt, and "Jordan Ames GEN" greeted Jordan but
+// planned at jordan-ames-gen): after a name, every way the branches write one there, with its dot, in capitals, in the
+// Marines' and the Air Force's mixed capitals without a dot ("GySgt", "SSgt", "LtCol", "SrA", "CMSgt", "2ndLt"), with its
+// number ("CWO3", "E-7"), or as its short form written as a word ("Capt", "Sgt", "Col", "Amn", "Gunny"). Written out, a word
+// of five letters or more that's a word of a rank or a title of more words too ("General", "Admiral", "Sergeant"), only with
+// its dot or in capitals: written so it's the last word of a title of more words as often ("Solicitor General", "Consulate
+// General", "Rear Admiral"). One that's a name too, or initials as often ("MG", "BG", "GEN", "SA", "Major"), only with its
+// dot, or in capitals in a name with small letters (`cased`): never as a word, "Jordan Ames Major", "Jordan Gen". The one
+// reading of a rank after a name, the greeting's (plainParts) and Add's (trail)
+const rankAfter = (raw, cased = false) => {
+  if (!RANK_KIND) ranksBuild();
+  const kind = RANK_KIND.get(bare(raw));
+  if (!kind || !/^[\p{L}\d]+(?:[-'][\p{L}\d]+)*\.?$/u.test(raw)) return false;
+  if (kind === 'title') {
+    return /\.$/u.test(raw) || /\d/u.test(raw) || /\p{Ll}\p{Lu}|^\p{Lu}{2}/u.test(raw) || raw.replace(/[^\p{L}]/gu, '').length <= 4
+      || (!RANK_WORDS.has(bare(raw)) && !TITLE.test(raw) && !GREET_TITLE.test(raw));
+  }
+  if (kind === 'caps') return cased && /^\p{Lu}{2,3}$/u.test(raw);
+  return /\.$/u.test(raw) || (cased && /^[\p{Lu}\d]{2,6}$/u.test(raw.replace(/-/gu, '')));
+};
+/** (round 28: a word, as Add's matching keeps it, small letters and no accents, that's one of the ranks and no name on the lists
+ * written as a word, "gen", "mg", "sa", never "major": _advisory-add.js) */
+export const rankKey = (k) => { if (!RANK_KIND) ranksBuild(); const kind = RANK_KIND.get(String(k)); return !!kind && kind !== 'named'; };
+// (one that's a name too, set apart in capitals: matching tries it kept too, as letters that are names too, trail's `could`)
+const rankAlsoAName = (raw) => { if (!RANK_KIND) ranksBuild(); const kind = RANK_KIND.get(bare(raw)); return (kind === 'named' || kind === 'marked' || kind === 'caps') && !raw.includes('.'); };
+// (round 28: whether the last word is the end of a rank of more words, "staff sgt", "Rear Admiral": never set apart alone)
+const endsRankRun = (ws) => runLengths().some((m) => ws.length >= m && rankRun(ws.slice(-m)) === m);
+// (the lengths a rank of more words can have, longest first: round 28, the longest the phrases have, "Chief Master Sergeant of
+// the Air Force" being seven)
+let RUN_LENGTHS = null;
+const runLengths = () => { if (!RANK_SEQ) ranksBuild(); return RUN_LENGTHS; };
+// (how many words at the end are a rank of more words, `least` words of the name left before it: 0 for none)
+const rankRunAtEnd = (ws, least) => runLengths().find((m) => ws.length - m >= least && rankRun(ws.slice(-m)) === m) || 0;
 // (how many words at i are a rank of more than one word, as typed with their dots or without, the longest: 0 for none)
 const rankRun = (ws, i = 0) => {
   if (!RANK_SEQ) ranksBuild();
-  for (let m = Math.min(5, ws.length - i); m >= 2; m--) if (RANK_SEQ.has(ws.slice(i, i + m).map(bare).join(' '))) return m;
+  for (let m = Math.min(RUN_LENGTHS[0], ws.length - i); m >= 2; m--) if (RANK_SEQ.has(ws.slice(i, i + m).map(bare).join(' '))) return m;
   return 0;
 };
 // After a name, never part of it: a generation, or letters for a degree or credential ("Jordan Ames Jr", "Pat Lee
@@ -240,8 +305,8 @@ const afterName = (raw, { comma = false, caps = false } = {}) => {
   if (/^(jr|sr)$/.test(w) && /^\p{L}\.\p{L}/u.test(raw)) return false;
   if (AFTER_NAME.test(w)) return true;
   if (CAMEL_DEGREE.test(raw)) return true;
-  // (round 27: a rank written as letters are, "LTC", "Col.")
-  if (rankAfter(raw)) return true;
+  // (round 27: a rank written as letters are, "LTC", "Col."; round 28: as each branch writes one, rankAfter)
+  if (rankAfter(raw, caps)) return true;
   // (a degree written with dots inside and none at the end: a letter or two, then more, a part of two letters or more
   // among them: "M.Ed", "M.Eng", "B.Pharm", "M.Sc.Ed", "M.Ed.S", "Dr.PH"; never all single letters, initials "J.R."; never
   // a family name in parts typed together, "St.James")
@@ -363,7 +428,9 @@ export function readName(full) {
       }
     };
     const after = () => (tail ? 1 : 2);
-    const titleAt = (k) => isTitle(w[k]) && (!isRank(w[k]) || nameAfter(k) >= after(k));
+    // (round 28: and one that's a title only before a given name, "Chief", "SA", before one the lists know or initials)
+    const titleAt = (k) => isTitle(w[k]) && (!isRank(w[k]) || nameAfter(k) >= after(k))
+      && (!rankBeforeGiven(w[k]) || !!listedGiven(w[k + 1] || '') || /^(?:\p{L}\.)+\p{L}?\.?$/u.test(w[k + 1] || ''));
     // (after a comma, a title on its own is one too: "Ames, Dr." is Dr. Ames. Only after one family name (`lone` false
     // otherwise): after a whole name what's after the comma is letters, "Jordan Ames, Dr." never a title for it. And never
     // one written as letters are, in capitals without a dot in a name with small letters: "Ames, MS" is Ames with a
@@ -423,6 +490,14 @@ export function readName(full) {
       // only with no first name to greet them by, `familyOnly`)
       partner.titles = theirTitles;
       partner.familyOnly = titledFamily || titleOnly;
+      // Round 28 (finding 3, the lead's rule: "Smith, Mary Beth & John" was shown as "Mary & John Beth Smith", "Ames, Jordan Lee
+      // & Amy Beth" as "Jordan & Amy Lee Ames"): after a comma, each one keeps their own given names, whole and in order
+      // (`given`, their letters set apart). A word after their first that the lists don't know as a given name may be a family
+      // name of their own (`ownMaybe`, "Smith, Mary Beth & John Jones"): the name then stays as typed, as round 20's rule 8 has it
+      if (tail && !titledFamily && !titleOnly) {
+        partner.given = [...core];
+        partner.ownMaybe = core.slice(1).some((x) => !initial(x) && !/^(?:\p{L}\.)+\p{L}?\.?$/u.test(x) && !listedGiven(x));
+      }
       // (their own whole name, to match them on People too: "Jordan & Amy Rowe" might be Amy Rowe. Letters after it are
       // never part of it, as they're never part of the first one's: "Jordan & Amy Rowe MD", "Jordan Rowe & Amy Lee CPA",
       // "Rowe, Jordan & Amy MD" are Amy Rowe and Amy Lee, and a last word that might be a family name in capitals is
@@ -453,15 +528,18 @@ export function readName(full) {
     const off = [];
     let could = null;
     const end = () => out[out.length - 1];
-    const alsoAName = (x) => ALSO_A_NAME.test(bare(x)) && !x.includes('.');
+    // (round 28: and a rank that's a name too or initials as often, set apart in capitals, "Jordan Ames GEN")
+    const alsoAName = (x) => (ALSO_A_NAME.test(bare(x)) && !x.includes('.')) || rankAlsoAName(x);
     // (a first name after a comma has no family name to keep: "Quill, Amy MD" is Amy, MD set apart)
     for (;;) {
       const n = piecesAtEnd(out, !first);
       // (round 27: and a rank of more words written after the name, "Jordan Ames 1st Lt.", "Ames, Jordan Lt. Col.")
-      const r = [3, 2].find((m) => out.length - m >= (first ? 1 : 2) && rankRun(out.slice(-m)) === m) || 0;
-      if (n) off.unshift(...out.splice(-n));
-      else if (r) off.unshift(...out.splice(-r));
-      else if (out.length > 1 && afterName(end(), { caps }) && (out.length > 2 || first || titled || !alsoAName(end()))) {
+      // (round 28, finding 4: the longer of the two, so a rank of three words is never read as letters in pieces and a word,
+      // "Jordan Ames Command Sgt. Maj." being Jordan Ames, never Jordan Ames Command)
+      const r = rankRunAtEnd(out, first ? 1 : 2);
+      if (r && r >= n) off.unshift(...out.splice(-r));
+      else if (n) off.unshift(...out.splice(-n));
+      else if (out.length > 1 && afterName(end(), { caps }) && (out.length > 2 || first || titled || !alsoAName(end())) && !(rankAfter(end(), caps) && endsRankRun(out))) {
         if (!could && alsoAName(end())) could = [...out];
         off.unshift(out.pop());
       } else break;
@@ -674,17 +752,21 @@ export function readName(full) {
   const ands = (parts[1].match(/(?:^|\s)(?:&|and)(?=\s|$)/giu) || []).length;
   // (a title and a family name for the second that's the first one's too, "Quill, Jordan & Mrs. Quill", is shared)
   const ownName = !!pair2?.ownFamily && pair2.map(bare).join(' ') !== last.map(bare).join(' ');
-  const asTyped = !!(pair2 && (pair2.shared || ownName)) || ands > 1 || (rest.length > 0 && !rest.every((p) => letters(p) || what(p)));
+  // (round 28, finding 3: and the other one with a word after their given name that may be a family name of their own)
+  const asTyped = !!(pair2 && (pair2.shared || ownName || pair2.ownMaybe)) || ands > 1 || (rest.length > 0 && !rest.every((p) => letters(p) || what(p)));
   // (the other one with a family name of their own after a title goes after the first one's whole name: "Quill, Jordan &
   // Mrs. De La Cruz" is Jordan Quill & Mrs. De La Cruz)
+  // (round 28, finding 3: each one's given names whole and in order, then the family name: "Mary Beth & John Smith")
   const reordered = `${(pair2?.ownFamily ? [...titles, ...first, ...last, ...lastOff, ...firstOff, '&', ...pair2.titles, ...pair2]
-    : [...titles, ...(pair2 ? [first[0], '&', ...(pair2.titles || []), ...pair2, ...first.slice(1)] : first), ...last, ...lastOff, ...firstOff]).join(' ')}${rest.length ? `, ${rest.join(', ')}` : ''}`;
+    : [...titles, ...(pair2 ? [...first, '&', ...(pair2.titles || []), ...(pair2.given || pair2)] : first), ...last, ...lastOff, ...firstOff]).join(' ')}${rest.length ? `, ${rest.join(', ')}` : ''}`;
   const shown = asTyped ? typedS : reordered;
   // (a title alone for the other one, "Quill, Jordan & Mrs.": theirs is the family name before the comma)
   if (pair2?.familyOnly && !pair2.length) pair2.push(...last);
   // (the other one's whole name: with the family name before the comma when they have none of their own after it,
   // "Rowe, Jordan & Amy" and "Rowe, Jordan & Amy MD" are Amy Rowe; their letters never part of it)
-  const theirFamily = pair2?.whole?.length && pair2.whole.length === pair2.length ? last : [];
+  // (round 28, finding 3: and when all their words are given names, "Ames, Jordan Lee & Amy Beth" being Amy Beth Ames)
+  const allGiven = !!pair2?.given && !pair2.ownMaybe && !pair2.shared && pair2.whole?.length === pair2.given.length;
+  const theirFamily = pair2?.whole?.length && (pair2.whole.length === pair2.length || allGiven) ? last : [];
   // (and Add's web address follows the name as shown, in the order typed, its titles and letters set apart as for any
   // name: "Jordan, Amy and Sam Rowe" is at jordan-amy-and-sam-rowe (the coordinator, Nov 22 2026). `words`, what Add
   // matches people on, is as before)
@@ -736,6 +818,8 @@ const placeUnits = (ts, keys, i, cased, { headEnd = false } = {}) => {
   if (!PHRASES) buildPlaces();
   const k = keys[i];
   const out = [];
+  // (round 28, finding 4: a year after what's after a name goes with it, never starts it: a class's, "USNA '98", "USMA 2004")
+  if (/^['’‘]?\d{2}$|^\d{4}$/u.test(ts[i]) && i > 0) return [[1, false]];
   if (!k) return out;
   for (const n of phraseLens(keys, i)) out.push([n, true]);
   // (round 27, finding 4: a base, by rule, "Fort Bragg", "Naval Station Norfolk", "Robins AFB"; and a rank before the
@@ -743,7 +827,10 @@ const placeUnits = (ts, keys, i, cased, { headEnd = false } = {}) => {
   const base = baseLen(ts, keys, i);
   if (base) out.push([base, true]);
   const rank = rankRun(ts, i) || (rankOf(ts[i]) ? 1 : 0);
-  if (rank && i + rank < keys.length && militaryAt(keys, i + rank)) out.push([rank, true]);
+  if (rank && i + rank < keys.length && militaryAt(keys, i + rank)) out.push([rank, true, 'rank']);
+  // (round 28, finding 4: and a rank of more words at the end, whole, so a join or a word of the military inside it never cuts it
+  // in two, "Jordan Ames Chief of Staff", "Jordan Ames Senior Airman")
+  if (rank > 1 && i + rank === keys.length) out.push([rank, true, 'rank']);
   // (round 27: an organisation's units marked 'org', what's before one read more strictly, cutAfter)
   if (HEADS.has(k) && keys[i + 1] === 'of' && i + 2 < keys.length) out.push([keys.length - i, true, 'org']);
   if (headEnd && i === keys.length - 1 && HEADS.has(k)) out.push([1, true, 'org']);
@@ -752,9 +839,17 @@ const placeUnits = (ts, keys, i, cased, { headEnd = false } = {}) => {
   // by its head, "Banco de México", "Agencia Hispana de Seguros")
   const org = orgFrom(keys, i, headEnd) || esFrom(keys, i);
   if (org) out.push([org, true, 'org']);
+  // (round 28, finding 2: an organisation read back from the word that names its kind, "Mercy Corps", "Royal Navy", "Royal
+  // Air Force", "Hope Realty"; and finding 3: a firm's name with "&" or "and" in it, "Ernst & Young": each one whose first
+  // word may be a name, so only after a family name, placeTail)
+  const back = orgBack(keys, i);
+  if (back) out.push([back, true, 'named-org']);
+  if (firmAt(ts, keys, i)) out.push([keys.length - i, true, 'named-org']);
   // (round 26, finding 3: a country's name only as written, accents and all, "Ísland"; and letters that are a family name
   // too only in capitals in a name with small letters, "Jordan Ames ANG")
-  if (ACCENT_ONLY.has(plain(ts[i])) || capsLetters(ts[i], cased)) out.push([1, true]);
+  // (round 28: each marked by its kind, placeTail: a country's a place, letters are letters)
+  if (capsLetters(ts[i], cased)) out.push([1, true, 'letters']);
+  else if (ACCENT_ONLY.has(plain(ts[i]))) out.push([1, true, 'place']);
   const pre = k === 'the' || k === 'us' ? 1 : (k === 'united' && keys[i + 1] === 'states' ? 2 : 0);
   if (pre && i + pre < keys.length) for (const [n, , kind] of placeUnits(ts, keys, i + pre, cased, { headEnd })) out.push([pre + n, true, kind]);
   // (a state's name before an organization, "Georgia Department of Education", "Virginia Tech": never before a word that
@@ -766,15 +861,49 @@ const placeUnits = (ts, keys, i, cased, { headEnd = false } = {}) => {
     if (org) for (const [n, , kind] of placeUnits(ts, keys, j, cased, { headEnd })) out.push([st + n, true, kind]);
   }
   if (/^(?:county|city|district|township|borough|parish)$/u.test(keys[i + 1] || '') && keys[i + 2] !== 'of' && !(headEnd && i + 2 === keys.length) && /\p{L}/u.test(k)) out.push([2, true]);
-  if (NAMED_CITIES.has(k) && i + 1 < ts.length && stateAt(ts, i + 1, cased)) out.push([1, true]);
+  if (NAMED_CITIES.has(k) && i + 1 < ts.length && stateAt(ts, i + 1, cased)) out.push([1, true, 'place']);
   const w = plain(ts[i]);
   const last = i === ts.length - 1;
   const job = NOT_A_FIRST_NAME.test(w) && !/^(?:pastor|coach)$/u.test(w);
-  const where = whereWord(w, { named: last }) || stateAt(ts, i, cased);
+  const town = whereWord(w, { named: last });
+  const where = town || stateAt(ts, i, cased);
   // (the military and work words on their own, "Retired", "Navy" only last, as Georgia is: a given name too)
   const onItsOwn = ON_ITS_OWN_SET.has(k) && (last || !WHERES_NAMED.has(k));
-  if (job || where || onItsOwn || placeWord(w) || (ORG.test(w) && !ORG_AS_NAME.test(w))) out.push([1, job || where || onItsOwn || STANDALONE.has(k)]);
+  // (round 28, finding 1: each one marked by what it is, placeTail. A job, the military's or work's own word, or a state's
+  // letters in capitals beside small letters, is never a name; a place, a country or a business word may be one)
+  const kind = job ? 'job' : onItsOwn ? 'military' : !town && where && cased && /^\p{Lu}+$/u.test(ts[i].replace(/[^\p{L}]/gu, '')) ? 'letters' : 'place';
+  if (job || where || onItsOwn || placeWord(w) || (ORG.test(w) && !ORG_AS_NAME.test(w))) out.push([1, job || where || onItsOwn || STANDALONE.has(k), kind]);
   return out;
+};
+// Round 28 (finding 1, the lead's rule: "Mary Beth Jardine", "Ana Paula Formosa", "Mary Beth Blackshear" and "Mei Ling Lao" were
+// added at mary-beth, ana-paula and mei-ling, and "Mary Beth Taller" was offered as Mary Beth Jardine): whether the words left
+// before a cut still have a word that may be the family name. Past the given name (its first word, or two given names people go
+// by together, "Mary Beth", "Ana Paula", "Mei Ling"; the last person's, after "&" or "and"), a word that isn't an initial,
+// letters, a title or a family name's first word, and isn't a given name the lists know that's never a family name: "Mary Beth"
+// and "Mary Beth Ann" have none, "Jordan Ames", "Jordan Lee" and "Jordan Qorvath" have one. The words are as typed
+const JOINS_TWO = /^(?:&|\+|and|et|und|n)$/iu;
+const familyIn = (ts) => {
+  let ws = ts.filter((t) => /\p{L}/u.test(t) || JOINS_TWO.test(t));
+  for (let r = rankRun(ws); r || (ws.length > 1 && (titleWord(ws[0]) || /^the$/iu.test(ws[0]))); r = rankRun(ws)) ws = ws.slice(r || 1);
+  const p = ws.slice(ws.map((w) => JOINS_TWO.test(w) || /^[ye]$/u.test(w)).lastIndexOf(true) + 1);
+  const given = p.length >= 2 && LETTER_WORD.test(p[0]) && LETTER_WORD.test(p[1]) && givenPair(p[0], p[1]) ? 2 : 1;
+  return p.slice(given).some((w) => !/^\p{L}\.?$/u.test(w) && !/^(?:\p{L}\.)+\p{L}?\.?$/u.test(w) && !afterName(w) && !titleWord(w) && !PARTICLE_BEFORE.test(bare(w))
+    && !(listedGiven(w) && !familyNameLast(w) && !familyFirst(w)));
+};
+// (and a city or a town with its state or its country after it, "Blackshear GA", "Cairo Egypt", "Atlanta Georgia": a place
+// whatever's before it)
+// (and a country before "Veteran", "Vietnam Veteran", "Iraq Vet": a war's. `then`: the first word after a comma after it, "Mary
+// Beth Atlanta, GA")
+const placeThen = (ts, keys, i, cased, then = '') => {
+  if (i + 1 < keys.length && COUNTRY_KEYS.has(keys[i]) && /^(?:veterans?|vets?)$/u.test(keys[i + 1])) return true;
+  if (!(whereWord(plain(ts[i])) || NAMED_CITIES.has(keys[i]))) return false;
+  if (i + 1 >= keys.length) {
+    const k = placeKey(then);
+    return !!k && (STATE_PHRASES.has(k) || COUNTRY_KEYS.has(k) || (STATES.has(k) && !knownLetters(k)));
+  }
+  const j = i + 1;
+  return STATE_PHRASES.has(keys[j]) || STATE_PHRASES.has(`${keys[j]} ${keys[j + 1] || ''}`) || stateAt(ts, j, cased) || COUNTRY_KEYS.has(keys[j])
+    || phraseLens(keys, j).some((m) => COUNTRY_KEYS.has(keys.slice(j, j + m).join(' ')));
 };
 // (the lengths of the phrases of the lists starting at word i, longest first)
 const phraseLens = (keys, i) => {
@@ -883,9 +1012,26 @@ const placeTail = (ts, least = 2, opts = {}) => {
     start[i] = units[i].some(([m, s]) => s && all[i + m]);
   }
   let k = -1;
+  // Round 28 (finding 1, the lead's rule): a word that may be the person's family name is never cut on its own as a place, a
+  // country or a business word. Cut there only when what's left still has a family name (familyIn; `opts.family`: one before a
+  // comma, "Ames, Mary Beth Atlanta"), or on positive evidence it's a place: a place of more words or an organisation read
+  // from its head ("Peachtree City", "Fort Bragg", "City of Atlanta"), a city or town with its state or country after it
+  // ("Blackshear GA", "Atlanta, GA"). An organisation whose first word may be a name, read back from its last word or a firm's with "&" in
+  // it ("Hope Realty", "Smith & Jones"), the same. A job, the military's own words and letters are never a name ("Mary Beth
+  // Realtor", "Mary Beth USMC"). So "Mary Beth Jardine", "Ana Paula Formosa", "Mei Ling Lao" and "Mary Beth Blackshear" are
+  // read whole, as the live site read them before round 25, and "Jordan Ames Atlanta" is still Jordan Ames
+  const sure = (i) => {
+    const can = units[i].filter(([m, s]) => s && all[i + m]);
+    if (can.some(([m, , kind]) => (m > 1 && kind !== 'named-org') || (kind && kind !== 'place' && kind !== 'named-org'))) return true;
+    if (opts.family || familyIn(ts.slice(0, i))) return true;
+    // (a word that's the last of an organisation read back from it, "Jordan Mercy Corps": the organisation's, never the name's,
+    // whatever's said below of the organisation's first word)
+    for (let j = 0; j < i; j++) if (units[j].some(([m, , kind]) => kind === 'named-org' && j + m > i)) return true;
+    return can.some(([m, , kind]) => m === 1 && kind === 'place') && placeThen(ts, keys, i, cased, i === n - 1 ? opts.then : '');
+  };
   // (round 26: never right after the first word of a family name in parts, "María de los Ángeles" being a name, never María
   // de and Los Angeles; "Juan de la Cruz")
-  for (let i = 1; i < n && k < 0; i++) if (before[i] >= least && start[i] && !PARTICLE_BEFORE.test(keys[i - 1])) k = i;
+  for (let i = 1; i < n && k < 0; i++) if (before[i] >= least && start[i] && !PARTICLE_BEFORE.test(keys[i - 1]) && sure(i)) k = i;
   if (k < 0) return -1;
   // (round 26: from the first word, an organization read from its first word being as long as it is)
   for (let j = 0; j < k; j++) {
@@ -902,12 +1048,15 @@ const PARTICLE_BEFORE = /^(?:de|di|da|du|des|del|della|delle|degli|dei|dos|das|d
 // (the military and work words that stand on their own after a name)
 // (round 27: the military's of one word besides, the Seabees, the Citadel, the Pentagon, Quantico, the Airborne and the Rangers,
 // a reservist, a vet)
+// (round 28, finding 4: and Ramstein, the Air Force's base by its town's name alone, and a branch's people by the word for them,
+// an airman, a soldier: "Ames, Jordan Airman" is Jordan Ames)
 const ON_ITS_OWN = `army navy marines usmc usaf usn uscg military veterans veteran selfemployed freelance freelancer unemployed retired
-  seabees seabee citadel pentagon quantico airborne rangers reservist reservists reserves vet vets`;
+  seabees seabee citadel pentagon quantico airborne rangers reservist reservists reserves vet vets ramstein airman airmen soldier
+  soldiers`;
 // Round 27 (finding 4, the lead's rule: "Hope Fort Bragg" was greeted, "Jordan Ames Fort Liberty" kept it): the bases, by
 // rule. A kind of base before its name takes the word after it, or a place of more words ("Fort Bragg", "Ft. Liberty",
 // "Naval Station Norfolk", "Joint Base San Antonio", "MCAS Miramar", "Naval Air Station Pensacola"; never "JB" or "NAS",
-// initials and a name as often); "Camp", a family name
+// initials and a name as often, round 28 reading them only in capitals, BASE_CAPS); "Camp", a family name
 // too, only before a camp's name (CAMPS: "Camp Lejeune", "Camp Pendleton"); a kind written after its name takes the word
 // before it only when it's a base's name (BASES: "Robins AFB", "Moody Air Force Base", "Dobbins ARB"), never a word that
 // may be the person's own
@@ -917,6 +1066,12 @@ const BASE_BEFORE = `fort ft naval_station naval_air_station joint_base mcas mar
   marine_corps_recruit_depot mcrd`;
 const BASE_AFTER = `air_force_base afb arb air_reserve_base space_force_base sfb army_airfield aaf air_national_guard_base angb
   army_air_field`;
+// Round 28 (finding 4, the lead's rule: "Joy Schofield Barracks" was greeted, "Jordan Ames NAS Atlanta" was at jordan-ames-nas):
+// the bases by their words. "Barracks", a word only bases have, makes the word before it a base's name whatever it is
+// ("Schofield Barracks", "Marine Barracks"); the Navy's and the joint bases' own letters before a base's name, typed in capitals
+// (NAS, NAVSTA, JB and the like, "NAS Atlanta", "NAVSTA Norfolk", "JB Charleston": "Nas" is a name too)
+const BASE_AFTER_ANY = `barracks`;
+const BASE_CAPS = `nas navsta jb nsa nsb nab nws jrb naf nsf`;
 const CAMPS = `lejeune pendleton humphreys zama casey blanding shelby atterbury ripley grayling mabry lemonnier arifjan buehring
   kinser hansen schwab courtney gonsalves merrill bullis dodge beauregard navajo grafton santiago guernsey rilea swift bowie
   gruber mccain withycombe keyes mackall geiger upshur peary bonifas red_cloud hovey stanley foster butler`;
@@ -934,6 +1089,8 @@ let BASE_BEFORE_SET = null;
 let BASE_AFTER_SET = null;
 let CAMPS_SET = null;
 let BASES_SET = null;
+let BASE_AFTER_ANY_SET = null;
+let BASE_CAPS_SET = null;
 // (the military at word j: one of its words or letters, after "US", "U.S.", "The" or "United States" too)
 const militaryAt = (keys, j) => {
   if (!MILITARY_SET) buildPlaces();
@@ -946,13 +1103,17 @@ const baseLen = (ts, keys, i) => {
   const n = keys.length;
   const asName = (t) => !!t && /^\p{Lu}/u.test(t);
   // (a kind before its name: the longest kind, then a place of the lists or one word written as a name is)
+  // (round 28: or the Navy's and the joint bases' letters in capitals, "NAS Atlanta")
+  const caps = i + 1 < n && BASE_CAPS_SET.has(keys[i]) && /^\p{Lu}+$/u.test(ts[i]) ? 1 : 0;
   for (let m = Math.min(4, n - i - 1); m >= 1; m--) {
-    if (!BASE_BEFORE_SET.has(keys.slice(i, i + m).join(' '))) continue;
+    if (!BASE_BEFORE_SET.has(keys.slice(i, i + m).join(' ')) && !(m === 1 && caps)) continue;
     const j = i + m;
     const len = phraseLens(keys, j)[0] || 0;
     if (len) return m + len;
     if (asName(ts[j]) || !/\p{Ll}/u.test(ts.join(' '))) return m + 1;
   }
+  // (round 28: a base's name before "Barracks", whatever it is, "Schofield Barracks")
+  if (i + 1 < n && BASE_AFTER_ANY_SET.has(keys[i + 1]) && (asName(ts[i]) || !/\p{Ll}/u.test(ts.join(' '))) && /\p{L}/u.test(keys[i])) return 2;
   // ("Camp" before a camp's name)
   if (keys[i] === 'camp' && i + 1 < n) for (let m = Math.min(2, n - i - 1); m >= 1; m--) if (CAMPS_SET.has(keys.slice(i + 1, i + 1 + m).join(' '))) return 1 + m;
   // (a base's name before its kind, "Robins AFB", "Seymour Johnson Air Force Base")
@@ -966,28 +1127,32 @@ const baseLen = (ts, keys, i) => {
 // end set apart, after `least` words of the name)
 // (round 27: `info`, optional, says whether the cut is at an organisation, `org`, and whether nothing can say whose the
 // name's first words are, `unsure`)
-const cutAfter = (part, least, tail = true, info = {}) => {
+const cutAfter = (part, least, tail = true, info = {}, family = false, then = '') => {
   let p = part;
   const d = p.match(SPACED_DASH);
   // (what's after the dash a place, a company, a job or more than one word: one word alone may be a family name of two
   // typed with spaces, "Jordan Ames - Lee")
+  // (round 28, finding 1: and one word that's a place, a country or a business word only when what's before it still has a
+  // family name, as placeTail cuts one: "Mary Beth - Jardine" stays as typed)
   const after = d ? p.slice(d.index + d[0].length).trim() : '';
+  const lone = after.split(/\s+/).length === 1 && !NOT_A_FIRST_NAME.test(plain(after)) && !pronouns(after);
   const notName = after.split(/\s+/).length > 1 || placeOrOrg(after) || NOT_A_FIRST_NAME.test(plain(after)) || pronouns(after);
-  if (d && notName && nameCount(p.slice(0, d.index).trim().split(/\s+/)) >= least) p = p.slice(0, d.index);
+  const beforeDash = d ? p.slice(0, d.index).trim().split(/\s+/) : [];
+  if (d && notName && nameCount(beforeDash) >= least && (!lone || family || familyIn(beforeDash))) p = p.slice(0, d.index);
   let ts = p.trim().split(/\s+/).filter(Boolean);
   const counts = countsBefore(ts);
   const j = ts.findIndex((x, k) => k > 0 && k < ts.length - 1 && JOINS_A_PLACE.test(x) && counts[k] >= least);
   // (round 25: a place or an organization with "of" inside it, read whole before any "of" is: "Jordan Ames Democratic
   // Republic of the Congo", "Jordan Ames Isle of Man")
   const read = {};
-  const whole = tail ? placeTail(ts, least, { info: read }) : -1;
+  const whole = tail ? placeTail(ts, least, { info: read, family, then: d ? '' : then }) : -1;
   if (whole > 0 && (j < 0 || whole < j)) { Object.assign(info, read); return ts.slice(0, whole).join(' '); }
   if (j > 0) {
     // (round 25, finding 5: an organization or a place of the "X of Y" kind is all of it, its first words before the "of"
     // too, "Jordan Ames City of Atlanta", "Jordan Ames Federal Reserve Bank of Atlanta" being Jordan Ames)
     // (round 26, finding 2: "for" as "of", "Habitat for Humanity", "Community Foundation for Greater Atlanta")
     const atHead = {};
-    const h = tail && /^(?:of|for)$/iu.test(ts[j]) ? placeTail(ts.slice(0, j), least, { headEnd: true, info: atHead }) : -1;
+    const h = tail && /^(?:of|for)$/iu.test(ts[j]) ? placeTail(ts.slice(0, j), least, { headEnd: true, info: atHead, family }) : -1;
     if (h > 0) { Object.assign(info, atHead, { org: true }); return ts.slice(0, h).join(' '); }
     // (round 27, finding 2: "for" with no head before it, "Hope for Children": a word that names organisations, ORG_NAMES', a
     // given name too, is the organisation's own; among the name's first words, nothing says whose it is)
@@ -999,7 +1164,7 @@ const cutAfter = (part, least, tail = true, info = {}) => {
     ts = ts.slice(0, j);
   }
   const at = {};
-  const k = tail ? placeTail(ts, least, { info: at }) : -1;
+  const k = tail ? placeTail(ts, least, { info: at, family, then: d || j > 0 ? '' : then }) : -1;
   if (k > 0) { info.org = !!at.org; if (at.unsure) info.unsure = true; }
   return (k > 0 ? ts.slice(0, k) : ts).join(' ');
 };
@@ -1009,6 +1174,8 @@ export function ownWordsOf(full) {
   for (let n = 0; n < 4 && /[([{][^()[\]{}]*[)\]}]/u.test(t); n++) t = t.replace(/[([{][^()[\]{}]*[)\]}]/gu, ' ');
   t = t.replace(/[([{].*$/u, ' ');
   const lone = nameCount(t.split(',')[0].trim().split(/\s+/)) === 1;
+  // (round 28: the first word after the first comma, for a place before it, "Mary Beth Atlanta, GA", placeThen)
+  const then = (t.split(',')[1] || '').trim().split(/\s+/)[0] || '';
   const parts = t.split(',').map((part, i) => {
     // (after the first comma, only right after a lone family name, "Family, Given": what's after a whole name is the comma
     // reading's, round 22 and 23's, letters and partners among it)
@@ -1030,7 +1197,14 @@ export function ownWordsOf(full) {
     // (only after a person's name, starting with a given name the lists have or initials: "Law Offices of Jordan Nguyen"
     // stays as typed)
     // (round 27: past a rank of more words too, "1st Lt. Jordan Ames USA")
-    if (i === 0) { const lead = p.trim().split(/\s+/); const first = lead.slice(rankRun(lead)).find((x) => !titleWord(x) && !/^the$/iu.test(x)) || ''; if (listedGiven(first) || /^(?:\p{L}\.)+$/u.test(first)) p = cutAfter(p, 2); }
+    // (round 28: the rank of more words set apart while it's read, so a join inside it is never one after the name, "Master
+    // Chief Petty Officer of the Navy Jordan Ames")
+    if (i === 0) {
+      const lead = p.trim().split(/\s+/);
+      const r = rankRun(lead);
+      const first = lead.slice(r).find((x) => !titleWord(x) && !/^the$/iu.test(x)) || '';
+      if (listedGiven(first) || /^(?:\p{L}\.)+$/u.test(first)) p = [...lead.slice(0, r), cutAfter(lead.slice(r).join(' '), 2, true, {}, false, then)].join(' ');
+    }
     // (right after a lone family name and its comma, only when what's left starts with a given name the lists have:
     // "Ames, Jordan - Realtor" is Jordan Ames; "Ames, Fulton County" is never "Fulton")
     // (round 25, finding 7: a place, a company, a job or the military written straight after the given name too, "Ames, Jordan
@@ -1043,7 +1217,9 @@ export function ownWordsOf(full) {
     // live site; "Ames, Jordan Mercy Hospital of Atlanta" is Jordan Ames, Mercy being the hospital's own word)
     else if (i === 1) {
       const how = {};
-      const cut = cutAfter(p, 1, true, how);
+      // (round 28: the family name is the one before the comma, so a place, a country or a business word is cut after the
+      // given name as after a whole name)
+      const cut = cutAfter(p, 1, true, how, true);
       const ws = cut.split(' ');
       const at = ws.findIndex((x) => !titleWord(x));
       const first = ws[at] || '';
@@ -1432,7 +1608,19 @@ const MILITARY = `army navy marines air_force coast_guard marine_corps space_for
   military_officers_association wounded_warrior wounded_warriors wounded_warrior_project gold_star gold_star_mother
   gold_star_mothers gold_star_family gold_star_families gold_star_wife gold_star_wives gold_star_spouse blue_star
   blue_star_mother blue_star_mothers blue_star_family blue_star_families purple_heart team_rubicon
+  iraq_and_afghanistan_veterans_of_america association_of_the_united_states_army national_guard_association
+  national_guard_association_of_the_united_states navy_league navy_league_of_the_united_states fisher_house fisher_house_foundation
+  operation_homefront operation_gratitude tunnel_to_towers tunnel_to_towers_foundation folds_of_honor hire_heroes hire_heroes_usa
+  mission_continues semper_fi_fund team_rwb uscg_auxiliary army_emergency_relief navy_marine_corps_relief_society
+  air_force_aid_society va_hospital va_medical_centre
+  green_beret coast_guardsman coast_guardsmen army_ranger war_college
+  gulf_war persian_gulf_war vietnam_war korean_war iraq_war afghanistan_war cold_war desert_storm operation_desert_storm
+  operation_iraqi_freedom operation_enduring_freedom operation_new_dawn operation_inherent_resolve
+  twentynine_palms pearl_harbor parris_island cherry_point fort_leonard_wood
   marine disabled combat military war`;
+// (round 28, finding 4: by kind, the veterans' and the military's groups of more words, the people of a branch ("Green Beret",
+// "Coast Guardsman"), the wars and their operations ("Gulf War", with "Veteran" after it by rule), and the bases named by a
+// place of more words, "Twentynine Palms", "Parris Island")
 // (their letters: the Army, Navy, Air Force, Marine Corps, Coast Guard and Space Force, each Reserve, the Army and Air
 // National Guard, the Public Health Service, the NOAA Corps. Each stands on its own after a name, "Jordan Ames USSF", and
 // takes "Ret." after it, "USN Ret."; CAPS_ONLY's are a family name too, Ang being Chinese, so they're letters only typed in
@@ -1440,9 +1628,15 @@ const MILITARY = `army navy marines air_force coast_guard marine_corps space_for
 // (round 27, finding 4: the service academies', ROTC's and JROTC's, the veterans' groups', the JAG's, the Virginia Military
 // Institute's; one that's a given or family name too only in capitals, as ANG is, by rule, buildPlaces)
 const MILITARY_LETTERS = `usa usn usaf usmc uscg ussf usar usnr usafr usmcr uscgr usmcwr arng ang usphs noaa usna usma usafa uscga usmma
-  rotc jrotc nrotc afrotc arotc njrotc afjrotc mcjrotc ajrotc vfw dav amvets vva uso moaa ncoa jag vmi`;
+  rotc jrotc nrotc afrotc arotc njrotc afjrotc mcjrotc ajrotc vfw dav amvets vva uso moaa ncoa jag vmi
+  jblm jbsa jbphh jbab jber jbmdl jble jbmhh jbc mcrd mcas mcb mcagcc afb navsta
+  iava ausa ngaus moph vamc cap oif oef ond oir`;
+// (round 28, finding 4: and by kind, the joint bases' and the Marines' bases' letters (JBLM, JBSA, JBPHH, MCRD, MCAS, AFB,
+// NAVSTA); the veterans' and the military's groups' (IAVA, AUSA, NGAUS, MOPH, the Civil Air Patrol's CAP) and the VA's
+// medical centres' (VAMC); the wars' operations people served in (OIF, OEF, OND, OIR), each with "Veteran" after it too)
 // (round 27: and the Navy's SEALs, "SEAL", "SEALs", Seal and Seals being family names)
-const CAPS_ONLY = `ang seal seals`;
+// (round 28: and the Civil Air Patrol's CAP, "cap" being a word)
+const CAPS_ONLY = `ang seal seals cap`;
 // (the Guard, after a state's name or its short form: the National Guard, its Army and Air Guard, and a state's own Guard,
 // "Georgia Guard" being the Georgia National Guard's own short name, "Texas State Guard")
 const GUARDS = `national_guard army_national_guard air_national_guard guard army_guard air_guard state_guard state_defense_force`;
@@ -1513,6 +1707,41 @@ const ORG_NAMES = `grace mercy hope faith trinity joy charity liberty victory un
   zion eden bethel bethany shiloh genesis christian heaven angel angels emmanuel immanuel calvary carmel sharon hebron canaan
   goshen jericho galilee nazareth bethesda gethsemane star sky sunshine summit cedar magnolia rose lily olive pearl golden
   noble royal sterling legend eagle junior senior marine marines art arts`;
+// Round 28 (finding 2, the lead's rule: "Ames, Jordan Mercy Corps" was read as "Jordan Mercy Ames", "Ames, Jordan Royal Navy" as
+// "Jordan Royal Ames", and "Jordan Ames Hope Realty" was at jordan-ames-hope): an organisation that ends in a word that names
+// its kind and ends a name on its own is read back to its first word, as round 27 reads one back from its head word, its words
+// before that word the ones before a head (ORG_BEFORE's, ORG_NAMES' given names among them: "Mercy Corps", "Royal Navy", "Hope
+// Realty", "Trinity Group", "Golden Company", "Eagle Airlines"). The words it's read back from: every word that ends a name on
+// its own, STANDALONE's and ON_ITS_OWN's (the business words, the employers, the countries, the military's own words and
+// letters: "Corps", "Airlines", "Navy", "Google", "Pizzeria"), the company forms among the jobs, these, and the military's of
+// more words ("Royal Air Force")
+const ORG_ENDS = `group realty company co inc llc llp pllc ltd corp`;
+// (how many words from word i are such an organisation, 0 for none)
+const orgBack = (keys, i) => {
+  if (!ORG_ENDS_SET) buildPlaces();
+  if (!ORG_BEFORE_SET.has(keys[i])) return 0;
+  // (the first kind after its words, "Royal Marines" being one, "Marines" a word before a head too)
+  for (let j = i + 1; j < keys.length; j++) {
+    if (ORG_ENDS_SET.has(keys[j])) return j + 1 - i;
+    const m = phraseLens(keys, j).find((x) => MILITARY_PHRASES.has(keys.slice(j, j + x).join(' ')));
+    if (m) return j + m - i;
+    if (!ORG_BEFORE_SET.has(keys[j])) return 0;
+  }
+  return 0;
+};
+// Round 28 (finding 3, the lead's rule: "Ames, Jordan Ernst & Young" was read as "Jordan & Young Ernst Ames"): "X & Y" is a
+// couple only when Y is a given name. A firm's name with "&", "+" or "and" between two of its words ("Ernst & Young", "King &
+// Spalding", "Johnson & Johnson", "Smith & Wesson", "Smith & Co."), the word after it no given name the lists know, no initial,
+// title or word for someone unnamed ("& family", "& the kids"), is an organisation from the word before it to the end
+// (its first word one a family name could be: never a place's or an organisation's own word, which starts one of those,
+// "Boys & Girls Clubs", "Spina Bifida & Hydrocephalus")
+const firmAt = (ts, keys, i) => i + 2 < keys.length && keys[i + 1] === 'and' && nameCount([ts[i]]) > 0 && LETTER_WORD.test(ts[i].replace(/\.$/u, ''))
+  && !ORG_BEFORE_SET.has(keys[i]) && !HEADS.has(keys[i]) && !PLACES.has(keys[i]) && !WHERES.has(keys[i]) && !ORG.test(keys[i]) && notSomeone(ts[i + 2]);
+const notSomeone = (t) => {
+  const w = String(t).replace(/\.$/u, '');
+  return LETTER_WORD.test(w) && w.length > 1 && !listedGiven(w) && !titleWord(t) && !GREET_TITLE.test(t) && !COURTESY.test(t) && !EITHER_TITLE.test(w)
+    && !NOT_NAMED.test(w) && !/^(?:the|my|our|his|her|their|kids|kiddos)$/iu.test(w);
+};
 // Spanish organizations: their head word first, its words after it, then "de" or "del" (round 26, finding 2: "Jordan Ames
 // Banco de México", "Ciudad de Atlanta", "Iglesia de Dios" were read word by word). Only after one of these heads is "de" a
 // join, so a Spanish name with "de" stays a name ("Juan de la Cruz", "María de los Ángeles"). The Spanish business words
@@ -1821,6 +2050,9 @@ let ES_HEADS_SET = null;
 let ES_AFTER_SET = null;
 let ES_OF_SET = null;
 let ORG_NAMES_SET = null;
+let ORG_ENDS_SET = null;
+let MILITARY_PHRASES = null;
+let COUNTRY_KEYS = null;
 let FAMILY_PLACES = null;
 let ROUND26 = null;
 const splitWords = (s) => s.split(/\s+/).filter(Boolean);
@@ -1858,6 +2090,8 @@ const buildPlaces = () => {
   // (round 27: a country that's a family name written last only last, as Georgia; FAMILY_LAST's never, "Kinder", "Carnes")
   const spanish = keyed(PLACE_MORE[PLACE_MORE.length - 1]);
   const countries = new Set(keyed(PLACE_MORE[1]));
+  // (round 28: every country's name, of one word or more, for a place written before one, placeThen)
+  COUNTRY_KEYS = new Set(countries);
   for (const w of [...PLACE_MORE.slice(0, -1).flatMap(keyed), ...spanish]) {
     if (not.has(w) || WHERES_NAMED.has(w) || moreName(w)) continue;
     if (onTheLists(w) || familyFirst(w)) WHERES_NAMED.add(w);
@@ -1913,6 +2147,7 @@ const buildPlaces = () => {
     if (f.startsWith('=')) { ACCENT_ONLY.add(plain(f.slice(1))); continue; }
     const ws = splitWords(f);
     const ks = ws.map(key).filter(Boolean);
+    if (ks.length) COUNTRY_KEYS.add(ks.join(' '));
     if (ks.length === 1) {
       single(ks[0]);
       // (one typed with hyphens, spaced too: "Guiné-Bissau" as "Guiné Bissau")
@@ -1953,6 +2188,8 @@ const buildPlaces = () => {
   BASE_AFTER_SET = new Set(of(BASE_AFTER));
   CAMPS_SET = new Set(of(CAMPS));
   BASES_SET = new Set(of(BASES));
+  BASE_AFTER_ANY_SET = new Set(keyed(BASE_AFTER_ANY));
+  BASE_CAPS_SET = new Set(keyed(BASE_CAPS));
   STATE_PHRASES = new Set(of(STATE_NAMES));
   for (const c of of(GA_COUNTIES)) PHRASES.add(`${c} county`);
   // (a "Saint" one with "St." too; round 26: anywhere in it, and Dutch "Sint" too, "St. Maarten", "Federation of St. Kitts")
@@ -1968,6 +2205,10 @@ const buildPlaces = () => {
   // (round 27: and the given names that are words organisations are named by, given names as they are)
   ORG_NAMES_SET = new Set(keyed(ORG_NAMES));
   for (const w of ORG_NAMES_SET) ORG_BEFORE_SET.add(w);
+  // (round 28, finding 2: the kinds an organisation is read back from, of the words that end a name on their own; and the
+  // military's of more words)
+  ORG_ENDS_SET = new Set([...STANDALONE, ...ON_ITS_OWN_SET, ...keyed(ORG_ENDS).filter((w) => NOT_A_FIRST_NAME.test(w))]);
+  MILITARY_PHRASES = new Set(of(MILITARY).filter((p) => p.includes(' ')));
   ES_HEADS_SET = new Set([...keyed(ES_HEADS), ...spanish].filter((w) => !named(w) && !WHERES_NAMED.has(w)));
   ES_AFTER_SET = new Set(keyed(ES_AFTER).filter((w) => !named(w)));
   // (round 27: the words after a head's join that make it an organisation: ES_OF's, the heads and business words, a place the
@@ -2020,7 +2261,10 @@ const placeOrOrg = (p) => {
   if (!PHRASES) buildPlaces();
   // (round 26: and an organization read from its first word, "Habitat for Humanity", "Banco de México")
   // (round 27: and a base, "Fort Bragg", "Camp Lejeune")
-  const many = (i) => phraseLens(keys, i).length > 0 || (HEADS.has(keys[i]) && keys[i + 1] === 'of' && i + 2 < keys.length) || orgFrom(keys, i) > 0 || esFrom(keys, i) > 0 || baseLen(typed, keys, i) > 0;
+  // (round 28: and a firm's name with "&" in it, "Ernst & Young", never a couple; and an organisation read back from the word
+  // that names its kind, "Royal Navy", "Mercy Corps")
+  const many = (i) => phraseLens(keys, i).length > 0 || (HEADS.has(keys[i]) && keys[i + 1] === 'of' && i + 2 < keys.length) || orgFrom(keys, i) > 0 || esFrom(keys, i) > 0 || baseLen(typed, keys, i) > 0
+    || firmAt(typed, keys, i) || orgBack(keys, i) > 0;
   const one = (i) => !!keys[i] && (many(i) || STANDALONE_MILITARY.test(keys[i]) || placeWord(keys[i]) || whereWord(keys[i]));
   return keys.some((k, i) => !(i > 1 && /^(?:de|del)$/u.test(keys[i - 1])) && (many(i) || ((k === 'us' || k === 'the') && one(i + 1)) || (k === 'united' && keys[i + 1] === 'states' && one(i + 2))));
 };
@@ -2083,6 +2327,19 @@ const withoutLetters = (ws) => {
   return out;
 };
 
+// (round 28, finding 4: how many words at the end are a rank, one of more words or one as each branch writes it after a name
+// (rankAfter), with two words of the name before it: 0 for none)
+const rankAtEnd = (ws, cased) => rankRunAtEnd(ws, 2) || (ws.length > 2 && rankAfter(ws[ws.length - 1], cased) && !endsRankRun(ws) ? 1 : 0);
+// (ranks and nothing else, after a comma: "LTC", "Lt. Col.", "Command Sgt. Maj.")
+const onlyRank = (ts, cased) => {
+  let out = [...ts];
+  while (out.length) {
+    const r = rankRunAtEnd(out, 0) || (rankAfter(out[out.length - 1], cased) ? 1 : 0);
+    if (!r) return false;
+    out = out.slice(0, -r);
+  }
+  return true;
+};
 // (letters the file knows and nothing else, typed together or in pieces: "PhD", "Jr.", "MBA CPA", "Ph. D.")
 const onlyLetters = (ts) => {
   const out = [...ts];
@@ -2101,7 +2358,9 @@ const onlyLetters = (ts) => {
 // (with the courtesy title it set apart, '' for none: round 21, the greeting reads a woman's)
 const plainParts = (raw) => {
   const [head, ...tails] = plainMarks(raw).split(',').map((x) => x.trim());
-  if (tails.some((x) => !x || !onlyLetters(x.split(' ')))) return null;
+  const cased = /\p{Lu}/u.test(head) && /\p{Ll}/u.test(head);
+  // (round 28, finding 4: a rank after a comma is set apart as letters are, as Add reads it: "Jordan Ames, LTC")
+  if (tails.some((x) => !x || !(onlyLetters(x.split(' ')) || onlyRank(x.split(' '), cased)))) return null;
   let ws = head.split(' ').filter(Boolean);
   // (round 27: a rank set apart as Add sets it apart, one of the list's, or one of more words before at least two:
   // "Adm. Jordan Ames", "LTC Jordan Ames", "Rear Admiral Jordan Ames"; one that's a name too never, "Major Lee Smith"
@@ -2109,10 +2368,17 @@ const plainParts = (raw) => {
   const run = rankRun(ws);
   const title = run && ws.length - run >= 2 ? ws.slice(0, run).join(' ') : ws.length && (COURTESY.test(ws[0]) || rankOf(ws[0]) === 'title') ? ws[0] : '';
   if (title) ws = ws.slice(title.split(' ').length);
+  // Round 28 (finding 4, the lead's rule: "Jordan Ames GEN" was greeted Jordan and planned at jordan-ames-gen, "Jordan Ames
+  // GySgt" planned at jordan-ames-gysgt): a rank after the name set apart as Add sets it apart (trail), one of more words or
+  // one as each branch writes it (rankAfter), while two words of the name are left: "Jordan Ames GEN", "Jordan Ames GySgt",
+  // "Jordan Ames Command Sgt. Maj." are greeted Jordan
+  for (let r = rankAtEnd(ws, cased); r; r = rankAtEnd(ws, cased)) ws = ws.slice(0, -r);
   // (round 26: the words as typed too, before letters are set apart: a syllable of a given name written in parts can be a
   // degree's letters as well, "Ann Young Ra", firstIsFamily below)
   const typed = ws;
   ws = withoutLetters(ws);
+  // (and one before letters, "Jordan Ames LTC PhD")
+  for (let r = rankAtEnd(ws, cased); r; r = rankAtEnd(ws, cased)) ws = withoutLetters(ws.slice(0, -r));
   const initial = (w, k) => k === 1 && ws.length === 3 && /^\p{L}\.$/u.test(w);
   return ws.every((w, k) => LETTER_WORD.test(w) || initial(w, k)) ? { title, words: ws, typed } : null;
 };

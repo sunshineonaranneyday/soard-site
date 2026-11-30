@@ -49,6 +49,17 @@ export function minutesState(m) {
 }
 /** Each in a few words, for a chip */
 export const MINUTES_SAID = { approved: 'Minutes approved', draft: 'Draft minutes', none: 'No minutes yet' };
+/**
+ * The last meeting's minutes as they stand, in a line, by minutesState, the rule the next meeting's item that approves
+ * them goes by ("Approved", "For a vote", "Not written yet"): the screen's "Since we last met" says it of the page's own
+ * copy of that meeting (Board QA round 16: approved minutes were "up for approval next" beside the item's "Approved").
+ * '' when there's no meeting to go by
+ */
+export function minutesStandLine(m, name = '') {
+  if (!m) return '';
+  const of = `The ${name || meetingName(m)}’s minutes`;
+  return { approved: `${of} are approved.`, draft: `${of} are up for approval next.`, none: `${of} aren’t written yet.` }[minutesState(m)];
+}
 
 /** A word diff as runs: the words next to each other that changed the same way, one mark */
 export const runsOf = (diff) => diff.reduce((out, p) => { const last = out.at(-1); if (last && last.op === p.op) last.w += ` ${p.w}`; else out.push({ ...p }); return out; }, []);

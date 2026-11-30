@@ -24,6 +24,7 @@ import { AdvisoryMeetings } from './advisory-meeting.js';
 import { api } from './advisory/api.js';
 import { Thermometer } from './advisory/thermometer.js';
 import { ZeffyLink, fieldState, campaignNote, useZeffyFormList } from './zeffy-forms.js';
+import { endSentence, signInNotSent } from './advisory-words.js';
 
 const html = htm.bind(h);
 const API = '/api/advisory-admin';
@@ -108,7 +109,8 @@ export function AdvisoryArea({ tab = 'meetings', onTab = null, embedded = false,
   // a refusal always says why. The same change pressed twice goes once (a double click, a slow connection).
   // A press that fails reads the page again, quietly, whatever the failure: what's on the screen is what's true, never
   // the row as it was before a change that landed with its answer lost (Advisory Board QA round 25)
-  const act = async (body, done = '', { raw = false } = {}) => {
+  // bad(j): what happened is a note to act on, never good news (an email that didn't go: Advisory Board QA round 28)
+  const act = async (body, done = '', { raw = false, bad = null } = {}) => {
     const key = JSON.stringify(body);
     if (running.current.has(key)) return null;
     running.current.add(key);
@@ -122,7 +124,7 @@ export function AdvisoryArea({ tab = 'meetings', onTab = null, embedded = false,
         tell(j.error || 'That didn’t save. Try again.', true);
         return null;
       }
-      if (done) tell(typeof done === 'function' ? done(j) : done);
+      if (done) tell(typeof done === 'function' ? done(j) : done, !!bad?.(j));
       await load();
       return j;
     } finally {
@@ -211,17 +213,42 @@ function Sure({ label, yes, note = '', onYes, cls = '', disabled = false }) {
   </span>`;
 }
 /**
- * Advisory Board emails that may not have gone (functions/api/_advisory-mail.js unsureMail: a try whose answer was lost,
- * and the email service no longer keeps its key), which the site never sends again by itself: each said where it
- * belongs, with Send it again, which sends it with a new key (Advisory Board QA round 27: nothing owed is lost silently)
+ * Advisory Board emails that may not have gone (`rows`: a try whose answer was lost, and the email service no longer
+ * keeps its key) and those that didn't go (`unsent`: the email service's own no, the site's email not set up, or skipped
+ * as it went), which the site never sends again by itself (functions/api/_advisory-mail.js sendAgainLists): each said
+ * where it belongs and under Waiting on you, in the words the press said it in, with Send it again once it can go, which
+ * sends it with a new key (Advisory Board QA rounds 27 and 28: nothing owed is lost silently). `label`: what each is, for
+ * a line away from its card or row (Waiting on you); press: false where the card has its own button for them (Email it)
  */
 const UNSURE_WORDS = { ask: 'This month’s ask', update: 'The update', gift: 'The note about a gift', goal: 'The thank-you for the goal', notice: 'The notice' };
-function MayNotHaveGone({ rows, ctx }) {
-  if (!rows?.length) return null;
-  return html`<ul class="ar-list ar-unsure">${rows.map((u) => html`<li key=${u.key}><p class="ar-note ar-unsure__n"><span>${UNSURE_WORDS[u.kind] || 'An email'} to ${u.name} may not have gone. Send it again?</span>
-    <button type="button" class="ar-btn ar-btn--small" disabled=${ctx.busy} aria-label=${`Send it again to ${u.name}`} onClick=${() => ctx.act({ action: 'send-again', key: u.key }, (j) => j.said || 'Sent.')}>Send it again</button></p></li>`)}</ul>`;
+function MayNotHaveGone({ rows = [], unsent = [], ctx, label = null, press = true, cls = 'ar-unsure' }) {
+  if (!rows?.length && !unsent?.length) return null;
+  const btn = (body, name) => html`<button type="button" class="ar-btn ar-btn--small" disabled=${ctx.busy} aria-label=${`Send it again to ${name}`} onClick=${() => sendAgain(ctx, body)}>Send it again</button>`;
+  return html`<ul class=${`ar-list ${cls}`}>${rows.map((u) => html`<li key=${u.key}><p class="ar-note ar-unsure__n"><span>${label ? label(u) : UNSURE_WORDS[u.kind] || 'An email'} to ${u.name} may not have gone. Send it again?</span>
+    ${btn({ action: 'send-again', key: u.key }, u.name)}</p></li>`)}${unsent.map((u) => html`<li key=${u.key}><p class="ar-note ar-unsure__n"><span>${label ? `${label(u)}: ` : ''}${u.said}</span>
+    ${press && u.canGo ? btn({ action: 'send-again', keys: u.keys }, u.name) : null}</p></li>`)}</ul>`;
+}
+/**
+ * Send it again, said as what it came to (Advisory Board QA round 28: "The email service refused…" and "It didn't go
+ * (the ask had closed)" were green): sent, or going in a few minutes, is good news; anything else is a note to act on
+ */
+async function sendAgain(ctx, body, words = (j) => j.said || 'Sent.') {
+  const j = await ctx.act(body, '', { raw: true });
+  if (!j) return;
+  if (!j.ok) { ctx.tell(j.error || 'That didn’t go. Try again in a moment.', true); return; }
+  ctx.tell(words(j), (!j.sent && !j.owed) || !!(j.refused || j.skipped));
 }
 const unsureFor = (data, test) => (data.unsure || []).filter(test);
+const unsentFor = (data, test) => (data.unsent || []).filter(test);
+/** What an email that didn't go, or may not have, is, for its line under Waiting on you */
+function mailLabel(data, u) {
+  if (u.kind === 'update') {
+    const [, kind, id] = String(u.key).split(':');
+    const what = kind === 'hosted' ? data.hosted.find((x) => x.id === id)?.title : data.intros.find((x) => x.id === id)?.name;
+    return what ? `The update on ${kind === 'hosted' ? `“${what}”` : what}` : 'The update';
+  }
+  return { notice: 'The notice to whoever runs the group' }[u.kind] || UNSURE_WORDS[u.kind] || 'An email';
+}
 function Toggle({ checked, onChange, label, sub = '', disabled = false }) {
   return html`<label class="ar-toggle">
     <input type="checkbox" role="switch" checked=${checked} disabled=${disabled} onChange=${(e) => onChange(e.currentTarget.checked)} />
@@ -259,28 +286,45 @@ function Waiting({ ctx }) {
   const hosted = data.hosted.filter((x) => x.status === 'new');
   const pages = data.money.unmatched || [];
   const lost = data.money.hostedMissing || [];
-  const n = intros.length + hosted.length + pages.length + lost.length;
   const restIntros = data.intros.filter((i) => !introNew(i));
   const restHosted = data.hosted.filter((x) => x.status !== 'new');
-  // (one that may not have gone with no card of its own: a gift note, the goal's thank-you, a notice, or an update or ask
-  // whose card isn't on the page)
-  const onCards = new Set([...data.intros.map((i) => `update:intro:${i.id}`), ...data.hosted.map((x) => `update:hosted:${x.id}`)]);
-  const asked = new Set(data.asks.filter((a) => a.sentAt && !a.closedAt).map((a) => a.id));
-  const loose = unsureFor(data, (u) => !onCards.has(u.key) && !(u.kind === 'ask' && asked.has(u.ref)));
-  return html`<${Card} title="Waiting on you" count=${n || null} sub=${n ? 'Every introduction gets an answer, so Advisory Board members keep making them.' : ''}>
-    <${MayNotHaveGone} rows=${loose} ctx=${ctx} />
-    ${n ? html`<ul class="ar-list">
+  // Every email that may not have gone, or didn't go, is here and counted, whatever it's about (Advisory Board QA round 28:
+  // an introduction's sat in the closed "All introductions" fold, and nothing on the page said so); it stays on its card or
+  // row too. A member's sign-in email the same
+  const unsure = data.unsure || [];
+  const unsent = data.unsent || [];
+  const signIns = data.advisors.filter((a) => !a.lastSeen && (a.welcome?.unsure || a.welcome?.notSent));
+  const others = intros.length + hosted.length + pages.length + lost.length;
+  const n = others + unsure.length + unsent.length + signIns.length;
+  return html`<${Card} title="Waiting on you" count=${n || null} sub=${others ? 'Every introduction gets an answer, so Advisory Board members keep making them.' : ''}>
+    <${MayNotHaveGone} rows=${unsure} unsent=${unsent} ctx=${ctx} label=${(u) => mailLabel(data, u)} cls="ar-unsure ar-sendlist" />
+    ${signIns.length ? html`<ul class="ar-list ar-sendlist">${signIns.map((a) => html`<li key=${a.slug}><${SignInLine} a=${a} ctx=${ctx} /></li>`)}</ul>` : null}
+    ${others ? html`<ul class="ar-list">
       ${intros.map((i) => html`<li key=${i.id}><${IntroRow} i=${i} ctx=${ctx} /></li>`)}
       ${hosted.map((x) => html`<li key=${x.id}><${HostedRow} x=${x} ctx=${ctx} /></li>`)}
       ${pages.map((p) => html`<li key=${p.id}><${PageRow} p=${p} ctx=${ctx} /></li>`)}
       ${lost.map((h) => html`<li key=${h.id}><p class="ar-note"><strong>${h.title}</strong>: its gift page can’t be found in Zeffy, so its gifts aren’t counting yet. Check the link on the request below.</p></li>`)}
-    </ul>` : html`<p class="ar-muted">Nothing right now. New introductions and fundraiser ideas land here, and you’ll get an email when they do.</p>`}
+    </ul>` : n ? null : html`<p class="ar-muted">Nothing right now. New introductions and fundraiser ideas land here, and you’ll get an email when they do.</p>`}
     ${restIntros.length ? html`<${Fold} summary=${`All introductions (${restIntros.length})`}><ul class="ar-list">${restIntros.map((i) => html`<li key=${i.id}><${IntroRow} i=${i} ctx=${ctx} /></li>`)}</ul><//>` : null}
     ${restHosted.length ? html`<${Fold} summary=${`All fundraisers (${restHosted.length})`}><ul class="ar-list">${restHosted.map((x) => html`<li key=${x.id}><${HostedRow} x=${x} ctx=${ctx} /></li>`)}</ul><//>` : null}
   <//>`;
 }
 
-// "Thanks" is what an advisor reads; here it's the step of having taken it in
+/** Why a member's last sign-in email didn't go, as the press said it (and once the site's email is set up, as it was) */
+const notSentWords = (a, data = null) => signInNotSent({ names: [a.name], setup: a.welcome?.notSent?.why === 'setup', was: a.welcome?.notSent?.why === 'setup' && !!a.welcome?.notSent?.canGo });
+/**
+ * A member's sign-in email that may not have gone, or didn't go, under Waiting on you: their row's words, and their row's
+ * press (Send the sign-in email from their row, the switch on or off), once it can go
+ */
+function SignInLine({ a, ctx }) {
+  const w = a.welcome || {};
+  const can = w.unsure || w.notSent?.canGo;
+  const go = () => sendAgain(ctx, { action: 'send-welcome-to', slug: a.slug }, (j) => sentWords(j, a, ctx.data.me));
+  return html`<p class="ar-note ar-unsure__n"><span>${w.unsure ? `The welcome to ${first(a.name) || a.name} may not have gone. Send it again?` : notSentWords(a, ctx.data)}</span>
+    ${can ? html`<button type="button" class="ar-btn ar-btn--small" disabled=${ctx.busy} aria-label=${`${w.at || w.unsure ? 'Send it again' : 'Send the sign-in email'}, ${a.name}`} onClick=${go}>${w.at || w.unsure ? 'Send it again' : 'Send the sign-in email'}</button>` : null}</p>`;
+}
+
+// "Thanks" is what an Advisory Board member reads; here it's the step of having taken it in
 const statusWord = (st) => (st.id === 'thanks' ? 'Got it' : st.label);
 
 function IntroRow({ i, ctx }) {
@@ -293,7 +337,7 @@ function IntroRow({ i, ctx }) {
   const choosing = useRef(false);
   useDirty(ctx, `intro-${i.id}`, typed ? `the note on ${i.name}` : '');
   // (the server's words after it: whether the update email went, or goes in a few minutes)
-  const set = (status) => { choosing.current = false; const done = status === i.status && !undecided ? 'Saved' : `Marked ${statusWord(data.introStatuses.find((x) => x.id === status) || {})}`; return act({ action: 'intro-status', id: i.id, status, note }, (j) => [`${done}.`, j.said].filter(Boolean).join(' ')); };
+  const set = (status) => { choosing.current = false; const done = status === i.status && !undecided ? 'Saved' : `Marked ${statusWord(data.introStatuses.find((x) => x.id === status) || {})}`; return act({ action: 'intro-status', id: i.id, status, note }, (j) => [`${done}.`, j.said].filter(Boolean).join(' '), { bad: emailDidntGo }); };
   return html`<div class="ar-row">
     <div class="ar-row__t"><strong>${i.name}</strong>${i.company ? html`<span class="ar-muted">${i.company}</span>` : null}</div>
     <p class="ar-muted">From ${i.by || 'an Advisory Board member'}, ${dayOf(i.at)}</p>
@@ -307,9 +351,11 @@ function IntroRow({ i, ctx }) {
       ${data.introStatuses.map((st) => html`<button type="button" key=${st.id} aria-pressed=${i.status === st.id && !undecided} onClick=${() => set(st.id)}>${statusWord(st)}</button>`)}
     </div>
     ${data.settings.emails ? html`<p class="ar-muted ar-small">${emailsLine(data, i)}</p>` : null}
-    <${MayNotHaveGone} rows=${unsureFor(data, (u) => u.key === `update:intro:${i.id}`)} ctx=${ctx} />
+    <${MayNotHaveGone} rows=${unsureFor(data, (u) => u.key === `update:intro:${i.id}`)} unsent=${unsentFor(data, (u) => u.key === `update:intro:${i.id}`)} ctx=${ctx} />
   </div>`;
 }
+/** A status press whose update email didn't go (refused, the site's email not set up, no address of theirs): a note */
+const emailDidntGo = (j) => !!j?.sent && !j.sent.sent && !j.sent.owed;
 /**
  * Who the Advisory Board's emails reach: each member's own address, as the server's one rule says it (emailWhy, from
  * functions/api/_advisory-mail.js addressWhy, which every send to a member takes: Advisory Board QA round 26). The count
@@ -353,7 +399,7 @@ function HostedRow({ x, ctx }) {
     // A page picked now that won't do stops it; one saved earlier never stops Approve, Not now or Held (the field warns)
     const wrong = fieldState(giveUrl, { forms, saved: x.giveUrl || '' }).problem;
     if (wrong) { ctx.tell(`Its Zeffy page: ${wrong}`, true); return; }
-    const j = await act({ action: 'hosted-status', id: x.id, status, note, date, giveUrl }, (r) => [`${done}.`, r.said].filter(Boolean).join(' '));
+    const j = await act({ action: 'hosted-status', id: x.id, status, note, date, giveUrl }, (r) => [`${done}.`, r.said].filter(Boolean).join(' '), { bad: emailDidntGo });
     if (j?.hosted) setGiveUrl(j.hosted.giveUrl || '');
   };
   const approve = async () => {
@@ -381,7 +427,7 @@ function HostedRow({ x, ctx }) {
         ${x.status !== 'not-now' ? html`<button type="button" class="ar-btn" disabled=${busy} onClick=${() => send('not-now', 'Marked not now')}>Not now</button>` : null}
       </div>
       ${ctx.data.settings.emails ? html`<p class="ar-muted ar-small">${emailsLine(ctx.data, x)}</p>` : null}`}
-    <${MayNotHaveGone} rows=${unsureFor(ctx.data, (u) => u.key === `update:hosted:${x.id}`)} ctx=${ctx} />
+    <${MayNotHaveGone} rows=${unsureFor(ctx.data, (u) => u.key === `update:hosted:${x.id}`)} unsent=${unsentFor(ctx.data, (u) => u.key === `update:hosted:${x.id}`)} ctx=${ctx} />
   </div>`;
 }
 
@@ -419,13 +465,16 @@ function AskCard({ ctx }) {
   const agree = ({ text = `This puts the ask on the page and emails ${toWords} now.${notEmailed(r.not)}`, yes = 'Put it out and email them' } = {}) => (!r.to.length ? Promise.resolve(true)
     : ask({ title: `Email ${reachWords(r)}?`, text, yes, no: 'Not yet', careful: true }));
   // (the server's words name each email the service refused, with what to do: something to act on)
-  const toAct = (j) => !!(j?.sent?.refused?.length || j?.sent?.unsure?.length);
+  const toAct = (j) => !!(j?.sent?.refused?.length || j?.sent?.unsure?.length || j?.sent?.skipped?.length);
   // What really happened, in the server's words (functions/api/_advisory-mail.js askWords): emailed, or the rest going
   // by themselves in a few minutes, once each
   const sentWords = (j) => j?.said || 'It’s on the page.';
-  // Out already and never emailed (the switch was off)
-  const emailIt = async (id) => {
-    if (!(await agree({ text: `This emails ${toWords} now.${notEmailed(r.not)}`, yes: 'Email them' }))) return;
+  // Out already and never emailed (the switch was off); or emailed, and it didn't reach some (`to`: their first names, the
+  // server's emailTo): to just them, and the box says so (Advisory Board QA round 28)
+  const emailIt = async (id, to = null) => {
+    const asked = to?.length ? await ask({ title: `Email ${andList(to)}?`, text: `This emails this month’s ask to ${andList(to)} now, the ${to.length === 1 ? 'one' : to.length} it didn’t reach.`, yes: 'Email them', no: 'Not yet', careful: true })
+      : await agree({ text: `This emails ${toWords} now.${notEmailed(r.not)}`, yes: 'Email them' });
+    if (!asked) return;
     const j = await act({ action: 'email-ask', id }, '', { raw: true });
     if (!j) return;
     if (!j.ok) { ctx.tell(j.error || 'That didn’t go out. Try again.', true); return; }
@@ -501,14 +550,16 @@ function AskOut({ a, ctx, past = false, emailIt = null }) {
   const { act } = ctx;
   const yes = a.answers.filter((x) => x.answer === 'yes');
   const no = a.answers.filter((x) => x.answer === 'no');
+  // (Email it, to whoever it didn't reach, is the card's own button for them: their lines say why, without a second)
+  const offer = !!emailIt && ctx.data.settings.emails && a.mailed === false;
   return html`<div class="ar-row">
     <div class="ar-row__t"><strong>${a.title}</strong></div>
     ${a.body ? html`<p class="ar-muted">${a.body}</p>` : null}
     <p class="ar-muted ar-small">Out since ${dayOf(a.sentAt)}. ${yes.length} can help, ${no.length} not this time.</p>
     ${a.answers.length ? html`<ul class="ar-answers">${[...yes, ...no].map((x) => html`<li key=${x.slug}><span class="ar-answers__w"><strong>${x.name}</strong><span class=${`ar-tag ${x.answer === 'yes' ? 'ar-tag--ok' : ''}`}>${x.answer === 'yes' ? 'Can help' : 'Not this time'}</span></span>${x.note ? html`<span>${x.note}</span>` : null}</li>`)}</ul>` : null}
-    ${past ? null : html`<${MayNotHaveGone} rows=${unsureFor(ctx.data, (u) => u.kind === 'ask' && u.ref === a.id)} ctx=${ctx} />`}
+    ${past ? null : html`<${MayNotHaveGone} rows=${unsureFor(ctx.data, (u) => u.kind === 'ask' && u.ref === a.id)} unsent=${unsentFor(ctx.data, (u) => u.kind === 'ask' && u.ref === a.id)} press=${!offer} ctx=${ctx} />`}
     ${past ? null : html`<div class="ar-btns">
-      ${emailIt && ctx.data.settings.emails && a.mailed === false ? html`<button type="button" class="ar-btn ar-btn--go" disabled=${ctx.busy} onClick=${() => emailIt(a.id)}>Email it to the Advisory Board</button>` : null}
+      ${offer ? html`<button type="button" class="ar-btn ar-btn--go" disabled=${ctx.busy} onClick=${() => emailIt(a.id, a.emailTo || null)}>Email it to the Advisory Board</button>` : null}
       <${Sure} label="Close it" yes="Yes, close it" note="It comes off every Advisory Board member’s Home page." onYes=${() => act({ action: 'close-ask', id: a.id }, 'Closed')} />
     </div>`}
   </div>`;
@@ -676,13 +727,14 @@ function GroupCard({ ctx }) {
   // send skips, so the count and the names are who it goes to: Advisory Board QA round 24)
   // (and one on its way now isn't counted: Advisory Board QA round 26)
   // (nor one that may not have gone: never sent again by itself or with the group, only from their row: round 27)
-  const unsent = data.advisors.filter((a) => !a.lastSeen && a.email && !a.emailWhy && !data.welcomed?.[a.slug] && !a.welcome?.going && !a.welcome?.unsure);
+  // (nor one that didn't go: it's on their row and under Waiting on you, to send once it can: round 28)
+  const unsent = data.advisors.filter((a) => !a.lastSeen && a.email && !a.emailWhy && !data.welcomed?.[a.slug] && !a.welcome?.going && !a.welcome?.unsure && !a.welcome?.notSent);
   // What happened to each, in the server's words (functions/api/_advisory-mail.js welcomesSaid): "they've all had it
   // already" only when they have. A press that fails reads the page again (act)
   const welcome = async () => {
     const j = await act({ action: 'send-welcome', slugs: unsent.map((a) => a.slug) });
     if (!j) return;
-    ctx.tell(j.said || 'Done.', !j.sent && !j.owed);
+    ctx.tell(j.said || 'Done.', (!j.sent && !j.owed) || !!(j.refused || j.changed || j.failed || j.unknown || j.unsure));
   };
   return html`<${Card} title="Reaching the group">
     <p class="ar-addr">${data.groupEmail}</p>
@@ -690,7 +742,7 @@ function GroupCard({ ctx }) {
     ${missing ? html`<p class="ar-note">No email on file for ${g.missing.map((p) => p.name).join(', ')}.</p>` : null}
     ${g?.error ? html`<div class="ar-btns"><button type="button" class="ar-btn" disabled=${busy} onClick=${async () => { setBusy(true); await act({ action: 'sync-group' }, 'Tried again'); setBusy(false); }}>Try again</button></div>` : null}
     <div class="ar-sub">
-      <${Toggle} checked=${data.settings.emails} label="Email the Advisory Board" sub="Each new member’s sign-in email, the monthly ask, updates on introductions, and invites to meetings and Demo Days. Turned on, sign-in emails that waited while it was off go too. Off, it all stays on the page, except a sign-in email sent from someone’s row under The Advisory Board."
+      <${Toggle} checked=${data.settings.emails} label="Email the Advisory Board" sub="Each new member’s sign-in email, the monthly ask, updates on introductions, and invites to meetings and Demo Days. Turned on, sign-in emails that waited while it was off go too. Off, it all stays on the page, except what someone sends by hand: a sign-in email sent from someone’s row under The Advisory Board, and Send it again on an email that didn’t go or may not have gone."
         onChange=${(on) => act({ action: 'save-settings', settings: { emails: on } }, on ? 'Emails are on' : 'Emails are off')} />
       ${data.settings.emails && unsent.length ? html`<div class="ar-btns"><${Sure} label=${`Send the sign-in email to ${unsent.length}`} yes="Yes, send it" note=${`To ${unsent.map((a) => first(a.name)).join(', ')}: how to open the page.`} onYes=${welcome} /></div>` : null}
     </div>
@@ -706,11 +758,12 @@ const timeOf = (t) => new Date(t).toLocaleTimeString('en-US', { hour: 'numeric',
 const notSignIn = (why) => (why === 'none' ? 'No email on file' : why === 'staff' ? 'Their email is a SOARD address, which signs in as staff'
   : why === 'group' ? 'Their email is a SOARD group inbox' : why === 'bad' ? 'Their email isn’t a whole address' : '');
 /** What a press of Send the sign-in email did, from the server's answer */
-const sentWords = (j, a, me) => (j.sent ? `Sign-in email sent to ${a.name}${j.again ? ' again' : ''}.`
+const sentWords = (j, a, me) => (j.sent ? endSentence(`Sign-in email sent to ${a.name}${j.again ? ' again' : ''}`)
   // (Advisory Board QA round 26: only the email service's yes is "sent". No answer that says either way: it's owed, and
-  // goes by itself under the same key, which never sends a second. Its own no: said as one)
+  // goes by itself under the same key, which never sends a second. Its own no, or the site's email not set up: said from
+  // why, in the words every press of one says it in (./advisory-words.js signInNotSent: round 28)
   : j.owed ? `${a.name}’s sign-in email goes in a few minutes.`
-  : j.refused ? `The email service refused ${a.name}’s sign-in email, so it didn’t go. Check their email on their People page, then try again.`
+  : j.refused ? signInNotSent({ names: [a.name], setup: !!j.setup })
   : j.signedIn ? `${a.name} has signed in already, so they weren’t emailed.`
     : j.going ? `The sign-in email is going out to ${a.name} right now.`
       : j.tooSoon ? `${a.name} was sent it at ${timeOf(j.at)}. It can go again at ${timeOf(Date.parse(j.at) + AGAIN_MS)}.`
@@ -790,10 +843,12 @@ function SignIn({ a, now, sending, onSend }) {
     ${w.going ? html`<span class="ar-muted ar-small">Sign-in email going out now</span>`
       // (one that may not have gone, which the site never sends again by itself: Advisory Board QA round 27)
       : w.unsure ? html`<span class="ar-note ar-small">The welcome to ${first(a.name) || a.name} may not have gone. Send it again?</span>`
+      // (the last one didn't go: the email service's no, or the site's email not set up, in the press's words: round 28)
+      : w.notSent ? html`<span class="ar-note ar-small">${notSentWords(a)}</span>`
       : w.owed && !w.at ? html`<span class="ar-muted ar-small">Sign-in email goes in a few minutes</span>`
       : w.at ? html`<span class="ar-muted ar-small">Sign-in email sent ${dayOf(w.at)}${w.unconfirmed ? ' (not confirmed)' : ''}${w.owed ? '. It goes again in a few minutes' : ''}</span>`
         : a.emailWhy ? html`<span class="ar-muted ar-small">${notSignIn(a.emailWhy)}</span>` : null}
-    ${!a.emailWhy && !w.going && !soon ? html`<button type="button" class="ar-btn ar-btn--small" aria-disabled=${sending ? 'true' : null} aria-label=${`${label}, ${a.name}`}
+    ${!a.emailWhy && !w.going && !soon && !(w.notSent && !w.notSent.canGo) ? html`<button type="button" class="ar-btn ar-btn--small" aria-disabled=${sending ? 'true' : null} aria-label=${`${label}, ${a.name}`}
       onClick=${() => { if (!sending) onSend(a); }}>${label}</button>` : null}
   </span>`;
 }

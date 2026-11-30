@@ -60,7 +60,7 @@ import {
   setActionDone, listDocs, saveDoc, saveDocWithFile, deleteDoc, boardFileProblem, fillDocWords, docVersions, signWithCopy, unsignDoc, putFile, updateFile, deleteFile, fileRowOf, fileLocked, liveNumbers, takeSnapshot, sendPacket,
   memberStatus, roster, packetList, ID, readFileAsAgenda, sendWelcome, askToSign, approveMinutes, remindRsvp, sendMinutesNotice, patchMeeting,
   chairLive, createPractice, getPractice, resetPractice, agendaApprovals, maybeTemplateAgendas, UNSURE_SEND, NOTED_LATER, sentWhen, errorAnswer, nothingDone, NOTHING_SAVED,
-  watchPress,
+  watchPress, minutesFingerprint,
 } from './_board.js';
 import { chairApprove, APPROVE_DOWN } from './_board-asks.js';
 import { isBoardAdmin, isStaffEmail, readState, asSend, readDown, PEOPLE_DOWN, PEOPLE_DOWN_SENT, SIGN_IN_DOWN } from './_board-roles.js';
@@ -390,10 +390,17 @@ async function pressed(context, env) {
       // (`fileId`: the page's own id for the file it chose, made once: sent again after an answer lost on the way back,
       // it's the file already kept, never a second copy. Nothing kept until its row is in: a read or the write that
       // didn't answer is said in words. Board QA round 13)
-      const file = await putFile(env, {
-        ownerType: 'meeting', ownerId: String(form.get('ownerId') || ''), file: form.get('file'),
-        kind, staffOnly: form.get('staffOnly') === 'true', by: me, fileId: String(form.get('fileId') || ''),
+      // (a signed copy put in by hand (After the meeting → The signed copy): kept with the fingerprint of the minutes as
+      // they stand, the one a signature carries, so it's held to these words as a signature is, and is an earlier copy
+      // once they change: ./_board.js withCopies. Board QA round 16, Nov 29 2026)
+      const ownerId = String(form.get('ownerId') || '');
+      const held = kind === 'signed' ? await minutesFingerprint(env.DB, ownerId).catch((err) => { throw unsaid(err); }) : '';
+      const { minutesHash: had, ...file } = await putFile(env, {
+        ownerType: 'meeting', ownerId, file: form.get('file'),
+        kind, staffOnly: form.get('staffOnly') === 'true', by: me, fileId: String(form.get('fileId') || ''), minutesHash: held || null,
       }).catch((err) => { throw unsaid(err); });
+      // (for the minutes as they stand, as the site judges it: the same upload sent again is held to the words it came with)
+      if (file.kind === 'signed' && held && (!had || had === held)) file.signedNow = true;
       if (!file.again) await audit(env, me, 'created', `Board file added: ${file.name}`);
       // (kept as an ordinary file because the minutes are approved: with the meeting as the site has it, for a tab that
       // still shows them as draft. Board QA round 12)

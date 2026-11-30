@@ -4,13 +4,14 @@
  * pages (./families.js) and the map (./family-map.js).
  */
 
-import { h, htm, useState } from '../vendor.js';
+import { h, htm, useState, useEffect, useRef } from '../vendor.js';
 import { initialsOf } from '../board-shared.js';
 import { shortDate } from './parts.js';
 import { tierById, fmtScore, TOTAL_MAX } from '../scoring-shared.js';
 import { viewerLink, sizeText, VideoTile } from '../file-viewer.js';
 import { sized } from './kanban.js';
 import { nbw } from './costs.js';
+import { unreadWords } from './unread.js';
 
 const html = htm.bind(h);
 const API = '/api/board-portal';
@@ -29,6 +30,40 @@ export async function read(q) {
     return { ok: false, error: 'No connection. Check your internet and try again.' };
   }
 }
+/** One family as the page keeps it, from ?family=: theirs, with the parts of it that couldn't be read (`unread`) */
+export const familyOf = (j) => ({ ...j.family, unread: j.unread || {} });
+
+/**
+ * A read Makeovers makes for itself (`q`: the families, one family), kept (`keep`) and shown from what's kept at once
+ * (`first`). It's made when its place opens and again each time the page reads its own data (`again`: the page's read,
+ * ./portal.js call's `pageRead`), so on the page's own cadence (coming back to the tab, after a press), never a timer of
+ * its own, a read that failed comes back by itself, and Makeovers and Home agree once it does (Board QA round 16: a
+ * failure there stayed after it was over, only leaving Makeovers mended it). What failed is said only while there's
+ * nothing read to show (a read again that fails leaves what was read, as the page's own reads do); `retry`: Try again
+ * → { got, err: { text, status } | null, retry }
+ */
+export function useLook(q, again = 0, { first = null, keep = () => {}, take = (j) => j } = {}) {
+  const [got, setGot] = useState(first);
+  const [err, setErr] = useState(null);
+  const [tries, setTries] = useState(0);
+  const has = useRef(!!first);
+  useEffect(() => {
+    let live = true;
+    read(q).then((j) => {
+      if (!live) return;
+      if (!j.ok) { if (!has.current) setErr({ text: j.error, status: j.status || 0 }); return; }
+      const v = take(j);
+      keep(v);
+      has.current = true;
+      setGot(v);
+      setErr(null);
+    });
+    return () => { live = false; };
+  }, [q, again, tries]);
+  return { got, err, retry: () => { setErr(null); setTries((n) => n + 1); } };
+}
+/** Try again, for a look that didn't open (./useLook's retry) */
+export const TryAgain = ({ retry }) => html`<button type="button" class="bp-btn bp-btn--sm" onClick=${retry}>Try again</button>`;
 
 /** Their photo, or their initials (also when the photo can't be reached) */
 export function Face({ f, size = 40 }) {
@@ -38,7 +73,9 @@ export function Face({ f, size = 40 }) {
     : html`<span class="bf-face bf-face--initials" style=${`--hue:${hueOf(f.name)};--s:${size}px`} aria-hidden="true">${initialsOf(f.name)}</span>`;
 }
 export const Status = ({ s }) => html`<span class=${`bf-status ${STATUS_TONE[s] ? `is-${STATUS_TONE[s]}` : ''}`}>${s || 'No status'}</span>`;
-export function Score({ s, big = false }) {
+export function Score({ s, big = false, lost = false }) {
+  // (the scores not read just now: said so, never "Not scored yet" for a family that may be ranked. Board QA round 16)
+  if (lost) return html`<span class="bf-score is-none" data-unread="scores">${unreadWords('scores', 'one')}</span>`;
   // (a card started but not finished is still no score: never "0 of 0 scored")
   if (!s?.count) return html`<span class="bf-score is-none">Not scored yet</span>`;
   if (!s.ranked || s.total == null) return html`<span class="bf-score is-part">${nbw(`${s.count} of ${s.of || s.count} scored`)}</span>`;

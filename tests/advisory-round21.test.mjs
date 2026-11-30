@@ -103,7 +103,7 @@ test('1: the ask’s log says who got no link, and why: never a link at an addre
   assert.ok(done.r.first.ok, done.r.first.err?.message);
   const entry = (await mail.mailLog(done.env.DB)).find((x) => x.id === 'ask_left');
   assert.equal(entry?.skipped?.length, 1, JSON.stringify(entry));
-  assert.match(entry.what, /^This month’s ask: Know a painter\?\. Not sent to (Pia|Quin) Swap \(not on the Advisory Board by then\)\.$/);
+  assert.match(entry.what, /^This month’s ask: Know a painter\? Not sent to (Pia|Quin) Swap \(not on the Advisory Board by then\)\.$/); /* r28: a title's own ? ends its sentence, never "?." (endSentence) */
   assert.equal(sent.length, 1, 'one email, to the one whose link was written');
   const people = await team(done.env.DB);
   assert.deepEqual((await slugs(done.env.DB, "SELECT slug FROM advisory_links WHERE ask_id = 'ask_left'")).filter((x) => !people.includes(x)), []);

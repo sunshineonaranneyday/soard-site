@@ -255,11 +255,13 @@ export const applicantFiles = (env) => env?.APPLICANT_FILES || env?.FILES || nul
 export { cleanYear };
 
 /** Admin settings for the application (D1 site_config "settings"), or {} */
-export async function applicationSettings(DB) {
+export async function applicationSettings(DB, { strict = false } = {}) {
   try {
     const row = await DB.prepare("SELECT data FROM site_config WHERE key = 'settings'").first();
     return parse(row?.data, {})?.application || {};
-  } catch {
+  } catch (err) {
+    // (`strict`: a read that failed is thrown, for a caller that says so, the board page's season plan. Board QA round 16)
+    if (strict && !/no such table/i.test(String(err?.message || err))) throw err;
     return {};
   }
 }
