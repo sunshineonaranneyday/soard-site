@@ -56,6 +56,14 @@ bucket_name = "soard-media"
 binding = "MEDIA_WORKER"
 service = "soard-media-inbox"
 
+# Sunny & Ranney's opening hours as Google has them (functions/api/store-hours.js), from the store's own hours-sync
+# Worker (sunnyandranney repo, workers/hours-sync), which reads its Google listing once a day. A binding because a
+# Worker in this account can't fetch another one's workers.dev address. The Worker must exist before a site build
+# with this binding (it does, at hours-sync.soard.workers.dev, Nov 29 2026).
+[[services]]
+binding = "STORE_HOURS"
+service = "hours-sync"
+
 # A real browser (Cloudflare Browser Rendering) for pages that turn the server
 # away: Google answers plain requests from Workers with its "unusual traffic"
 # page, and some news sites answer 403. Used by the press monitor

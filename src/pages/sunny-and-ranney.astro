@@ -40,6 +40,10 @@ const hero = {
 import { storeRating } from '../utils/store-rating';
 // The store's Google rating, as its own site has it today (read at build; the line is left out if it can't be read)
 const googleRating = await storeRating();
+
+import { storeHours, weekLines } from '../utils/store-hours';
+// The store's hours as Google has them, read at build; the page puts in what Google says now when it opens
+const hoursWeek = weekLines(await storeHours());
 ---
 
 <BaseLayout title="Sunny & Ranney" description={desc} og={{ layout: 'split', eyebrow: hero.eyebrow, title: heroHtml([hero.title]), lead: heroHtml(hero.lead), photo: { id: store, alt: 'The Sunny & Ranney store in Roswell' } }} breadcrumbs={[{name:'Home',url:'https://sunshineonaranneyday.com/'},{name:'Sunny & Ranney',url:'https://sunshineonaranneyday.com/sunny-and-ranney/'}]}>
@@ -236,8 +240,9 @@ const googleRating = await storeRating();
           <address>
             <p>109A Oak Street<br>Roswell, GA 30075</p>
           </address>
-          <div class="sr-visit-hours">
-            <p>Tue – Thu · 10am – 5pm<br>Fri – Sat · 10am – 6pm</p>
+          <div class="sr-visit-hours" data-store-hours hidden={!hoursWeek.length}>
+            <p data-store-week>{hoursWeek.map((line, i) => (<Fragment>{i > 0 && <br />}{line}</Fragment>))}</p>
+            <p class="sr-visit-special" data-store-special hidden></p>
           </div>
           <div class="sr-visit-contact">
             <p><a href="tel:7709902434">770.990.2434</a></p>
@@ -267,6 +272,36 @@ const googleRating = await storeRating();
 
 </div>
 </BaseLayout>
+
+<script>
+  /* ── Visit Us: the store's hours follow Google ──
+     The build wrote them from the store's hours-sync Worker; hours changed on Google since, and special hours for
+     today and the next two weeks (a holiday closing), show here without a rebuild. Not read: what's there stays. */
+  import { readStoreHours, weekLines, specialLines, storeToday } from '../utils/store-hours';
+  import { onPageLoad } from '../utils/page-load';
+
+  const fill = (el: HTMLElement, lines: string[]) => {
+    el.replaceChildren(...lines.flatMap((line, i) => (i ? [document.createElement('br'), line] : [line])));
+  };
+
+  async function refreshStoreHours() {
+    const box = document.querySelector<HTMLElement>('[data-store-hours]');
+    if (!box) return;
+    const hours = await readStoreHours();
+    if (!hours || !box.isConnected) return;
+    const week = box.querySelector<HTMLElement>('[data-store-week]');
+    const special = box.querySelector<HTMLElement>('[data-store-special]');
+    const lines = weekLines(hours);
+    if (week && lines.length) fill(week, lines);
+    if (special) {
+      const soon = specialLines(hours, storeToday());
+      fill(special, soon.length ? ['Special hours', ...soon] : []);
+      special.hidden = !soon.length;
+    }
+    if (lines.length) box.hidden = false;
+  }
+  onPageLoad(refreshStoreHours);
+</script>
 
 <style>
   /* ─── Store palette ─── */
@@ -829,6 +864,8 @@ const googleRating = await storeRating();
   }
 
   .sr-visit-hours { margin-bottom: 16px; }
+  .sr-visit-hours[hidden], .sr-visit-special[hidden] { display: none; }
+  .sr-visit-hours .sr-visit-special { margin-top: 8px; color: rgba(255, 255, 255, 0.85); }
   .sr-visit-contact { margin-bottom: 28px; }
 
   .sr-visit-contact a {
