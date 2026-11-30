@@ -526,7 +526,8 @@ test('m3: a report, motion, slide order or document saved as the meeting is dele
     hooks.before = async () => {};
     said.push(r);
     assert.equal(r.status, 404, JSON.stringify(r.body));
-    assert.equal(r.body.error, 'That meeting isn’t on the board page');
+    /* r16: a meeting deleted between a press's read and its write (patchMeeting) is refused in round 16's decided words, "That meeting was deleted a moment ago."; a document's step (patchTogether's plan) still says it isn't on the board page */
+    assert.match(r.body.error, /^(That meeting was deleted a moment ago\.|That meeting isn’t on the board page)$/);
   }
   assert.deepEqual((await raw.prepare("SELECT id FROM board_files WHERE owner_type = 'meeting'").all()).results, [], 'never a document nothing shows');
   for (const r of said) assert.doesNotMatch(JSON.stringify(r.body), /Cannot read|null|TypeError/);

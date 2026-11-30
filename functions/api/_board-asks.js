@@ -32,7 +32,7 @@
  * a meeting ahead not shared yet that they present in (only their own items), so the ask's link opens.
  */
 
-import { getMeeting, listMeetings, patchMeeting, setOnMeetingStmt, roster, attachToItem, getSettings, sendApprovedAgenda, agendaReads, agendaGoesNow, agendaClaimKey, AGENDA_CLAIM_MS, presenterGate, snapshotFor, boardCopy, SITE, NOTED_LATER, nothingDone, landedOr, NOTHING_SENT } from './_board.js';
+import { getMeeting, listMeetings, patchMeeting, setOnMeetingStmt, roster, attachToItem, getSettings, sendApprovedAgenda, agendaReads, agendaGoesNow, agendaClaimKey, AGENDA_CLAIM_MS, presenterGate, snapshotFor, boardCopy, SITE, NOTED_LATER, nothingDone, landedOr, NOTHING_SENT, meetingThere, meetingGoneNow } from './_board.js';
 import { peopleRows, boardAdmins, readState, writeState, readSettings, normEmail, isStaffEmail, readDown, PEOPLE_DOWN, stateReady } from './_board-roles.js';
 import { organizerFor } from './_board-invite.js';
 import { accessToken, GMAIL_READ_SCOPE } from './_google-calendar.js';
@@ -716,7 +716,7 @@ export async function postReport(DB, { meetingId, itemId, words, name, heading =
         return { ...x, report, reportBy: x.reportBy || name, reportAt: nowIso(now) };
       }),
     })),
-  }), { by: name });
+  }), { by: name, orNull: true });
 }
 
 // ─── One run (the heartbeat, every five minutes) ────────────────────
@@ -787,7 +787,7 @@ export async function clearPracticeRun(DB, { now = Date.now() } = {}) {
   const row = await DB.prepare("SELECT json_extract(data, '$.live.endedAt') AS ended FROM board_meetings WHERE id = ?").bind(PRACTICE_RUN.meetingId).first().catch(() => null);
   if (row?.ended === PRACTICE_RUN.endedAt) {
     // Never a real run started since: only the practice run's end, or nothing left of it
-    await patchMeeting(DB, PRACTICE_RUN.meetingId, (cur) => (!cur.live?.startedAt || cur.live.endedAt === PRACTICE_RUN.endedAt ? { ...cur, live: { ...EMPTY_LIVE } } : cur), { by: 'peter@soardcharity.com' });
+    await patchMeeting(DB, PRACTICE_RUN.meetingId, (cur) => (!cur.live?.startedAt || cur.live.endedAt === PRACTICE_RUN.endedAt ? { ...cur, live: { ...EMPTY_LIVE } } : cur), { by: 'peter@soardcharity.com', orNull: true });
     cleared = true;
   }
   await writeState(DB, 'asks-once', { ...once, practiceRun: { at: nowIso(now), cleared } });
@@ -810,7 +810,7 @@ export async function clearTestReport(DB, { now = Date.now() } = {}) {
     await patchMeeting(DB, TEST_REPORT.meetingId, (cur) => ({
       ...cur,
       sections: cur.sections.map((s) => ({ ...s, items: s.items.map((x) => (x.id === TEST_REPORT.itemId && String(x.report || '').trim() === TEST_REPORT.words ? { ...x, report: '', reportBy: '', reportAt: '' } : x)) })),
-    }), { by: 'peter@soardcharity.com' });
+    }), { by: 'peter@soardcharity.com', orNull: true });
     await ensureAsks(DB);
     await DB.prepare("UPDATE board_asks SET status = 'asked', in_at = '', updated_at = ? WHERE kind = 'report' AND meeting_id = ? AND item_id = ? AND slug = ? AND status = 'in'")
       .bind(nowIso(now), TEST_REPORT.meetingId, TEST_REPORT.itemId, TEST_REPORT.slug).run();
@@ -856,7 +856,7 @@ export async function runAsks(env, { fetchImpl = fetch, now = Date.now() } = {})
   const due = nextUp(meetings, today);
   if (due && agendaIsDraft(due, settings.template) && due.sections.some((s) => s.items.length) && daysUntil(today, due.date) <= ASK_DAYS) {
     due.agendaFrom = { kind: 'typed', name: '', at: nowIso(now) };
-    await patchMeeting(env.DB, due.id, (cur) => (agendaIsDraft(cur, settings.template) ? { ...cur, agendaFrom: due.agendaFrom } : cur), { by: 'Board' });
+    await patchMeeting(env.DB, due.id, (cur) => (agendaIsDraft(cur, settings.template) ? { ...cur, agendaFrom: due.agendaFrom } : cur), { by: 'Board', orNull: true });
   }
   const ctx = { env, fetchImpl, now, senders, people, today };
   ctx.readToken = await accessToken(env, senders.from.email, { fetchImpl, now, scope: GMAIL_READ_SCOPE });
@@ -1076,8 +1076,10 @@ async function claimed(DB, id, col, now, also = {}) {
 
 /** A row for an email about to go, so a second run never sends it again → true when this run has it */
 async function claim(DB, { kind, meetingId, itemId, person, title, due = '', date = '', now }) {
+  // (only while its meeting is there: one deleted meanwhile is asked nothing, and keeps no ask. Board QA round 16)
+  const there = meetingThere(meetingId);
   const r = await DB.prepare(`INSERT OR IGNORE INTO board_asks (id, kind, meeting_id, item_id, slug, name, email, title, due, status, asked_at, msg_ids, files, updated_at, meeting_date)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'sending', ?, '[]', '[]', ?, ?)`).bind(uid('ask_'), kind, meetingId, itemId, person.slug, person.name, person.email, title, due, nowIso(now), nowIso(now), date).run();
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'sending', ?, '[]', '[]', ?, ? WHERE ${there.sql}`).bind(uid('ask_'), kind, meetingId, itemId, person.slug, person.name, person.email, title, due, nowIso(now), nowIso(now), date, ...there.bind).run();
   return (r?.meta?.changes ?? r?.changes ?? 0) > 0;
 }
 
@@ -1343,8 +1345,8 @@ async function asking(env, { meetingId, itemId, question }, w, { fetchImpl = fet
       went.push(person);
       // Its own kind: never counted as a report asked for, and never in the way of the ask itself
       writes.push(env.DB.prepare(`INSERT OR REPLACE INTO board_asks (id, kind, meeting_id, item_id, slug, name, email, title, subject, due, status, asked_at, thread, msg_ids, files, updated_at)
-        VALUES (?, 'question', ?, ?, ?, ?, ?, ?, ?, '', 'question', ?, ?, ?, '[]', ?)`)
-        .bind(uid('ask_'), m.id, it.id, person.slug, person.name, person.email, it.title, subject, at, sent.threadId, JSON.stringify([sent.messageId].filter(Boolean)), at));
+        SELECT ?, 'question', ?, ?, ?, ?, ?, ?, ?, '', 'question', ?, ?, ?, '[]', ? WHERE ${meetingThere(m.id).sql}`)
+        .bind(uid('ask_'), m.id, it.id, person.slug, person.name, person.email, it.title, subject, at, sent.threadId, JSON.stringify([sent.messageId].filter(Boolean)), at, ...meetingThere(m.id).bind));
     } catch (e) {
       // (nobody has it yet: refused as it was, nothing kept; someone has it: kept and said below)
       if (!went.length) throw e;
@@ -1361,8 +1363,10 @@ async function asking(env, { meetingId, itemId, question }, w, { fetchImpl = fet
   const missed = trouble ? ` It didn’t go to ${firstName(trouble.name)}: ask again in a moment.` : '';
   try {
     // (its answer lost: noted if the question is there, the conversations with it in the same batch)
-    await landedOr(() => env.DB.batch([env.DB.prepare('INSERT INTO board_ask_questions (id, meeting_id, item_id, by_slug, by_name, text, at, to_names) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(id, m.id, it.id, asker.slug, asker.name, text, at, toNames), ...writes]), async () => !!(await env.DB.prepare('SELECT 1 AS y FROM board_ask_questions WHERE id = ?').bind(id).first()));
+    // (only while the meeting is there: one deleted as it went keeps none of it, said so. Board QA round 16)
+    const noted = await landedOr(() => env.DB.batch([env.DB.prepare(`INSERT INTO board_ask_questions (id, meeting_id, item_id, by_slug, by_name, text, at, to_names) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ${meetingThere(m.id).sql}`)
+      .bind(id, m.id, it.id, asker.slug, asker.name, text, at, toNames, ...meetingThere(m.id).bind), ...writes]), async () => !!(await env.DB.prepare('SELECT 1 AS y FROM board_ask_questions WHERE id = ?').bind(id).first()));
+    if (!noted?.lost && !((noted?.[0]?.meta?.changes ?? 0) > 0)) return { questions: had, sent: toNames, reread: true, later: `Sent to ${toNames}. That meeting was deleted a moment ago, so the question isn’t kept with it.${missed}` };
   } catch (e) {
     console.error('[board-asks] noting a question', e?.message || e);
     // (the note's answer lost and the look failing too: whether it's on the agenda can't be told yet, said so)
@@ -1431,12 +1435,15 @@ async function approving(env, { meetingId }, w, { fetchImpl = fetch, now = Date.
     // (`mine`: approved by the one pressing now, in another tab: Board says "You approved it already". Round 12)
     if (row?.status === 'approved') return { approvedAt: row.inAt, approvedBy: row.name, already: true, ...(row.email && normEmail(row.email) === normEmail(asker.email) ? { mine: true } : {}) };
     const none = "NOT EXISTS (SELECT 1 FROM board_asks WHERE kind = 'chair' AND meeting_id = ? AND status = 'approved')";
+    // (only while the meeting is there: one deleted as it's approved keeps no approval, and its agenda goes to nobody.
+    // Board QA round 16)
+    const there = meetingThere(m.id);
     const approval = row
       // (who approved it, by name and address: Board says "You approved it already" to them. Round 12)
-      ? env.DB.prepare(`UPDATE board_asks SET status = 'approved', in_at = ?, name = ?, email = ?, updated_at = ? WHERE id = ? AND ${none}`).bind(at, asker.name, asker.email || '', at, row.id, m.id)
+      ? env.DB.prepare(`UPDATE board_asks SET status = 'approved', in_at = ?, name = ?, email = ?, updated_at = ? WHERE id = ? AND ${none} AND ${there.sql}`).bind(at, asker.name, asker.email || '', at, row.id, m.id, ...there.bind)
       : env.DB.prepare(`INSERT OR IGNORE INTO board_asks (id, kind, meeting_id, item_id, slug, name, email, title, status, asked_at, in_at, msg_ids, files, updated_at)
-        SELECT ?, 'chair', ?, '', ?, ?, ?, '', 'approved', ?, ?, '[]', '[]', ? WHERE NOT EXISTS (SELECT 1 FROM board_asks WHERE kind = 'chair' AND meeting_id = ?)`)
-        .bind(uid('ask_'), m.id, asker.slug || 'admin', asker.name, asker.email, at, at, at, m.id);
+        SELECT ?, 'chair', ?, '', ?, ?, ?, '', 'approved', ?, ?, '[]', '[]', ? WHERE NOT EXISTS (SELECT 1 FROM board_asks WHERE kind = 'chair' AND meeting_id = ?) AND ${there.sql}`)
+        .bind(uid('ask_'), m.id, asker.slug || 'admin', asker.name, asker.email, at, at, at, m.id, ...there.bind);
     const ours = { sql: "EXISTS (SELECT 1 FROM board_asks WHERE kind = 'chair' AND meeting_id = ? AND status = 'approved' AND in_at = ? AND name = ?)", bind: [m.id, at, asker.name] };
     const also = [
       ...(madeBoard || (goes && !m.shared) ? [await setOnMeetingStmt(env.DB, m.id, { ...(madeBoard ? { notBoard: false } : {}), ...(goes && !m.shared ? { shared: true } : {}) }, { by: asker.email || '', also: ours })] : []),
@@ -1448,6 +1455,8 @@ async function approving(env, { meetingId }, w, { fetchImpl = fetch, now = Date.
     const lost = !!res?.lost;
     wrote = lost || (res[0]?.meta?.changes ?? res[0]?.changes ?? 0) > 0;
     claimed = goes && wrote && (lost ? !!(await env.DB.prepare('SELECT 1 AS y FROM board_state WHERE key = ? AND updated_at = ?').bind(agendaClaimKey(m.id), at).first().catch(() => null)) : (res.at(-1)?.meta?.changes ?? res.at(-1)?.changes ?? 0) > 0);
+    // (not written because the meeting was deleted a moment ago: said so, nothing approved, nothing sent)
+    if (!wrote && !(await env.DB.prepare('SELECT 1 AS x FROM board_meetings WHERE id = ?').bind(m.id).first())) throw meetingGoneNow();
   }
   // The approval is what emails the board the agenda (./_board.js sendApprovedAgenda), or once they've had the sign-in
   // email. One that didn't go is said as that, in words (`agendaError`): never as waiting for the sign-in email
@@ -1515,8 +1524,10 @@ async function noting(env, { meetingId, itemId, text }, w) {
     await landedOr(() => env.DB.prepare('DELETE FROM board_chair_notes WHERE meeting_id = ? AND item_id = ?').bind(m.id, itemId).run(), async () => !(await now()));
     delete notes[itemId];
   } else {
-    await landedOr(() => env.DB.prepare('INSERT OR REPLACE INTO board_chair_notes (meeting_id, item_id, text, by_name, at) VALUES (?, ?, ?, ?, ?)').bind(m.id, itemId, words, asker.name, at).run(),
+    // (only while the meeting is there: deleted as it was written, nothing kept, said so. Board QA round 16)
+    const r = await landedOr(() => env.DB.prepare(`INSERT OR REPLACE INTO board_chair_notes (meeting_id, item_id, text, by_name, at) SELECT ?, ?, ?, ?, ? WHERE ${meetingThere(m.id).sql}`).bind(m.id, itemId, words, asker.name, at, ...meetingThere(m.id).bind).run(),
       async () => { const r = await now(); return !!r && r.text === words && r.at === at; });
+    if (!r?.lost && !((r?.meta?.changes ?? r?.changes ?? 0) > 0)) throw meetingGoneNow();
     notes[itemId] = { text: words, by: asker.name || '', at };
   }
   return { notes };
@@ -1695,9 +1706,11 @@ async function savingLineNote(env, { meetingId, itemId, key, line = '', text = '
     await landedOr(() => env.DB.prepare('DELETE FROM board_line_notes WHERE meeting_id = ? AND item_id = ? AND key = ?').bind(m.id, it.id, key).run(),
       async () => !(await env.DB.prepare('SELECT 1 AS y FROM board_line_notes WHERE meeting_id = ? AND item_id = ? AND key = ?').bind(m.id, it.id, key).first()));
   } else {
-    await landedOr(() => env.DB.prepare('INSERT OR REPLACE INTO board_line_notes (meeting_id, item_id, key, line, text, by_slug, by_name, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(m.id, it.id, key, mine.line, words, by.slug, by.name, at).run(),
+    // (only while the meeting is there: deleted as it was written, nothing kept, said so. Board QA round 16)
+    const r = await landedOr(() => env.DB.prepare(`INSERT OR REPLACE INTO board_line_notes (meeting_id, item_id, key, line, text, by_slug, by_name, at) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ${meetingThere(m.id).sql}`)
+      .bind(m.id, it.id, key, mine.line, words, by.slug, by.name, at, ...meetingThere(m.id).bind).run(),
     async () => !!(await env.DB.prepare('SELECT 1 AS y FROM board_line_notes WHERE meeting_id = ? AND item_id = ? AND key = ? AND text = ? AND at = ?').bind(m.id, it.id, key, words, at).first()));
+    if (!r?.lost && !((r?.meta?.changes ?? r?.changes ?? 0) > 0)) throw meetingGoneNow();
   }
   return { notes: [...had.filter((x) => x.key !== key), ...(words ? [mine] : [])] };
 }

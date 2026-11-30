@@ -69,7 +69,9 @@ test('m4: the signature ends the asking the moment it’s given, before its sign
   assert.equal(minutesToSign(m, signed), false, 'signed, the copy still being made: not asked');
   assert.equal(minutesToSign(m, { ...signed, made: true }), false, 'signed, the copy made: not asked');
   assert.equal(minutesToSign({ ...m, files: [{ kind: 'signed' }] }, { ...signed, made: true, changed: true }), true, 'changed after the signature: asked again');
-  assert.equal(minutesToSign({ ...m, files: [{ kind: 'signed' }] }), false, 'a signed copy put in by hand, no signature here: not asked');
+  /* r16: a signed copy put in by hand ends the asking only while the site says it's for the minutes as they stand (signedNow, functions/api/_board.js withCopies); one from before they changed asks again */
+  assert.equal(minutesToSign({ ...m, files: [{ kind: 'signed', signedNow: true }] }), false, 'a signed copy put in by hand, no signature here: not asked');
+  assert.equal(minutesToSign({ ...m, files: [{ kind: 'signed' }] }), true, 'one from before they changed: asked');
   assert.equal(minutesToSign({ ...m, approvedOn: '2025-06-11' }), false, 'years gone by: never asked');
   assert.equal(minutesToSign({ ...m, minutes: 'draft' }, null), false, 'not approved: not asked');
 });

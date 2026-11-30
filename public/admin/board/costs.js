@@ -25,11 +25,11 @@
 
 import { h, htm, useState, useMemo, useRef, useEffect } from '../vendor.js';
 import { money, plural, initialsOf, todayEastern } from '../board-shared.js';
-import { rowsOf, recentSeasons, typicalLately, planOf, pipelineOf, operatingOf, typeById, statsOf, TYPES } from '../makeover-costs-shared.js';
+import { rowsOf, recentSeasons, typicalLately, planOf, pipelineOf, operatingOf, typeById, statsOf, TYPES, costsKnown } from '../makeover-costs-shared.js';
 import { useCashNow, compact, asWritten } from './money.js';
 import { sized } from './kanban.js';
 import { More, dayText } from './parts.js';
-import { CouldntLoad, UNREAD_WORDS, liveLost } from './unread.js';
+import { CouldntLoad, UNREAD_WORDS, unreadWords, liveLost } from './unread.js';
 
 const html = htm.bind(h);
 const API = '/api/board-portal';
@@ -351,11 +351,22 @@ export function useCosts(data, n, m = null) {
   const stats = statsOf(typical?.seasons ? makeovers.filter((x) => typical.seasons.includes(Number(x.season))) : makeovers);
   // How many SOARD can build next season, as of the meeting's day (today's for one today or ahead)
   const pipe = c ? pipelineOf({ reveals: c.reveals || [], underway: plan?.jobs || c.underway || [], waiting: plan?.families || c.waiting || [], plan: c.plan, today: upTo || data.today || todayEastern() }) : null;
-  return { c, cash, operating, makeovers, plan, pipe, recent: recentSeasons(makeovers), typical, stats, lost };
+  // (its reads beside JobTread's copy not read just now: each said in its place, and what rests on them not said, by one
+  // rule: ../makeover-costs-shared.js costsKnown. Board QA round 16)
+  const known = costsKnown(src?.unread);
+  return { c, cash, operating, makeovers, plan, pipe, recent: recentSeasons(makeovers), typical, stats, lost, known };
 }
 
-/** The recommended pipeline, first: how many new families next season has room for, and why */
-function Pipeline({ pipe, plan }) {
+/**
+ * The recommended pipeline, first: how many new families next season has room for, and why (`known.pipe` false: the
+ * season's plan not read, said in its place, never the pace of reveals said as the plan)
+ */
+function Pipeline({ pipe, plan, known = null }) {
+  if (known && !known.pipe) {
+    return html`<div class="bc-answer bc-answer--pipe">
+      <div class="bc-answer__money"><span class="bc-fig__label">Recommended pipeline</span><${CouldntLoad} part="seasonPlan" /></div>
+    </div>`;
+  }
   if (!pipe) return null;
   return html`<div class="bc-answer bc-answer--pipe">
     <div class="bc-answer__money">
@@ -383,7 +394,7 @@ export function answerSub(cash, operating, plan) {
  */
 const spot = (spots, id) => (spots ? id : null);
 /** The money: what's over the operating balance and what's underway, large, and what it means in a sentence */
-function Answer({ cash, operating, plan, typical, admin, onBalance, spots = false }) {
+function Answer({ cash, operating, plan, typical, admin, onBalance, spots = false, known = null }) {
   const free = plan ? plan.free : null;
   // (what some underway still need isn't known: the figure is the most there could be, or the least it's short)
   const unknown = plan?.unknown || 0;
@@ -394,8 +405,9 @@ function Answer({ cash, operating, plan, typical, admin, onBalance, spots = fals
       <span class="bc-fig__sub">${nbw(answerSub(cash, operating, plan))}</span>
       ${admin && onBalance ? html`<${BalanceEdit} value=${operating} onSaved=${onBalance} />` : null}
     </div>
-    ${plan ? html`<p class="bc-answer__says" id=${spot(spots, 'bc-says')}>${nbw(answerText(plan, typical))}</p>` : null}
-    ${plan && screenText(plan, typical) !== answerText(plan, typical) ? html`<p class="bc-answer__says bc-answer__says--short" id=${spot(spots, 'bc-says-short')}>${nbw(screenText(plan, typical))}</p>` : null}
+    ${plan && known?.order ? html`<${CouldntLoad} part=${known.order} of="order" cls="bc-answer__says" />`
+      : plan ? html`<p class="bc-answer__says" id=${spot(spots, 'bc-says')}>${nbw(answerText(plan, typical))}</p>` : null}
+    ${plan && !known?.order && screenText(plan, typical) !== answerText(plan, typical) ? html`<p class="bc-answer__says bc-answer__says--short" id=${spot(spots, 'bc-says-short')}>${nbw(screenText(plan, typical))}</p>` : null}
   </div>`;
 }
 
@@ -413,14 +425,21 @@ function Median({ typical, stats, spots = false }) {
   </div>`;
 }
 
-/** Who the money starts, best score first: each family's likely cost, less a pledge, covered or what it still needs */
-function Waiting({ plan, big = false, links = true, spots = false }) {
+/**
+ * Who the money starts, best score first: each family's likely cost, less a pledge, covered or what it still needs.
+ * `known` (../makeover-costs-shared.js costsKnown): a part it rests on not read just now is said over the list; with the
+ * order not known (the scores, the applications or the pledges), neither "best score first" nor who's covered is said
+ */
+function Waiting({ plan, big = false, links = true, spots = false, known = null }) {
   if (!plan) return null;
   const fam = plan.families;
+  const lostHere = (known?.lost || []).filter((p) => p !== 'seasonPlan');
   if (!fam.length) return html`<div class="bc-wait"><h3 class="bc-h3">Waiting on the money</h3><p class="bc-lead">No family approved is waiting.</p></div>`;
   const firstShort = fam.findIndex((x) => !x.covered);
+  const order = !known?.order;
   return html`<div class="bc-wait">
-    <h3 class="bc-h3">Waiting on the money${fam.length > 1 ? ', best score first' : ''}</h3>
+    <h3 class="bc-h3">Waiting on the money${fam.length > 1 && order ? ', best score first' : ''}</h3>
+    ${lostHere.map((p) => html`<${CouldntLoad} part=${p} key=${p} />`)}
     <ol class="bc-fams">${fam.map((f, i) => {
       const name = links && f.account ? html`<a class="bc-fam__name" href=${`#/families/${encodeURIComponent(f.account)}`}>${f.name}</a>` : html`<span class="bc-fam__name">${f.name}</span>`;
       return html`<li class=${`bc-fam ${f.covered ? 'is-covered' : 'is-short'}`} key=${f.key} id=${spot(spots, `bc-f-${f.key}`)}>
@@ -431,22 +450,29 @@ function Waiting({ plan, big = false, links = true, spots = false }) {
         </div>
         <div class="bc-fam__cost">
           <strong>${f.estimate ? nbw(`About ${dollars(f.net)}`) : 'Not known yet'}</strong>
-          <span>${nbw(f.estimate ? (f.pledged ? `${dollars(f.estimate.cost)}, less ${dollars(f.pledged)} pledged by ${and(f.sponsors.filter((s) => s.pledged && s.slug !== 'soard-advisory-board').map((s) => s.name))}; ${basisText(f.estimate)}` : cap(basisText(f.estimate))) : 'No completed makeover with its bills in JobTread to go by yet')}</span>
+          <span>${nbw(f.estimate ? (f.pledged ? `${dollars(f.estimate.cost)}, less ${dollars(f.pledged)} pledged${byWhom(f)}; ${basisText(f.estimate)}` : cap(basisText(f.estimate))) : 'No completed makeover with its bills in JobTread to go by yet')}</span>
         </div>
-        <span class=${`bc-chip ${f.covered ? 'is-ok' : ''}`}>${f.covered ? 'Covered' : plan.free < 0 ? 'After what’s underway' : i === firstShort ? (plan.need == null ? 'Not known yet' : nbw(`Needs ${dollars(plan.need)} more`)) : 'After that'}</span>
+        ${order ? html`<span class=${`bc-chip ${f.covered ? 'is-ok' : ''}`}>${f.covered ? 'Covered' : plan.free < 0 ? 'After what’s underway' : i === firstShort ? (plan.need == null ? 'Not known yet' : nbw(`Needs ${dollars(plan.need)} more`)) : 'After that'}</span>` : null}
       </li>`;
     })}</ol>
   </div>`;
 }
 
-/** The makeovers underway: each one's stage, what's been paid and what's still to come (its budget, or its rooms' median) */
-function Underway({ plan, spots = false }) {
+/** " by Acme Builders and Ben's Bakery": who pledged for a family, the names that were read ('' with none) */
+const byWhom = (f) => { const names = f.sponsors.filter((s) => s.pledged && s.slug !== 'soard-advisory-board').map((s) => s.name).filter(Boolean); return names.length ? ` by ${and(names)}` : ''; };
+
+/**
+ * The makeovers underway: each one's stage, what's been paid and what's still to come (its budget, or its rooms'
+ * median). The families' applications not read: a makeover with no page is "A family", and that's said why
+ */
+function Underway({ plan, spots = false, known = null }) {
   if (!plan?.jobs?.length) return null;
   return html`<div class="bc-under">
     <div class="bc-under__head">
       <h3 class="bc-h3">${nbw(`Underway: ${plural(plan.jobs.length, 'makeover')}`)}</h3>
       <p class="bc-under__sum" id=${spot(spots, 'bc-under-sum')}>${nbw(toComeText(plan))}</p>
     </div>
+    ${known?.lost?.includes('applicants') && plan.jobs.some((j) => !j.url && j.name === 'A family') ? html`<${CouldntLoad} part="applicants" />` : null}
     <div class="bc-under__wrap"><table class="bp-table bc-under__table">
       <thead><tr><th scope="col">Makeover</th><th scope="col">Stage</th><th scope="col" class="num">Paid so far</th><th scope="col" class="num">Still to come</th><th scope="col">From</th></tr></thead>
       <tbody>${plan.jobs.map((j) => html`<tr key=${j.key} id=${spot(spots, `bc-j-${j.key}`)}>
@@ -496,7 +522,7 @@ function Seasons({ recent, first, range, setRange }) {
  * admin, not looking as the board) may change the operating balance; `onBalance(amount)` puts the new one in place
  */
 export function CostsCard({ data, n, m = null, variant = 'home', admin = false, onBalance = null }) {
-  const { c, cash, operating, makeovers, plan, pipe, recent, typical, stats, lost } = useCosts(data, n, m);
+  const { c, cash, operating, makeovers, plan, pipe, recent, typical, stats, lost, known } = useCosts(data, n, m);
   const [range, setRange] = useState('recent');
   if (lost) {
     return variant === 'home' ? html`<section class="bp-card bc" aria-labelledby="costs-h" id="costs">
@@ -522,26 +548,26 @@ export function CostsCard({ data, n, m = null, variant = 'home', admin = false, 
   if (variant === 'home') {
     return html`<section class="bp-card bc bc--fin" aria-labelledby="costs-h" id="costs">
       <div class="bp-cardhead"><h2 class="bp-h2" id="costs-h">What makeovers cost</h2><span class="bp-muted">From JobTread and the bank</span></div>
-      <div class=${`bc-figs3 ${pipe ? '' : 'is-two'}`}>
-        <${Pipeline} pipe=${pipe} plan=${plan} />
-        <${Answer} cash=${cash} operating=${operating} plan=${plan} typical=${typical} admin=${admin} onBalance=${onBalance} spots />
+      <div class=${`bc-figs3 ${pipe || !known.pipe ? '' : 'is-two'}`}>
+        <${Pipeline} pipe=${pipe} plan=${plan} known=${known} />
+        <${Answer} cash=${cash} operating=${operating} plan=${plan} typical=${typical} admin=${admin} onBalance=${onBalance} spots known=${known} />
         <${Median} typical=${typical} stats=${stats} spots />
       </div>
       ${chart(false)}
       <${More} k="costs-more" summary=${nbw([plan?.jobs?.length ? `Underway: ${plural(plan.jobs.length, 'makeover')}` : '', plan ? 'who’s waiting on the money' : '', shown.length ? `every completed makeover (${shown.length})` : ''].filter(Boolean).join(', ').replace(/^./, (c) => c.toUpperCase()))}>
-        <${Underway} plan=${plan} spots />
-        <${Waiting} plan=${plan} spots />
+        <${Underway} plan=${plan} spots known=${known} />
+        <${Waiting} plan=${plan} spots known=${known} />
         <${Table} makeovers=${shown} spots />
       </${More}>
       <p class="bc-families"><a class="bp-cardhead__go" href="#/families/list">Every family’s application and score <span aria-hidden="true">→</span></a></p>
     </section>`;
   }
   const body = html`
-    <${Pipeline} pipe=${pipe} plan=${plan} />
-    <${Answer} cash=${cash} operating=${operating} plan=${plan} typical=${typical} admin=${admin} onBalance=${onBalance} />
-    <${Underway} plan=${plan} />
+    <${Pipeline} pipe=${pipe} plan=${plan} known=${known} />
+    <${Answer} cash=${cash} operating=${operating} plan=${plan} typical=${typical} admin=${admin} onBalance=${onBalance} known=${known} />
+    <${Underway} plan=${plan} known=${known} />
     <div class="bc-split">
-      <${Waiting} plan=${plan} />
+      <${Waiting} plan=${plan} known=${known} />
       <${Median} typical=${typical} stats=${stats} />
     </div>
     <div class="bc-what">
@@ -568,13 +594,16 @@ export function CostsCard({ data, n, m = null, variant = 'home', admin = false, 
 /** The meeting on the screen: the money and its sentence, the median, and the dots, at the size of a room */
 export function CostsSlide({ n, data, date }) {
   const m = date ? { date } : null;
-  const { c, cash, operating, makeovers, plan, pipe, recent, typical, lost } = useCosts(data, n, m);
+  const { c, cash, operating, makeovers, plan, pipe, recent, typical, lost, known } = useCosts(data, n, m);
   if (lost) return html`<div class="bs-numbers"><p class="bs-quiet" role="status">${UNREAD_WORDS[lost]}</p></div>`;
   if (!c) return null;
   const free = plan ? plan.free : null;
   return html`<div class="bc bc--screen">
     <div class="bc-figs">
-      ${pipe ? html`<div class="bc-fig">
+      ${!known.pipe ? html`<div class="bc-fig">
+        <span class="bc-fig__label">Recommended pipeline</span>
+        <p class="bc-fig__says" role="status" data-unread="seasonPlan">${UNREAD_WORDS.seasonPlan}</p>
+      </div>` : pipe ? html`<div class="bc-fig">
         <span class="bc-fig__label">${nbw(`Recommended pipeline, ${pipe.next}`)}</span>
         <span class="bc-fig__value">${nbw(`About ${plural(pipe.room, 'new family', 'new families')}`)}</span>
         <span class="bc-fig__sub">${nbw(`${pipe.capacity} makeovers${pipe.planned ? ` planned for ${pipe.next}` : ' a year'}${pipe.carry.length ? `, less ${pipe.carry.length} already in line: ${carryText(pipe.carry, plan?.jobs, plan?.families)}` : `; this year’s finish in ${pipe.year}`}`)}</span>
@@ -583,7 +612,7 @@ export function CostsSlide({ n, data, date }) {
         <span class="bc-fig__label">For makeovers now</span>
         <span class=${`bc-fig__value ${free == null ? 'is-words' : ''}`}>${free == null ? 'Not known yet' : free < 0 ? nbw(`${plan.unknown ? 'At least ' : ''}${dollars(-free)} short`) : nbw(`${plan.unknown ? 'Up to ' : ''}${dollars(free)}`)}</span>
         <span class="bc-fig__sub">${nbw(free == null ? '' : `${dollars(cash.total)} in the bank, less ${dollars(operating)} kept${plan.committed > 0 ? ` and ${dollars(plan.committed)} still to come underway` : ''}${plan.unknown ? `; not known yet on ${plural(plan.unknown, 'makeover')} underway` : ''}`)}</span>
-        ${plan ? html`<p class="bc-fig__says">${nbw(screenText(plan, typical))}</p>` : null}
+        ${plan && known.order ? html`<p class="bc-fig__says" role="status" data-unread=${known.order}>${unreadWords(known.order, 'order')}</p>` : plan ? html`<p class="bc-fig__says">${nbw(screenText(plan, typical))}</p>` : null}
       </div>
     </div>
     <div class="bc-what"><h3 class="bc-h3">${nbw(seasonsTitle('Completed makeovers by room', recent))}</h3><${CostChart} makeovers=${makeovers} seasons=${recent} big=${true} /></div>

@@ -37,6 +37,8 @@ const { cleanMeeting, todayEastern } = shared;
 const ROOT = new URL('..', import.meta.url).pathname;
 const src = (f) => readFileSync(`${ROOT}${f}`, 'utf8');
 const day = (n) => new Date(Date.parse(`${todayEastern()}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+// A calendar month k back, never a 30-day step: on Nov 30, 30 and 60 days back are both October (round 16, Nov 30 2026)
+const monthBack = (k) => { const d = new Date(`${day(0).slice(0, 7)}-15T12:00:00Z`); d.setUTCMonth(d.getUTCMonth() - k); return d.toISOString().slice(0, 7); };
 const Y0 = Number(day(0).slice(0, 4));
 
 /** The words a vnode tree says, as a person reads it (function components without hooks drawn; `skip`: ones not drawn) */
@@ -96,8 +98,13 @@ test('r15 1: the Makeovers board passes the makeovers’ flag to every card, and
   assert.match(page, /<\$\{FamilyPage\}[^`]*lost=\$\{failed\(ctx\.data, 'projects'\)\}/);
   const fams = src('public/admin/board/families.js');
   assert.match(fams, /export function FamiliesPage\(\{[^}]*lost = false \}\)/);
-  assert.match(fams, /\$\{lost \? html`<\$\{CouldntLoad\} part="projects"/);
-  assert.match(fams, /<\$\{LifeBoard\}[^`]*reveals=\$\{reveals\} revealsLost=\$\{lost\}/);
+  /* r16: where the families are drawn, the projects part says Makeovers' JobTread sentence in its place, or (the page's
+     read alone not read) that each card is the family's own: ./lifecycle.js JobsNote, round 16 polish */
+  assert.match(fams, /<\$\{JobsNote\} jobs=\$\{data\.jobs\} lost=\$\{lost\} \/>/);
+  /* r16: the reveal days are their own part (Board QA round 16, finding 5): the cards say no day with the makeovers or
+     the reveal days not read, either one */
+  assert.match(fams, /const tagsLost = lost \|\| revealsLost;/);
+  assert.match(fams, /<\$\{LifeBoard\}[^`]*reveals=\$\{reveals\} revealsLost=\$\{tagsLost\}/);
   assert.match(src('public/admin/board/lifecycle.js'), /revealTag\(\{[^}]*\}, reveals, lost\)/);
   assert.equal(unread.unreadWords('projects'), 'The makeovers couldn’t load just now. Reload in a moment.');
   assert.ok(unread.ROUTE_PARTS.families.includes('projects') && unread.ROUTE_PARTS.family.includes('projects'));
@@ -234,7 +241,7 @@ async function world() {
   // SOARD's papers: one to read and sign
   await raw.prepare('INSERT INTO board_docs (id, data, updated_at) VALUES (?, ?, ?)').bind('d_coi', JSON.stringify({ id: 'd_coi', title: 'Conflict of Interest Policy', kind: 'policy', shared: true, sign: true, body: '# Conflict of interest\n\nEach member tells the board of any conflict.', version: 1, signFrom: 1 }), at).run();
   // The month-end balances (no QuickBooks)
-  for (const [month, total] of [[day(-60).slice(0, 7), 350000], [day(-30).slice(0, 7), 362000], [day(0).slice(0, 7), 375000]]) await raw.prepare('INSERT INTO board_cash (month, total, at) VALUES (?, ?, ?)').bind(month, total, at).run();
+  for (const [month, total] of [[monthBack(2), 350000], [monthBack(1), 362000], [monthBack(0), 375000]]) await raw.prepare('INSERT INTO board_cash (month, total, at) VALUES (?, ?, ?)').bind(month, total, at).run();
   _resetKeyCacheForTests();
   // (one read first, as a running site has had: the tables each part makes on its first read are there, as they are live)
   const was = globalThis.fetch;
@@ -308,7 +315,8 @@ test('r15 3: today’s numbers’ list of the meetings not read marks its own pa
 });
 
 test('r15 3: the meeting’s page, Print it all and the screen go by one list of the parts each live item draws from', () => {
-  assert.deepEqual(unread.LIVE_PARTS, { cash: ['money'], costs: ['money', 'costs'], projects: ['projects'], reveals: ['projects'], events: ['events'], meetings: ['meetingDates'] });
+  /* r16: the reveals item draws from the reveal days, their own part (Board QA round 16, finding 5) */
+  assert.deepEqual(unread.LIVE_PARTS, { cash: ['money'], costs: ['money', 'costs'], projects: ['projects'], reveals: ['reveals'], events: ['events'], meetings: ['meetingDates'] });
   for (const [f, re] of [['public/admin/board/portal.js', /const part = liveLost\(kind, n\);/], ['public/admin/board/print.js', /const part = liveLost\(kind, n\);/], ['public/admin/board/screen.js', /const part = liveLost\(kind, n\);/]]) {
     const s = src(f);
     assert.match(s, re, f);
@@ -397,7 +405,8 @@ const DECIDED = [
   ['what makeovers cost', (sql, a) => /FROM board_state WHERE key/.test(sql) && a[0] === 'costs', 'costs'],
   ['the year at a glance', (sql, a) => /FROM site_config WHERE key/.test(sql) && a[0] === 'financial-snapshot', 'glance'],
   ['the tax returns and audits', (sql, a, st) => /FROM site_config WHERE key/.test(sql) && a[0] === 'financials' && !/portalWords/.test(st), 'sources'],
-  ['the reveals', (sql, a) => /FROM site_config WHERE key/.test(sql) && a[0] === 'reveals', 'projects'],
+  /* r16: the reveal days are their own part, never all the makeovers (Board QA round 16, finding 5) */
+  ['the reveals', (sql, a) => /FROM site_config WHERE key/.test(sql) && a[0] === 'reveals', 'reveals'],
 ];
 async function sweep(who, least) {
   const w = await world();

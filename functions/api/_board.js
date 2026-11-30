@@ -315,6 +315,9 @@ async function makeSchema(DB) {
   // a scan's page to go on from and its pages so far, who's reading it, when it was last read, the reader that gave up on it: ./_board-file-words.js); whose a signed copy or record is (`slug`: access never rests on
   // the signature row); its SHA-256; when it stopped counting (never deleted); an iPhone photo's original
   await addColumns(DB, 'board_files', { words: 'TEXT', words_v: 'INTEGER', words_next: 'INTEGER', words_try: 'INTEGER', words_at: 'TEXT', words_fail: 'INTEGER', words_part: 'TEXT', slug: 'TEXT', sha256: 'TEXT', superseded_at: 'TEXT', original_id: 'TEXT' });
+  // A meeting's signed copy put in by hand: the fingerprint of the minutes it was put in against, the one a signature
+  // carries (./_board-minutes-sign.js minutesHash), or EARLIER_COPY for one from before it was kept (withCopies)
+  await addColumns(DB, 'board_files', { minutes_hash: 'TEXT' });
   // How many of a member's asks this year Remind by email sent itself (at most MAX_REMINDERS)
   await addColumns(DB, 'board_sign_asks', { reminders: 'INTEGER' });
   // When a correction's email to the secretary and the founders was written down as owed, in the correction's own write
@@ -765,18 +768,74 @@ async function remindedOf(DB, ids) {
   return out;
 }
 
+/**
+ * A meeting's signed copies, each judged once, here, for every page and the server alike (../../public/admin/
+ * board-shared.js minutesDocOf, minutesToSign): `signedNow` on one made or put in for the minutes' words as they stand
+ * and for the signature now on record. By the fingerprint of the minutes a signature carries (./_board-minutes-sign.js
+ * minutesHash), the copy's own: the one made from the signature now on record goes by that signature's (whatever its
+ * file says); any other copy is never one from before that signature (made from an earlier one, or put in before it),
+ * and one put in by hand goes by the fingerprint recorded as it was put in (board_files.minutes_hash, putFile). One put
+ * in before that record was kept has none: it stands for them as it always did until the minutes are next marked as
+ * draft, when the draft's own write marks it EARLIER_COPY (copiesToDraft), and it's an earlier one from then on
+ * (`earlier: 'draft'`, so a page says that, never that the minutes changed). Board QA round 16, Nov 29 2026: a copy put in
+ * by hand was the minutes, signed, after they were marked as draft, changed and approved again; and the copy made from a
+ * first signature was, once the secretary signed again, until the new one was made
+ */
+export const EARLIER_COPY = 'earlier';
+async function withCopies(DB, meetings) {
+  const has = (m) => !m?.practice && (m?.files || []).some((f) => f.kind === 'signed');
+  if (!meetings.some(has)) return meetings;
+  const rows = (await DB.prepare("SELECT f.id, f.at, f.minutes_hash, s.hash AS sig_hash, s.at AS sig_at, s.file_id AS sig_file FROM board_files f LEFT JOIN board_minutes_signed s ON s.meeting_id = f.owner_id WHERE f.owner_type = 'meeting' AND f.kind = 'signed'").all()).results || [];
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const { minutesHash } = await import('./_board-minutes-sign.js');
+  return Promise.all(meetings.map(async (m) => {
+    if (!has(m)) return m;
+    const now = await minutesHash(m);
+    return { ...m, files: m.files.map((f) => (f.kind === 'signed' ? judgedCopy(f, byId.get(f.id), now) : f)) };
+  }));
+}
+/** One signed copy as withCopies judges it (`r`: its row, with the meeting's signature's; `now`: the minutes' fingerprint as they stand) */
+function judgedCopy({ signedNow: _, earlier: __, ...f }, r, now) {
+  if (!r) return f;
+  const signature = r.sig_at != null;
+  if (signature && r.sig_file === r.id) return r.sig_hash === now ? { ...f, signedNow: true } : f;
+  if (signature && !(String(r.at || '') > String(r.sig_at || ''))) return f;
+  if (r.minutes_hash === EARLIER_COPY) return { ...f, earlier: 'draft' };
+  return !r.minutes_hash || r.minutes_hash === now ? { ...f, signedNow: true } : f;
+}
+/**
+ * Minutes taken from approved to draft (`cur` as the write found them, `next` as it leaves them): their signed copies with
+ * no record of the words they were put in against are earlier ones from now on, in the same write as the draft (each a
+ * statement for the write's `also`, ending in its WHERE). The copy made from a signature keeps that signature's
+ * fingerprint, which it goes by whatever happens to the signature after (withCopies)
+ */
+function copiesToDraft(cur, next) {
+  if (!cur || cur.practice || next?.practice || cur.minutes !== 'approved' || next?.minutes === 'approved' || !(cur.files || []).some((f) => f.kind === 'signed')) return [];
+  return [{ sql: "UPDATE board_files SET minutes_hash = COALESCE((SELECT s.hash FROM board_minutes_signed s WHERE s.file_id = board_files.id), ?) WHERE owner_type = 'meeting' AND owner_id = ? AND kind = 'signed' AND minutes_hash IS NULL", bind: [EARLIER_COPY, cur.id] }];
+}
+/**
+ * The fingerprint of a meeting's minutes as they stand, for a signed copy put in by hand now (putFile, updateFile): the
+ * one a signature carries. → '' when it isn't a meeting's (nothing to hold it to)
+ */
+export async function minutesFingerprint(DB, meetingId) {
+  const m = ID.test(String(meetingId || '')) ? await getMeeting(DB, meetingId) : null;
+  return m ? (await import('./_board-minutes-sign.js')).minutesHash(m) : '';
+}
+/** A meeting as a write left it (asWritten), its signed copies judged for the words it was written with; the look failing, none is taken for the minutes until the page's next one */
+const judgedAgain = (DB, m) => withCopies(DB, [m]).then(([x]) => x, () => ({ ...m, files: (m.files || []).map(({ signedNow: _, ...f }) => f) }));
+
 /** Every meeting, newest first, with its files, done states and answers. Practice meetings only when asked ({ practice: true }) */
 export async function listMeetings(DB, { practice = false } = {}) {
   await ensureSchema(DB);
   const rows = (await DB.prepare('SELECT data FROM board_meetings ORDER BY date DESC').all()).results || [];
   const more = practice ? (await DB.prepare('SELECT data FROM board_practice ORDER BY date DESC').all()).results || [] : [];
-  return approvedFixed(DB, await withState(DB, [...rows, ...more].map((r) => cleanMeeting(parse(r.data)))));
+  return withCopies(DB, await approvedFixed(DB, await withState(DB, [...rows, ...more].map((r) => cleanMeeting(parse(r.data))))));
 }
 
 export async function getMeeting(DB, id) {
   await ensureSchema(DB);
   const row = await DB.prepare('SELECT data FROM board_meetings WHERE id = ?').bind(id).first();
-  return row ? (await approvedFixed(DB, await withState(DB, [cleanMeeting(parse(row.data))])))[0] : null;
+  return row ? (await withCopies(DB, await approvedFixed(DB, await withState(DB, [cleanMeeting(parse(row.data))]))))[0] : null;
 }
 
 /** The agenda as a person writes it (sections, items, who presents, notes, board-only marks, its documents), to tell when someone changed it */
@@ -810,10 +869,15 @@ const asWritten = (cur, next) => {
  * meanwhile is in it, under the time it has now
  */
 const fromRow = (row, beside) => asWritten(beside, { ...parse(row.data), updatedAt: row.updated_at || parse(row.data).updatedAt || '' });
-/** The meeting read back after its guarded write, or (that read failing) as it was written: asWritten */
-const readBack = (DB, id, cur, next) => getMeeting(DB, id).catch((err) => {
+/**
+ * The meeting read back after its guarded write, or (that read failing, or the meeting deleted just after the write) as
+ * it was written: asWritten. Never null over a write that landed (Board QA round 16: minutes read in a moment before
+ * the meeting was deleted went on with no meeting, and answered 500)
+ */
+const readBack = (DB, id, cur, next) => getMeeting(DB, id).then((m) => m || asWritten(cur, next)).catch((err) => {
   console.error('[board] reading a meeting back after its write', id, err?.message || err);
-  return asWritten(cur, next);
+  // (its signed copies judged for the words it was written with, never as `cur` had them: judgedAgain)
+  return judgedAgain(DB, asWritten(cur, next));
 });
 /**
  * A meeting written only over the copy it was made from: `was` is the updatedAt read (null: a new meeting, written only
@@ -827,6 +891,9 @@ async function writeOver(DB, m, was, { prev = null, also = [], takesBack = false
   const table = m.practice ? 'board_practice' : 'board_meetings';
   // (approved minutes state what they stated: refused before anything is written. keepStated)
   keepStated(prev, m, { takesBack, follows });
+  // (marked as draft: a signed copy with no record of the words it was put in against is an earlier one from now on, in
+  // this write: copiesToDraft)
+  also = [...also, ...copiesToDraft(prev, m)];
   const data = stored(m);
   const write = was === null
     ? DB.prepare(`INSERT OR IGNORE INTO ${table} (id, date, data, updated_at, updated_by) VALUES (?, ?, ?, ?, ?)`).bind(m.id, m.date || '', data, m.updatedAt, m.updatedBy || '')
@@ -912,9 +979,13 @@ async function keepSave(DB, record, { at, was, by, data, prev }) {
     // (the same person's save right after their last one, nothing kept between: one run, kept as one)
     const last = was ? await DB.prepare('SELECT at, was, by, data FROM board_saves WHERE record = ? ORDER BY at DESC LIMIT 1').bind(record).first() : null;
     const run = !!last && String(last.at) === String(was) && sameSaver(last.by, by);
+    // (a meeting's, only while it's there: one deleted just after its write keeps no history of its words, as Delete
+    // this meeting takes what it had. Board QA round 16)
+    const [, table, id] = String(record).match(/^(board_meetings|board_practice):(.+)$/) || [];
+    const there = table ? { sql: `EXISTS (SELECT 1 FROM ${table} WHERE id = ?)`, bind: [id] } : { sql: '1', bind: [] };
     await DB.batch([
       ...(run ? [DB.prepare('DELETE FROM board_saves WHERE record = ? AND at = ?').bind(record, last.at)] : []),
-      DB.prepare('INSERT OR REPLACE INTO board_saves (record, at, was, by, data) VALUES (?, ?, ?, ?, ?)').bind(record, at, run ? last.was || '' : was || '', by || '', run && kept == null ? last.data : kept),
+      DB.prepare(`INSERT OR REPLACE INTO board_saves (record, at, was, by, data) SELECT ?, ?, ?, ?, ? WHERE ${there.sql}`).bind(record, at, run ? last.was || '' : was || '', by || '', run && kept == null ? last.data : kept, ...there.bind),
       DB.prepare('DELETE FROM board_saves WHERE record = ? AND at < (SELECT at FROM board_saves WHERE record = ? ORDER BY at DESC LIMIT 1 OFFSET ?)').bind(record, record, SAVES_KEPT - 1),
       DB.prepare('DELETE FROM board_saves WHERE at < ?').bind(new Date(Date.now() - 31 * 86400000).toISOString()),
     ]);
@@ -997,11 +1068,24 @@ export async function todayPractice(DB, now = Date.now()) {
  * meeting as it's stored now, so a save made while Google was answering is
  * kept: written only if no one saved in between, else read again and redone.
  * A newer updatedAt, so a copy open in an editor merges (`by`: the person, when one made the change). → the meeting
+ * The meeting gone (deleted since the press read it, or never there): nothing is written, and the press is refused in
+ * words (MEETING_GONE_NOW, 404) before any step after it, so none of its later steps runs on a write that never landed.
+ * Board QA round 16, Nov 29 2026: reading minutes into a meeting as it was deleted went on to file its kind, delete its
+ * earlier files and approve the last meeting's minutes, then answered 500. `orNull`: a step that goes on to the next
+ * meeting (a heartbeat, a rename across every meeting) gets null instead, and says what it means by it
  */
-export async function patchMeeting(DB, id, fn, { by = '', also = [], takesBack = false, follows = null } = {}) {
+export const MEETING_GONE_NOW = 'That meeting was deleted a moment ago.';
+export const meetingGoneNow = () => Object.assign(new Error(MEETING_GONE_NOW), { status: 404, extra: { gone: true } });
+/**
+ * A row kept beside a meeting (BESIDE_MEETING) is written only while its meeting is there, as a statement's condition:
+ * one written as the meeting was deleted would stay behind it for good, the delete's one write having gone already (Board
+ * QA round 16, Nov 29 2026: a member's line note, written at the moment its meeting was deleted, stayed with no meeting)
+ */
+export const meetingThere = (id) => ({ sql: 'EXISTS (SELECT 1 FROM board_meetings WHERE id = ?)', bind: [id] });
+export async function patchMeeting(DB, id, fn, { by = '', also = [], takesBack = false, follows = null, orNull = false } = {}) {
   for (let i = 0; i < 5; i++) {
     const cur = await getMeeting(DB, id);
-    if (!cur) return null;
+    if (!cur) { if (orNull) return null; throw meetingGoneNow(); }
     const out = fn(cur);
     // (which file approved minutes are: the server's, never the function's copy. Board QA round 10)
     const next = { ...out, id, practice: false, approvedFile: approvedFileAfter(cur, out), updatedAt: stampAfter(cur.updatedAt), updatedBy: by || cur.updatedBy || '' };
@@ -1028,10 +1112,12 @@ export async function patchTogether(DB, ids, plan, { by = '', landed = null } = 
   const changed = (x) => (x?.meta?.changes ?? x?.changes ?? 0) > 0;
   for (let i = 0; i < 5; i++) {
     const curs = await Promise.all(ids.map((id) => (id ? getMeeting(DB, id) : null)));
-    const { writes = [], also = [], ...rest } = plan(curs);
+    const { writes = [], also: planned = [], ...rest } = plan(curs);
     const nexts = writes.map(([cur, out]) => ({ ...out, id: cur.id, practice: false, approvedFile: approvedFileAfter(cur, out), updatedAt: stampAfter(cur.updatedAt), updatedBy: by || cur.updatedBy || '' }));
     // (approved minutes state what they stated, each meeting of the step, before any of it is written: keepStated)
     for (const [k, m] of nexts.entries()) keepStated(writes[k][0], m);
+    // (one marked as draft: its signed copies with no record of their words are earlier ones, in the step: copiesToDraft)
+    const also = [...planned, ...nexts.flatMap((m, k) => copiesToDraft(writes[k][0], m))];
     // Each statement goes only while every meeting is as this step has it by then: the ones before it written, the rest
     // as they were read. One meeting overtaken, and none of it goes (one batch, nothing in between)
     const as = (k) => writes.map(([cur], j) => [cur.id, j < k ? nexts[j].updatedAt : cur.updatedAt || '']).filter((_, j) => j !== k);
@@ -1054,8 +1140,9 @@ export async function patchTogether(DB, ids, plan, { by = '', landed = null } = 
     }
     if (!nexts.length || changed(r[0])) {
       for (const [k, m] of nexts.entries()) await keepSave(DB, `board_meetings:${m.id}`, { at: m.updatedAt, was: writes[k][0].updatedAt || '', by: m.updatedBy, data: editedOf(m), prev: editedOf(writes[k][0]) });
-      // (each written only over the copy it was made from, so each is the row as written: asWritten)
-      return { ...rest, meetings: Object.fromEntries(nexts.map((m, k) => [m.id, asWritten(writes[k][0], m)])) };
+      // (each written only over the copy it was made from, so each is the row as written: asWritten, its signed copies
+      // judged for the words it was written with: judgedAgain)
+      return { ...rest, meetings: Object.fromEntries(await Promise.all(nexts.map(async (m, k) => [m.id, await judgedAgain(DB, asWritten(writes[k][0], m))]))) };
     }
   }
   throw new Error(KEPT_CHANGING);
@@ -1418,37 +1505,62 @@ export async function importMeeting(env, parsed, { by }) {
 
 /** Where a deleted meeting's invite waits for its cancel (./_board-invite.js cancelOwed), written by its delete */
 export const INVITE_CANCEL = (id) => `invite-cancel:${id}`;
-/** Tables kept beside a meeting by its id, each gone with it */
-const BESIDE_MEETING = ['board_rsvps', 'board_rsvp_links', 'board_minutes_notes', 'board_minutes_corrections', 'board_minutes_signed', 'board_checkins', 'board_votes'];
+/** Where the minutes read into a meeting keep the meeting as it was before them, for Undo (./_board-minutes.js), gone with the meeting */
+export const MINUTES_UNDO = (id) => `minutes-undo:${id}`;
+/**
+ * Every table kept beside a meeting by its id (a meeting_id column), each gone with it: its RSVPs and old answer links,
+ * the secretary's notes and her signature on its minutes, the board's corrections, check-ins and votes, members' notes on
+ * its lines, the chair's notes, the questions sent back on its reports and the asks for them. One list, so nothing named
+ * by a meeting is left when it goes (tests/board-round16-privacy.test.mjs finds every table with a meeting_id column and
+ * fails on one this leaves). Board QA round 16, Nov 29 2026: a member's line notes stayed behind a deleted meeting
+ */
+const BESIDE_MEETING = ['board_rsvps', 'board_rsvp_links', 'board_minutes_notes', 'board_minutes_corrections', 'board_minutes_signed', 'board_checkins', 'board_votes', 'board_line_notes', 'board_chair_notes', 'board_ask_questions', 'board_asks'];
+/**
+ * board_state rows kept beside a meeting by its id, gone with it: a change still waiting for its invite (./_board-invite.js
+ * pendingKey), the minutes' Undo record (the whole meeting as it was before its minutes were read in: Board QA round 16
+ * found it left behind), the approved agenda's email claim. Left on purpose: the invite's cancel this write owes
+ * (INVITE_CANCEL, gone once Google has it), the delete's own mark and a send's claim (each let go by its press), and the
+ * staff's "couldn't reach its invite" (read just after, to tell them the meeting went: sayChangeReached)
+ */
+const besideMeetingState = (id) => [`invite-pending:${id}`, MINUTES_UNDO(id), agendaClaimKey(id)];
 /**
  * A meeting and everything kept beside it, gone in ONE write: its files' rows (their bytes marked to go, deleted once
- * it lands: bytesOff), its RSVPs and old answer links, the secretary's notes and her signature on its minutes, the
- * board's corrections, check-ins and votes, a change still waiting for its invite, and (when it has an invite) that
- * invite's cancel owed, from the meeting as the write finds it (INVITE_CANCEL: the meeting as it went, so an invite
- * recorded a moment before comes off too; ./_board-invite.js deleteWithInvite sends it once, after). All of it lands, or
- * none of it: never files, answers or notes left behind a meeting that's gone, and one left by a delete that stopped
- * partway before (Board QA round 15, Nov 26 2026) goes on the next press. Its answer lost: deleted if the meeting isn't
- * there (`was`: the meeting as read before, for the answer). → the meeting as it was when it went, or null when there
- * was none
+ * it lands: bytesOff), every table kept beside it (BESIDE_MEETING) and its board_state rows (besideMeetingState), its
+ * saves' history (the agenda's words, save by save), and (when it has an invite) that invite's cancel owed, from the
+ * meeting as the write finds it (INVITE_CANCEL: the meeting as it went, so an invite recorded a moment before comes off
+ * too; ./_board-invite.js deleteWithInvite sends it once, after). All of it lands, or none of it: never files, answers
+ * or notes left behind a meeting that's gone, and one left by a delete that stopped partway before (Board QA round 15,
+ * Nov 26 2026) goes on the next press. Its answer lost: deleted if the meeting isn't there (`was`: the meeting as read
+ * before, for the answer). `owes` ({}): told what the write itself owes its invite (`cancel`: the owed row, from the
+ * write's own RETURNING, or null when the meeting had no invite; undefined when the write's answer was lost), so words
+ * about an invite come only when there is one (Board QA round 16). → the meeting as it was when it went, or null when
+ * there was none
  */
-export async function deleteMeeting(env, id, { was = null } = {}) {
+export async function deleteMeeting(env, id, { was = null, owes = null } = {}) {
   const DB = env.DB;
   await ensureSchema(DB);
   await stateReady(DB);
+  // (the asks' tables, for their rows to go with it)
+  await (await import('./_board-asks.js')).ensureAsks(DB);
   const at = nowIso();
+  const state = besideMeetingState(id);
   const stmts = [
     // (first, from the meeting as this write finds it)
-    DB.prepare("INSERT OR REPLACE INTO board_state (key, data, updated_at) SELECT ?, json_object('at', ?, 'meeting', json(data)), ? FROM board_meetings WHERE id = ? AND json_valid(data) AND json_extract(data, '$.invite.eventId') IS NOT NULL").bind(INVITE_CANCEL(id), at, at, id),
+    DB.prepare("INSERT OR REPLACE INTO board_state (key, data, updated_at) SELECT ?, json_object('at', ?, 'meeting', json(data)), ? FROM board_meetings WHERE id = ? AND json_valid(data) AND json_extract(data, '$.invite.eventId') IS NOT NULL RETURNING data").bind(INVITE_CANCEL(id), at, at, id),
     DB.prepare("INSERT OR REPLACE INTO board_state (key, data, updated_at) SELECT ? || r2_key, json_object('key', r2_key), ? FROM board_files WHERE owner_type = 'meeting' AND owner_id = ?").bind(BYTES_OFF, at, id),
     DB.prepare("DELETE FROM board_files WHERE owner_type = 'meeting' AND owner_id = ? RETURNING r2_key").bind(id),
     ...BESIDE_MEETING.map((t) => DB.prepare(`DELETE FROM ${t} WHERE meeting_id = ?`).bind(id)),
-    // (./_board-invite.js pendingKey: nothing left for it to go onto)
-    DB.prepare('DELETE FROM board_state WHERE key = ?').bind(`invite-pending:${id}`),
+    DB.prepare(`DELETE FROM board_state WHERE key IN (${state.map(() => '?').join(', ')})`).bind(...state),
+    DB.prepare('DELETE FROM board_saves WHERE record = ?').bind(`board_meetings:${id}`),
     DB.prepare('DELETE FROM board_meetings WHERE id = ? RETURNING data').bind(id),
   ];
   const r = await landedOr(() => DB.batch(stmts), async () => !(await DB.prepare('SELECT 1 AS x FROM board_meetings WHERE id = ?').bind(id).first()));
   pressDone();
-  if (r?.lost) return was ? cleanMeeting(was) : null;
+  if (r?.lost) {
+    if (owes) owes.cancel = undefined;
+    return was ? cleanMeeting(was) : null;
+  }
+  if (owes) owes.cancel = r[0]?.results?.[0] || null;
   await bytesOff(env, (r[2]?.results || []).map((x) => x.r2_key).filter(Boolean));
   const row = r.at(-1)?.results?.[0];
   return row ? cleanMeeting(parse(row.data)) : null;
@@ -1913,7 +2025,9 @@ async function savingDoc(DB, raw, { by = '', askAgain = null, base = null, fromF
         throw Object.assign(new Error('These words changed while you had them open'), { status: 409, extra: { conflict: { version: was.version, by: was.wordsBy, at: was.wordsAt, body: was.body } } });
       }
       // Every paper as it is now, read before the write: who signed it (for the question), and the answer should the
-      // read after the write not come
+      // read after the write not come. Where its signatures stood first, so the write goes only while none has landed
+      // since who signed was read (signaturesAsRead: one landing in between, it reads again and asks. Board QA round 16)
+      const sigsAt = row ? await signaturesNow(DB, d.id) : null;
       const reads = await docsRead(DB);
       // (a new file coming with this save is its file)
       if (was && d.sign && !body && !newFile && !(reads.files[d.id] || []).length) throw Object.assign(new Error('A paper every member signs needs its words or its file: write them, add the file, or untick Required'), { status: 400 });
@@ -1959,10 +2073,11 @@ async function savingDoc(DB, raw, { by = '', askAgain = null, base = null, fromF
         // later file)
         wording = { version: next.version, body: '', note: `Its file: ${String(newFile).slice(0, 200)}`, hash: null, fileId: staged.id };
       }
-      // One write, each statement only while the paper is as it was read (a new one: while there's none), the paper's
-      // own last: all of it lands, or none of it (Board QA round 15)
+      // One write, each statement only while the paper is as it was read, its signatures too (a new one: while there's
+      // none), the paper's own last: all of it lands, or none of it (Board QA rounds 15 and 16)
+      const asRead = row ? signaturesAsRead(d.id, sigsAt) : null;
       const pre = row
-        ? { sql: "EXISTS (SELECT 1 FROM board_docs WHERE id = ? AND COALESCE(updated_at, '') = ?)", bind: [d.id, row.updated_at || ''] }
+        ? { sql: `EXISTS (SELECT 1 FROM board_docs WHERE id = ? AND COALESCE(updated_at, '') = ?) AND ${asRead.sql}`, bind: [d.id, row.updated_at || '', ...asRead.bind] }
         : { sql: 'NOT EXISTS (SELECT 1 FROM board_docs WHERE id = ?)', bind: [d.id] };
       const data = JSON.stringify(next);
       const stmts = [
@@ -1972,7 +2087,7 @@ async function savingDoc(DB, raw, { by = '', askAgain = null, base = null, fromF
         // (a paper the board now signs, hides or reads here is off the Advisory Board's papers in the same step)
         ...(next.sign || next.shared === false || body ? [advisoryOffStmt(DB, d.id, pre, at)] : []),
         row
-          ? DB.prepare("UPDATE board_docs SET data = ?, updated_at = ? WHERE id = ? AND COALESCE(updated_at, '') = ?").bind(data, at, d.id, row.updated_at || '')
+          ? DB.prepare(`UPDATE board_docs SET data = ?, updated_at = ? WHERE id = ? AND COALESCE(updated_at, '') = ? AND ${asRead.sql}`).bind(data, at, d.id, row.updated_at || '', ...asRead.bind)
           : DB.prepare('INSERT INTO board_docs (id, data, updated_at) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM board_docs WHERE id = ?)').bind(d.id, data, at, d.id),
       ];
       // (its answer lost: written if the paper there is exactly this write)
@@ -2097,9 +2212,10 @@ async function deletingDoc(env, id) {
 // Why a paper can't be signed now: taken off the board page, gone, or no longer asking (the page reloads it)
 const noSignature = (doc) => Object.assign(new Error(!doc || !doc.shared ? 'That paper isn’t on the board page anymore' : 'That paper doesn’t ask for a signature anymore'), { status: 404, extra: { gone: true } });
 /** The words they read aren't the paper's words anymore: they read the new ones first */
+const changedSince = () => Object.assign(new Error('It changed while you had it open. Read it again, then sign.'), { status: 409, extra: { changed: true } });
 const notWhatTheyRead = (doc, version) => {
   if (version == null || version === '' || Number(version) >= doc.readFrom) return null;
-  return Object.assign(new Error('It changed while you had it open. Read it again, then sign.'), { status: 409, extra: { changed: true } });
+  return changedSince();
 };
 /** The version a signature is on: the one they read (a small change since doesn't need it read again), else the paper's */
 const signedOn = (doc, version) => (version == null || version === '' ? doc.version : Math.min(doc.version, Math.max(Number(version), doc.readFrom)));
@@ -2160,13 +2276,18 @@ export async function fileOfVersion(DB, docId, version) {
  * still needs (`need`: an agreement the record doesn't have yet), never skipping it. Board QA round 13, Nov 24 2026:
  * the agreement was a second and third write after the signature, and one failing left a signature without it for good
  */
-async function writeSignature(DB, sig, { keep = false, same = null, with: also = null, only = null } = {}) {
+async function writeSignature(DB, sig, { keep = false, same = null, with: also = null, only: given } = {}) {
   const { docId, slug, year } = sig;
   const e = sig.evidence || {};
-  // `only` ({ sql, bind }: its paper still there, paperThere): every statement and event of the write goes only while it
-  // holds, so a signature never lands for a paper deleted between its read and its write; `{ written: false, gone }`
-  // when it didn't hold (Board QA round 15)
-  const guarded = (plan) => (only && (plan.stmts?.length || plan.events?.length) ? { ...plan, guard: only, after: (res) => ((res?.[0]?.meta?.changes ?? 0) > 0 ? plan.result : { written: false, gone: true }) } : plan);
+  // `only` ({ sql, bind }): every statement and event of the write goes only while it holds; by default signable, its
+  // paper there and still taking a signature on the wording it's on, so a signature never lands for a paper deleted, or
+  // given a new wording to read, between its read and its write (Board QA rounds 15 and 16). `{ written: false, refused }`
+  // when it didn't hold, `refused` the paper as that same write found it (its last statement: notSignable says why)
+  const only = given !== undefined ? given : signable(docId, sig.version || 0, { member: sig.how !== 'staff' });
+  const guarded = (plan) => (only && (plan.stmts?.length || plan.events?.length) ? {
+    ...plan, guard: only, last: () => [signableNow(DB, docId)],
+    after: (res) => ((res?.[0]?.meta?.changes ?? 0) > 0 ? plan.result : { written: false, refused: { row: res?.at(-1)?.results?.[0] || null } }),
+  } : plan);
   return appendEvents(DB, async () => {
     const was = await DB.prepare('SELECT * FROM board_signatures WHERE doc_id = ? AND slug = ? AND year = ?').bind(docId, slug, year).first();
     if (was && keep) return { result: { written: false, was } };
@@ -2206,8 +2327,45 @@ async function writeSignature(DB, sig, { keep = false, same = null, with: also =
     return guarded({ stmts: [...stmts, ...(more?.stmts || [])], events: [...events, ...(more?.events || [])], result: { written: true, row, was } });
   });
 }
-/** A paper still there, as the condition a signature's write goes under (writeSignature's `only`) */
-const paperThere = (docId) => ({ sql: 'EXISTS (SELECT 1 FROM board_docs WHERE id = ?)', bind: [docId] });
+/**
+ * A paper's wording and its signatures can't both change unseen: each write goes only over what it read (Board QA round
+ * 16, Nov 29 2026: Jane saved new words on a paper nobody had signed at the moment Sam signed the old ones; both answered
+ * 200, nobody was asked "Do they sign the new version?", and his signature on words he never saw counted on the new ones).
+ * The two conditions, here together so a new write of either kind takes its own:
+ *   - a signature (signable: writeSignature's `only`, and with it the agreement to sign electronically, a signed copy's
+ *     rows and the notice it owes) goes only while its paper is there, still asks for signatures (on the board page, for a
+ *     member's own) and still takes one on the wording it is on (`on`) as it is when the write goes: no wording a page must
+ *     read first (readFrom) landed since. A paper read as its file gets a new wording with each new file it's read as
+ *     (savingDoc), and `on`'s fingerprint is that wording's own (versionHash), so its file is covered by its wording.
+ *     Refused, it's said from that same write (signableNow, notSignable): deleted, off the page, or "It changed while you
+ *     had it open", as one press after the other already is
+ *   - a save of the paper (signaturesAsRead: savingDoc's condition, with the paper's own updated_at) goes only while no
+ *     signature landed, was replaced or was taken off since it read who had signed it (its signing chain, every signature
+ *     write's own event, and how many it has): one landing in between, the save reads again and asks its question
+ */
+const SIGNATURE_KINDS = "('signed', 'superseded', 'taken-off')";
+const signable = (docId, on, { member = true } = {}) => ({
+  sql: `EXISTS (SELECT 1 FROM board_docs WHERE id = ? AND json_valid(data) AND json_type(data, '$.sign') = 'true'${member ? " AND COALESCE(json_type(data, '$.shared'), '') <> 'false'" : ''} AND COALESCE(CAST(json_extract(data, '$.readFrom') AS INTEGER), 0) <= ?)`,
+  bind: [docId, Math.max(0, Math.round(Number(on) || 0))],
+});
+/** The paper as a signature's write found it, read in that same write (its last statement): why it didn't go, when it didn't */
+const signableNow = (DB, docId) => DB.prepare('SELECT data FROM board_docs WHERE id = ?').bind(docId);
+/** Why a signature's write didn't go, from the paper as that write found it (`row`: { data } or none), in the words a press after it gets */
+function notSignable(row, { member = true } = {}) {
+  if (!row) return paperDeleted();
+  const doc = cleanDoc(parse(row.data));
+  if (!doc.sign || (member && !doc.shared)) return noSignature(doc);
+  return changedSince();
+}
+/** Where a paper's signatures stand as a save reads them, before it reads who signed: its signing chain's last signature event, and how many it has */
+async function signaturesNow(DB, docId) {
+  const r = await DB.prepare(`SELECT (SELECT COALESCE(MAX(seq), 0) FROM board_sign_events WHERE doc_id = ?1 AND kind IN ${SIGNATURE_KINDS}) AS seq, (SELECT COUNT(*) FROM board_signatures WHERE doc_id = ?1) AS n`).bind(docId).first();
+  return { seq: Number(r?.seq) || 0, n: Number(r?.n) || 0 };
+}
+const signaturesAsRead = (docId, { seq, n }) => ({
+  sql: `NOT EXISTS (SELECT 1 FROM board_sign_events WHERE doc_id = ? AND seq > ? AND kind IN ${SIGNATURE_KINDS}) AND (SELECT COUNT(*) FROM board_signatures WHERE doc_id = ?) = ?`,
+  bind: [docId, seq, docId, n],
+});
 /** Said when the paper was deleted between a member's page and their signature's write: nothing was signed */
 export const PAPER_DELETED = 'That paper was deleted a moment ago, so there’s nothing to sign.';
 const paperDeleted = () => Object.assign(new Error(PAPER_DELETED), { status: 404, extra: { gone: true } });
@@ -2294,17 +2452,19 @@ async function signing(DB, docId, member, name, { version = null, evidence = {},
   const markKept = mark ? { type: mark.type, style: mark.style, text: typed, initials: mark.initials, ...(mark.path ? { path: mark.path } : {}) } : null;
   // The signature, its event, their adopted mark and (when the record hasn't got it) their agreement and its event: one
   // write, so a signature is never kept without the agreement it was given with (Board QA round 13, Nov 24 2026)
+  // (only while the paper is there and still takes a signature on the wording they read: deleted, or given a new wording
+  // since this read it, nothing is signed, said so. Board QA rounds 15 and 16)
+  const only = signable(docId, on);
   const r = await writeSignature(DB, {
     docId, slug: member.slug, year, name: typed, how, by: member.email || '', at, version: on, signFrom: doc.signFrom, evidence, hash,
     fields: fields.length ? fields : null, mark: markKept, consentHash, processV: mark ? PROCESS_V : null,
     detail: mark ? { mark: { type: mark.type, style: mark.style }, fields: fields.map((f) => ({ n: f.n, kind: f.kind, value: f.value })), consentHash } : undefined,
   }, {
     same: (was) => (onPage(was.how) && (Number(was.version) || 0) === on ? was : null),
-    with: mark ? () => markPlan(DB, member, { mark, typed, at, evidence, consentHash, docId, year, version: on, only: paperThere(docId) }) : null,
-    // (only while the paper is there: deleted since this read it, nothing is signed, said so. Board QA round 15)
-    only: paperThere(docId),
+    with: mark ? () => markPlan(DB, member, { mark, typed, at, evidence, consentHash, docId, year, version: on, only }) : null,
+    only,
   });
-  if (r?.gone) throw paperDeleted();
+  if (r?.refused) throw notSignable(r.refused.row);
   // (Sign pressed twice, or from two devices: the first one is the signature; an agreement the record didn't have with
   // it was written above, never skipped)
   if (r?.same) return { docId, year, name: r.same.name, at: r.same.at, how: r.same.how, version: on, copy: null, drive: null };
@@ -2353,11 +2513,12 @@ async function signingWithCopy(env, docId, file, { member = null, slug = '', by 
     kept = original && typeof original.arrayBuffer === 'function' ? await stage({ ownerType: 'signed', ownerId: docId, file: original, staffOnly: true, by: by || who.email || '', slug: who.slug }) : null;
     copy = await stage({ ownerType: 'signed', ownerId: docId, file, staffOnly: true, by: by || who.email || '', slug: who.slug, originalId: kept?.id || null });
   } catch (err) { await dropAll(); throw err; }
-  // (each only while the paper is there, as the signature: a copy never lands for a paper deleted meanwhile. Round 15)
-  const there = paperThere(docId);
+  const on = member ? signedOn(doc, version) : doc.version;
+  // (each only while the paper is there and still takes a signature on that wording, as the signature: a copy never
+  // lands for a paper deleted, or given a new wording to read, meanwhile. Board QA rounds 15 and 16)
+  const there = signable(docId, on, { member: !!member });
   const rows = staged.map((f) => env.DB.prepare(`${f.insert.sql} AND ${there.sql}`).bind(...f.insert.bind, ...there.bind));
   const at = nowIso();
-  const on = member ? signedOn(doc, version) : doc.version;
   const hash = await versionHash(storeOf(env), doc, on);
   // (the copy it replaces is marked superseded inside writeSignature: kept, never deleted)
   // One they gave themselves (typed, drawn, their own copy), replaced by a copy SOARD added (`tell`): they're told, as a
@@ -2375,7 +2536,7 @@ async function signingWithCopy(env, docId, file, { member = null, slug = '', by 
   let w;
   try {
     w = await writeSignature(env.DB, { docId, slug: who.slug, year, name: who.name, how: member ? 'copy' : 'staff', fileId: copy.id, by: by || who.email || '', at, version: on, signFrom: doc.signFrom, evidence, hash, detail: { copySha256: copy.sha256, original: kept ? { id: kept.id, sha256: kept.sha256 } : null } }, { with: withIt, only: there });
-    if (w?.gone) throw paperDeleted();
+    if (w?.refused) throw notSignable(w.refused.row, { member: !!member });
   } catch (err) {
     // (not written: its bytes go back. One the site can't tell yet keeps them: its rows may name them)
     if (!err?.extra?.unsure) await dropAll();
@@ -2392,7 +2553,8 @@ async function signingWithCopy(env, docId, file, { member = null, slug = '', by 
  */
 export async function signFromDrive(DB, { docId, slug, year, name, driveId, driveName, at, by = 'Google Drive', version = 0 }, { replace = false } = {}) {
   await ensureSchema(DB);
-  await writeSignature(DB, { docId, slug, year, name, how: 'drive', driveId, driveName, by, at: at || nowIso(), version, detail: { driveName } }, { keep: !replace });
+  // (Drive's own record of a copy signed before, written as it was: no page read a wording for it, so no condition)
+  await writeSignature(DB, { docId, slug, year, name, how: 'drive', driveId, driveName, by, at: at || nowIso(), version, detail: { driveName } }, { keep: !replace, only: null });
 }
 
 const DB_doc = async (DB, id) => { const r = await DB.prepare('SELECT data FROM board_docs WHERE id = ?').bind(id).first(); return r ? cleanDoc(parse(r.data)) : null; };
@@ -2625,7 +2787,7 @@ export async function stageRewrite(env, id, bytes, { unlessSame = false } = {}) 
  * Store an uploaded file for a meeting, a document, or a member's signed copy of a document (`signed`, always
  * staff-only: signWithCopy) → its row as the admin shows it
  */
-export async function putFile(env, { ownerType, ownerId, file, kind = 'other', staffOnly = false, by = '', slug = null, originalId = null, stage = false, fileId = '', ownerLater = false }) {
+export async function putFile(env, { ownerType, ownerId, file, kind = 'other', staffOnly = false, by = '', slug = null, originalId = null, stage = false, fileId = '', ownerLater = false, minutesHash = null }) {
   await ensureSchema(env.DB);
   const bucket = boardFiles(env);
   if (!bucket) throw Object.assign(new Error('File storage isn’t set up (FILES)'), { status: 503 });
@@ -2665,19 +2827,22 @@ export async function putFile(env, { ownerType, ownerId, file, kind = 'other', s
   await bucket.put(key, bytes, { httpMetadata: { contentType: type } });
   const fileKind = (ownerType === 'meeting' || ownerType === 'advisory-meeting' ? FILE_KINDS.map((k) => k.id) : ['other']).includes(kind) ? kind : 'other';
   const at = nowIso();
-  const row = [id, ownerType, ownerId, key, name, type, bytes.byteLength, fileKind, staffOnly ? 1 : 0, at, by, slug, sha256, originalId];
-  const out = { id, name, type, size: bytes.byteLength, kind: fileKind, staffOnly: !!staffOnly, at, sha256 };
+  // (a meeting's signed copy put in by hand: the fingerprint of the minutes it's put in against, `minutesHash`, kept with
+  // it in its own row, so it's held to those words as a signature is: withCopies. Board QA round 16)
+  const held = ownerType === 'meeting' && fileKind === 'signed' && minutesHash ? String(minutesHash) : null;
+  const row = [id, ownerType, ownerId, key, name, type, bytes.byteLength, fileKind, staffOnly ? 1 : 0, at, by, slug, sha256, originalId, held];
+  const out = { id, name, type, size: bytes.byteLength, kind: fileKind, staffOnly: !!staffOnly, at, sha256, ...(held ? { minutesHash: held } : {}) };
   // (`stage`: the bytes are kept, and its row is the caller's to write in the same step as what names it, as `insert`
   // ({ sql ending in a WHERE, bind }: ./_board.js patchTogether); `drop` takes the bytes back should that step not land.
   // ./_board-notes.js sendNotes, Board QA round 11)
   if (stage) {
     await stateReady(env.DB);
-    return { ...out, insert: { sql: 'INSERT INTO board_files (id, owner_type, owner_id, r2_key, name, type, size, kind, staff_only, at, by, slug, sha256, original_id) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE 1', bind: row }, drop: () => dropStaged(env, key) };
+    return { ...out, insert: { sql: 'INSERT INTO board_files (id, owner_type, owner_id, r2_key, name, type, size, kind, staff_only, at, by, slug, sha256, original_id, minutes_hash) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE 1', bind: row }, drop: () => dropStaged(env, key) };
   }
   // (its row didn't go in: its bytes go back, never bytes nothing names. Board QA round 12. In, with its answer lost on
   // the way back: in. The same page's id kept a moment ago by the same press sent twice at once: that one. Round 13)
   try {
-    await env.DB.prepare('INSERT INTO board_files (id, owner_type, owner_id, r2_key, name, type, size, kind, staff_only, at, by, slug, sha256, original_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    await env.DB.prepare('INSERT INTO board_files (id, owner_type, owner_id, r2_key, name, type, size, kind, staff_only, at, by, slug, sha256, original_id, minutes_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .bind(...row).run();
   } catch (err) {
     let looked = true;
@@ -2699,7 +2864,7 @@ const PAGE_FILE_ID = /^f_[a-z0-9]{8,32}$/;
 async function keptUpload(DB, id, { ownerType, ownerId, by, sha256 }) {
   const r = await DB.prepare('SELECT * FROM board_files WHERE id = ?').bind(id).first();
   if (!r || r.owner_type !== ownerType || r.owner_id !== ownerId || String(r.by || '').toLowerCase() !== String(by || '').toLowerCase() || (r.sha256 && r.sha256 !== sha256)) return null;
-  return { id: r.id, name: r.name, type: r.type, size: r.size, kind: r.kind, staffOnly: !!r.staff_only, at: r.at, sha256: r.sha256, again: true };
+  return { id: r.id, name: r.name, type: r.type, size: r.size, kind: r.kind, staffOnly: !!r.staff_only, at: r.at, sha256: r.sha256, ...(r.minutes_hash ? { minutesHash: r.minutes_hash } : {}), again: true };
 }
 
 /**
@@ -2736,11 +2901,17 @@ export async function updateFile(DB, id, { kind, staffOnly, name } = {}) {
     staff: staffOnly !== undefined ? (staffOnly ? 1 : 0) : row.staff_only,
     name: name !== undefined && String(name).trim() ? String(name).replace(/[\u0000-\u001F]/g, '').trim().slice(0, 200) : row.name,
   };
+  // (a meeting's file filed as its signed minutes here: put in by hand now, so held to the minutes' words as they stand,
+  // as an upload of one is: putFile's `minutesHash`. Board QA round 16)
+  const held = row.owner_type === 'meeting' && next.kind === 'signed' && row.kind !== 'signed' ? await minutesFingerprint(DB, row.owner_id) : '';
   // (its answer lost: changed if the row says so now. Board QA round 14)
-  await landedOr(() => DB.prepare('UPDATE board_files SET kind = ?, staff_only = ?, name = ? WHERE id = ?').bind(next.kind, next.staff, next.name, id).run(),
+  await landedOr(() => DB.prepare('UPDATE board_files SET kind = ?, staff_only = ?, name = ?, minutes_hash = CASE WHEN ? THEN ? ELSE minutes_hash END WHERE id = ?').bind(next.kind, next.staff, next.name, held ? 1 : 0, held || null, id).run(),
     async () => { const r = await DB.prepare('SELECT kind, staff_only, name FROM board_files WHERE id = ?').bind(id).first(); return !!r && r.kind === next.kind && Number(r.staff_only) === Number(next.staff) && r.name === next.name; });
   if (next.staff && row.owner_type === 'doc') await closeToAdvisors(DB, row.owner_id);
-  return { id, kind: next.kind, staffOnly: !!next.staff, name: next.name };
+  // (filed as the signed minutes: whether it's for the minutes as they stand, as withCopies judges it for every page; that
+  // look failing, it's taken as an earlier one until the page's next look)
+  const judged = held ? (await getMeeting(DB, row.owner_id).catch(() => null))?.files.find((f) => f.id === id) : null;
+  return { id, kind: next.kind, staffOnly: !!next.staff, name: next.name, ...(held ? { signedNow: !!judged?.signedNow } : {}) };
 }
 
 /**
@@ -3013,7 +3184,7 @@ export async function boardFinanceNow(env, { now = Date.now(), fresh = false } =
  * Each of today's numbers' reads by what it is (liveNumbers `notRead`), as an answer names one it couldn't read: a press
  * that needs them all (takeSnapshot) and the SOARD connection (./_mcp/money.js soard_numbers). A part of the board page
  * (`unread`) can be more than one of them: the money is the cash, Mercury's record and the books; what makeovers cost,
- * JobTread's figures and the operating balance; the makeovers, JobTread's projects and the reveals
+ * JobTread's figures and the operating balance; the makeovers, JobTread's projects; the reveal days, the reveals
  */
 export const NUMBERS_READS = {
   cash: 'the bank balances',
@@ -3026,6 +3197,12 @@ export const NUMBERS_READS = {
   kids: 'the kids served',
   costs: 'the makeover costs',
   operating: 'the operating balance kept to run SOARD',
+  // (What makeovers cost's reads beside JobTread's copy, each its own part of the page too: Board QA round 16)
+  scores: 'the waiting families’ scores',
+  applicants: 'the families’ applications',
+  pledges: 'the sponsors’ pledges',
+  sponsors: 'the sponsors’ names',
+  seasonPlan: 'the makeovers planned for each season',
 };
 /** "a", "a and b", "a, b and c" */
 const andWords = (l) => (l.length > 1 ? `${l.slice(0, -1).join(', ')} and ${l.at(-1)}` : l[0] || '');
@@ -3047,8 +3224,8 @@ export async function liveNumbers(env, { fetchImpl = fetch, now = Date.now(), re
   // couldn't load just now (public/admin/board/unread.js). Each read marks the part it's read for, by its own name, never
   // a bigger part beside it, nor a name the page's own read has (portalData merges these flags with its own): the money
   // is the cash, the books and Mercury's record; what makeovers cost (`costs`) is JobTread's figures and the operating
-  // balance kept to run SOARD, its only user; the makeovers are JobTread's projects and the reveals; the kids, those
-  // served; the events, the calendar's; the meetings on the calendar (`meetingDates`), an agenda item's list of the
+  // balance kept to run SOARD, its only user; the makeovers, JobTread's projects; the reveal days, the reveals (round 16);
+  // the kids, those served; the events, the calendar's; the meetings on the calendar (`meetingDates`), an agenda item's list of the
   // meetings ahead and the screen's year of them. Board QA round 12 (the privacy tester's sweep: each statement failing
   // once in turn drew "0 kids served", no makeovers and no money as facts); round 15 (Nov 26 2026: this list of the
   // meetings failing said every meeting couldn't load, under a full list, and hid every meeting's file on Documents; the
@@ -3060,7 +3237,9 @@ export async function liveNumbers(env, { fetchImpl = fetch, now = Date.now(), re
   const [cash, projects, reveals, events, meetings, kids, finance, pages, books, costs, settings] = await Promise.all([
     cachedCash(env, { fetchImpl, now }).catch(lost('money', 'cash')),
     projectsNow(env, { fetchImpl, now }).catch(lost('projects', 'projects')),
-    cachedReveals(env, now).then((r) => { if (r?.unread) { unread.projects = true; notRead.reveals = true; } return r; }, lost('projects', 'reveals', { upcoming: [], past: [] })),
+    // (the reveal days their own part, never all the makeovers: JobTread's projects read apart are drawn whole, with no
+    // day said on a card. Board QA round 16, Nov 29 2026: the reveals not read hid Home's whole Makeovers board)
+    cachedReveals(env, now).then((r) => { if (r?.unread) { unread.reveals = true; notRead.reveals = true; } return r; }, lost('reveals', 'reveals', { upcoming: [], past: [] })),
     eventsList(env.DB, today).catch(lost('events', 'events', { upcoming: [], recent: [] })),
     // (the meetings ahead and the year's, an item's live list: not read, its part says so, Board QA round 13; that list's
     // own part, never the page's meetings, which are read apart and drawn whole: round 15)
@@ -3078,6 +3257,11 @@ export async function liveNumbers(env, { fetchImpl = fetch, now = Date.now(), re
     // $500,000 as the operating balance when the settings couldn't be read)
     readSettings(env.DB).catch(lost('costs', 'operating')),
   ]);
+  // What makeovers cost's own reads beside JobTread's copy (the scores, the applications, the pledges and their sponsors'
+  // names, the season's plan): each one that failed is a part of the page's numbers by its own name, said in its place
+  // on the card, its item, Print and the slide, and named by what it is for a press that locks them (Board QA round 16)
+  const { unread: costsUnread = {}, ...costsRead } = costs || {};
+  for (const part of Object.keys(costsUnread)) { unread[part] = true; notRead[part] = true; }
   // Each reveal's kid by their published page's photo (a draft page's kid has none)
   const photos = Object.fromEntries(pages.map((k) => [k.slug, photoOf(k.heroImage)]).filter(([, p]) => p));
   // The cash shows once a bank holds money: Chase through Plaid, Mercury once SOARD's money moves there (Oct 2026
@@ -3101,7 +3285,7 @@ export async function liveNumbers(env, { fetchImpl = fetch, now = Date.now(), re
     // The year's board meetings, held and ahead (the screen's "2026 board meetings"), the same ones
     thisYear: meetings.filter((m) => isDate(m.date) && m.date.slice(0, 4) === today.slice(0, 4) && boardSees(m, today)).sort((a, b) => a.date.localeCompare(b.date)).map((m) => ({ id: m.id, name: meetingName(m), date: m.date, start: m.start, shared: m.shared })),
     impact: kids,
-    costs,
+    costs: costs ? costsRead : costs,
     // (read: the one Board's settings keep, else SOARD's default, `set` false; not read: none)
     operating: settings ? operatingIn(settings) : null,
     unread,
@@ -4736,14 +4920,32 @@ const VOTE_CHOICES = ['for', 'against', 'abstain'];
 const err = (message, status) => Object.assign(new Error(message), { status });
 /**
  * What a page is told of an error the code never meant to say (a program's own, the database's): plain words, and the
- * real one in the log. Anything Board says on purpose is said as it is
+ * real one in the log. Anything Board says on purpose is said as it is. `look`: the answer to a look (a GET), which saved
+ * nothing, so never a save's words (Board QA round 16: Makeovers said "Reload the page to see what was saved")
  */
-export function sayable(e) {
+export function sayable(e, { look = false } = {}) {
   const raw = e instanceof TypeError || e instanceof ReferenceError || e instanceof RangeError || e instanceof SyntaxError || /D1_ERROR|SQLITE|constraint failed|no such (table|column)|Cannot read propert/i.test(String(e?.message || e));
   if (!raw) return String(e?.message || e || '');
   console.error('[board]', e?.stack || e);
-  return 'Something went wrong on the site’s side. Reload the page to see what was saved, then try again.';
+  return look ? LOOK_WRONG : 'Something went wrong on the site’s side. Reload the page to see what was saved, then try again.';
 }
+/** A program's own error in a look: it opened nothing and saved nothing */
+export const LOOK_WRONG = 'Something went wrong on the site’s side, so this didn’t open. Please try again in a moment.';
+/**
+ * Each look of the board page (a GET of /api/board-portal) in its own words when the database didn't answer it: a 503
+ * the page offers Try again for, for the part it reads, never a save's words (Board QA round 14: a look never answers
+ * in a save's words; round 16: ?families and ?family= still did, as a 500). Chosen in one place, errorAnswer's `look`,
+ * so every look has it (functions/api/board-portal.js lookOf)
+ */
+export const LOOK_DOWN = {
+  page: 'The board page couldn’t load just now. Please try again in a moment.',
+  families: 'The makeovers couldn’t load just now. Reload in a moment.',
+  family: 'The makeovers couldn’t load just now. Reload in a moment.',
+  live: 'The meeting couldn’t load just now. Reload in a moment.',
+  notes: 'The notes typed for the minutes couldn’t load just now. Reload in a moment.',
+  words: WORDS_DOWN,
+  ics: 'The calendar file couldn’t load just now. Please try again in a moment.',
+};
 
 // ─── A press that changed nothing, said so ──────────────────────────
 // Board QA round 13 (Nov 24 2026): every press on the board page answered the database not answering, before anything
@@ -4767,9 +4969,12 @@ export function sayable(e) {
  * never "can't tell" when the site can (Board QA round 15).
  * tests/board-round14-privacy.test.mjs walks every action of both routes to keep it so
  */
-export function errorAnswer(err, { current = false, press = false } = {}) {
+export function errorAnswer(err, { current = false, press = false, look = '' } = {}) {
   if (err?.setup) return Response.json({ ok: false, error: err.message }, { status: 503 });
   if (err?.status && (err.status < 500 || (err.status === 503 && err.unread))) return Response.json({ ok: false, error: err.message, ...(current && err.current ? { current: err.current } : {}), ...(err.extra || {}) }, { status: err.status });
+  // (a look, `look` its words: the database not answering it is said in them, a 503 the page offers Try again for, and a
+  // program's own error in a look's words too, never "Reload the page to see what was saved". Board QA round 16)
+  if (look) return !err?.status && dbFailed(err) ? Response.json({ ok: false, error: look }, { status: 503 }) : Response.json({ ok: false, error: sayable(err, { look: true }) }, { status: 500 });
   if (press && !err?.status && dbFailed(err)) {
     const landed = pressLanded(err);
     console.error('[board] a press the database stopped', landed || 'not watched', err?.message || err);
@@ -4884,7 +5089,7 @@ function rowsOf(m, ci, vs, now) {
 export async function liveView(env, id, { member = null, admin = false, adminEmail = '', now = Date.now() } = {}) {
   await ensureSchema(env.DB);
   const { m, canAct } = await liveMeeting(env.DB, id, { member, admin });
-  return liveOf(await liveReads(env, m, canAct, { member, adminEmail, now }), now);
+  return liveOf(await liveReads(env, m, canAct, { member, adminEmail, now, look: true }), now);
 }
 /**
  * Everything the meeting as it's held is made from, read: what a check-in or a vote answers with is read before its
@@ -4892,15 +5097,24 @@ export async function liveView(env, id, { member = null, admin = false, adminEma
  * the answer failed, and the member was told "nothing was changed"). Only the quorum is read from Settings: nothing of
  * People. `me`: who's acting, as the press already has them. → what liveOf makes the view from
  */
-async function liveReads(env, m, canAct, { member = null, adminEmail = '', me = undefined } = {}) {
-  const [settings, stored] = await Promise.all([readSettings(env.DB), liveStored(env.DB, m.id)]);
+async function liveReads(env, m, canAct, { member = null, adminEmail = '', me = undefined, look = false } = {}) {
+  // Each part of the meeting as it's held its own (Board QA round 16, Nov 29 2026: the board's settings not read failed
+  // the whole view, and the presenting screen opened on "The board page isn't answering" while the meeting's page and
+  // Print drew the meeting): a part that couldn't be read is marked (`unread`, ../../public/admin/board/unread.js) and
+  // said in its place, the rest of the meeting drawn. The board's settings feed only the quorum: not read, none is said
+  // (never a majority guessed), in a look or a press. In a look (`look`: ?live), who's here and the votes (`here`), the
+  // last meeting (`prior`) and the meetings a past one's locked numbers list (its own `meetingDates`) too; a press (a
+  // check-in, a vote) still reads who's here before its one write, or nothing is changed (round 14)
+  const unread = {};
+  const part = (name, also) => (e) => { if (e?.setup || e?.status || !dbFailed(e)) throw e; console.error(`[board] live: ${name}`, e?.message || e); unread[name] = true; return also; };
+  const [settings, stored] = await Promise.all([readSettings(env.DB).catch(part('settings', null)), look ? liveStored(env.DB, m.id).catch(part('here', { ci: [], vs: [] })) : liveStored(env.DB, m.id)]);
   const who = me !== undefined ? me : member ? { slug: member.slug, name: member.name } : canAct ? await adminVoter(env.DB, adminEmail) : null;
   // As the board sees it (an admin's preview of one not shared yet too: never a private note or a staff-only file)
   const seen = m.practice ? m : forBoard({ ...m, shared: true });
   // The last meeting's minutes, for an item that asks the board to approve them (only from a meeting the board can see)
   const prior = [];
   for (const id of new Set(seen.sections.flatMap((sec) => sec.items.filter((it) => it.live === 'minutes' && it.about).map((it) => it.about)))) {
-    const prev = await getMeeting(env.DB, id);
+    const prev = await (look ? getMeeting(env.DB, id).catch(part('prior', null)) : getMeeting(env.DB, id));
     if (!boardCopy(prev)) continue;
     // (the document the board reads for them, by the one rule the board page and Print go by: ../../public/admin/
     // board-shared.js minutesDocOf, with no signature to go by here, so the minutes as written. Board QA round 15)
@@ -4908,12 +5122,20 @@ async function liveReads(env, m, canAct, { member = null, adminEmail = '', me = 
     // Its date and name for the screen's "since we last met"; its minutes for the item that approves them
     prior.push({ id: prev.id, date: prev.date, name: meetingName(prev), files: f ? [f] : [] });
   }
-  const snapshot = m.practice ? m.snapshot || null : await boardSnapshot(env.DB, m.snapshot);
-  return { m, canAct, quorum: Number(settings.quorum) > 0 ? Math.round(settings.quorum) : 0, ...stored, me: who, seen, prior, snapshot };
+  // (a past meeting's locked numbers whose meetings couldn't be checked just now: their list of the meetings is that
+  // list's own part, said where it's drawn, never a list of meetings the board may not see. The rest is as locked)
+  const snapshot = m.practice ? m.snapshot || null : await (look ? boardSnapshot(env.DB, m.snapshot).catch((e) => {
+    if (e?.setup || !dbFailed(e)) throw e;
+    console.error('[board] live: the locked numbers’ meetings', e?.message || e);
+    return { ...m.snapshot, meetings: [], thisYear: [], unread: { ...(m.snapshot.unread || {}), meetingDates: true } };
+  }) : boardSnapshot(env.DB, m.snapshot));
+  return { m, canAct, quorum: settings ? (Number(settings.quorum) > 0 ? Math.round(settings.quorum) : 0) : null, ...stored, me: who, seen, prior, snapshot, unread };
 }
 /** The meeting as it's held, for the board page, from what liveReads read (pure) */
-function liveOf({ m, canAct, quorum, ci, vs, me, seen, prior, snapshot }, now) {
-  const { here, votes, vote, board, checkins } = rowsOf(m, ci, vs, now);
+function liveOf({ m, canAct, quorum, ci, vs, me, seen, prior, snapshot, unread = {} }, now) {
+  const { here: rows, votes, vote, board, checkins } = rowsOf(m, ci, vs, now);
+  // (who's here not read just now: nobody counted, never "0 here"; Board QA round 16)
+  const here = unread.here ? new Map() : rows;
   const sections = seen.sections.map((sec) => ({
     id: sec.id, title: sec.title, minutes: sec.minutes || 0,
     items: sec.items.filter(isFilled).map((it) => ({ id: it.id, title: it.title, motion: it.motion || '', presenter: it.presenter, who: it.who, guests: it.guests || [], notes: it.notes, confidential: it.confidential, live: it.live, also: it.also, about: it.about, docs: it.docs,
@@ -4922,8 +5144,9 @@ function liveOf({ m, canAct, quorum, ci, vs, me, seen, prior, snapshot }, now) {
   const motion = vote ? m.motions.find((x) => x.id === vote.motionId) : null;
   const cast = motion ? votes[motion.id] || [] : [];
   const n = (v) => cast.filter((x) => x.vote === v).length;
-  const marked = me ? m.attendance.find((p) => p.slug === me.slug && HOW.includes(p.status))?.status : '';
-  const q = quorum || majority(board.length);
+  const marked = me && !unread.here ? m.attendance.find((p) => p.slug === me.slug && HOW.includes(p.status))?.status : '';
+  // (the board's settings not read: no quorum, never a majority guessed in its place)
+  const q = quorum === null ? 0 : quorum || majority(board.length);
   return {
     id: m.id, practice: !!m.practice, updatedAt: m.updatedAt, title: meetingName(m), date: m.date, start: m.start, end: m.end,
     live: { startedAt: m.live.startedAt, endedAt: m.live.endedAt, itemId: m.live.itemId, fileId: m.live.fileId, page: m.live.page, part: m.live.part, screen: m.live.screen, sectionId: m.live.sectionId, sectionAt: m.live.sectionAt, floor: m.live.floor },
@@ -4932,17 +5155,20 @@ function liveOf({ m, canAct, quorum, ci, vs, me, seen, prior, snapshot }, now) {
     files: seen.files.map((f) => ({ id: f.id, name: f.name, type: f.type, size: f.size, kind: f.kind, at: f.at })),
     prior,
     snapshot,
-    here: { board: here.size, of: board.length, quorum: q, met: q ? here.size >= q : null, remote: [...here.values()].filter((h) => h === 'remote').length },
+    // (who's here not read just now: no count, nobody here or not, no vote counted: `unread.here`, said in their place)
+    here: unread.here ? { board: null, of: board.length, quorum: q, met: null, remote: null } : { board: here.size, of: board.length, quorum: q, met: q ? here.size >= q : null, remote: [...here.values()].filter((h) => h === 'remote').length },
     // The roll call on the screen: the board on the meeting's list, each one here (in the room or by video) or not yet
     roll: board.map((p) => ({ slug: p.slug || '', name: p.name, how: here.get(p.slug || p.key) || '' })),
-    me: { how: (me && (checkins.find((c) => c.slug === me.slug)?.how || marked)) || '', canAct: !!(canAct && me), name: me?.name || '' },
+    me: { how: (me && !unread.here && (checkins.find((c) => c.slug === me.slug)?.how || marked)) || '', canAct: !!(canAct && me), name: me?.name || '' },
     vote: motion ? {
       motionId: motion.id, text: motion.text, by: motion.by, second: motion.second, openedAt: vote.openedAt,
-      counts: { for: n('for'), against: n('against'), abstain: n('abstain'), voted: cast.length, of: here.size },
-      mine: (me && cast.find((x) => x.slug === me.slug)?.vote) || '',
+      counts: unread.here ? null : { for: n('for'), against: n('against'), abstain: n('abstain'), voted: cast.length, of: here.size },
+      mine: (me && !unread.here && cast.find((x) => x.slug === me.slug)?.vote) || '',
     } : null,
     motions: m.motions.map((x) => ({ id: x.id, text: x.text, by: x.by, second: x.second, result: x.result, tally: x.tally })),
     actions: m.actions.map((a) => ({ id: a.id, text: a.text, ownerName: a.ownerName, owner: a.owner, due: a.due, done: a.done })),
+    // Each part that couldn't be read just now (the board's settings, who's here, the last meeting)
+    ...(Object.keys(unread).length ? { unread } : {}),
   };
 }
 
@@ -5162,7 +5388,7 @@ export async function maybeKeepRolls(env, { now = Date.now() } = {}) {
     if (!board.length) return kept;
     const { followRoll } = await import('./_board-invite.js');
     // (written from the meeting as it's read now, which has the board as it is: patchMeeting writes it over only that copy)
-    for (const m of ahead) if (followRoll(m.attendance, board) && (await patchMeeting(env.DB, m.id, (cur) => cur, { by: 'Board' }))) kept.push(m.id);
+    for (const m of ahead) if (followRoll(m.attendance, board) && (await patchMeeting(env.DB, m.id, (cur) => cur, { by: 'Board', orNull: true }))) kept.push(m.id);
   } catch (err) {
     console.error('[board] keeping the board on meetings ahead', err.message);
   }
@@ -5192,7 +5418,7 @@ export async function maybeTemplateAgendas(env, { now = Date.now(), force = fals
       if (m.agendaFrom?.kind === 'template' && m.agendaFrom.name === name && agendaSkeleton({ sections: fresh }) === agendaSkeleton(m)) continue;
       const done = await patchMeeting(env.DB, m.id, (cur) => (agendaIsDraft(cur, settings.template) && !minutesKept(cur)
         ? { ...cur, sections: keepDocs(cur.sections, templateAgenda(prev, { template: settings.template, date: cur.date })), agendaFrom: { kind: 'template', name, at: new Date(now).toISOString() } }
-        : cur));
+        : cur), { orNull: true });
       if (done) changed.push(m.id);
     }
     return changed;
@@ -5223,7 +5449,7 @@ export async function maybeRereadEmailAgendas(env, { now = Date.now() } = {}) {
         if (!(cur.agendaFrom?.kind === 'email' && readAgain(cur) && !cur.minutesFrom?.typed)) return cur;
         better = !!parsed?.sections.some((s) => s.items.length) && !minutesKept(cur);
         return { ...cur, ...(better ? { sections: parsed.sections } : {}), agendaFrom: { ...cur.agendaFrom, ...(better ? { at: new Date(now).toISOString() } : {}), v: AGENDA_READER } };
-      });
+      }, { orNull: true });
       if (better) done.push(m.id);
     }
   } catch (err) {

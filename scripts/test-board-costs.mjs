@@ -32,6 +32,9 @@ import { saveScorecard, setCapacity } from '../functions/api/_applicant-scores.j
 import { savePledge } from '../functions/api/_sponsor-pledges.js';
 import { cleanMeeting } from '../public/admin/board-shared.js';
 import { criteriaOf, SHEET_RUBRIC } from '../public/admin/scoring-shared.js';
+import { inOneAtlantaDay } from './lib/atlanta-day.mjs';
+
+await inOneAtlantaDay(10); // (a run of up to 10 minutes stays on one day in Atlanta, the day it dates what it makes by)
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const OUT = join(ROOT, 'test-results/board-costs/');
@@ -206,7 +209,8 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(500); res.end(String(err));
   }
 });
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
+// (PORT=<n>: a port of its own, as the round scripts take one; none, any free one)
+await new Promise((r) => server.listen(Number(process.env.PORT ?? 0), '127.0.0.1', r));
 const SITE = `http://localhost:${server.address().port}`;
 const browser = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox', '--disable-gpu', '--disable-gpu-vsync', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', '--disable-background-timer-throttling'] });
 const consoleErrors = [];

@@ -31,7 +31,7 @@ import { reportDom, motionDom } from '../board-report.js';
 import { h, render } from '../vendor.js';
 import { YearCompare } from './books.js';
 import { lineKeysOf, notesByKey, noteText } from './review.js';
-import { liveLost } from './unread.js';
+import { liveLost, liveBeside } from './unread.js';
 
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = String(text); return e; };
 
@@ -51,8 +51,11 @@ function points(text) {
 const STAGE_FLOW = ['Awaiting Funding', 'Design', 'Finalization', 'Approval', 'Mobilization', 'Build'];
 const dayWords = (d) => dayText(d, 'wmd');
 
-/** The makeovers on paper: a column per stage, each family by name with their reveal */
-function makeoversBox(n) {
+/**
+ * The makeovers on paper: a column per stage, each family by name with their reveal (the reveal days not read just now:
+ * every family there with no day said, ./unread.js LIVE_BESIDE, as the meeting's page and the screen draw them)
+ */
+function makeoversBox(n, revealsLost = false) {
   const p = n?.projects;
   if (!p) return null;
   const all = [...(p.waiting || []), ...(p.building || [])];
@@ -65,7 +68,7 @@ function makeoversBox(n) {
     col.append(el('p', 'bpp-board__head', `${st === 'Awaiting Funding' ? 'Awaiting funding' : st} · ${list.length}`));
     const named = list.filter((b) => b.name);
     for (const b of named) {
-      const r = b.slug ? (n.reveals || []).find((x) => x.slug === b.slug) : null;
+      const r = b.slug && !revealsLost ? (n.reveals || []).find((x) => x.slug === b.slug) : null;
       const card = el('p', 'bpp-board__kid');
       card.append(el('b', '', b.name), el('span', '', b.kind === 'community' ? 'Community project' : r?.confirmed && r.date ? `Reveal ${dayWords(r.date)}` : r?.window?.label ? `Reveal ${r.window.label}` : ''));
       col.append(card);
@@ -240,7 +243,14 @@ function liveBox(kind, n, m, money, notes = null, books = n?.books, lostNotes = 
   // (./unread.js LIVE_PARTS: the parts each item draws from, the meeting's page's and the screen's list too)
   const part = liveLost(kind, n);
   if (part) return el('p', 'bpp-live', UNREAD_WORDS[part]);
-  if (kind === 'projects') return makeoversBox(n);
+  if (kind === 'projects') {
+    const beside = liveBeside(kind, n);
+    const board = makeoversBox(n, beside.includes('reveals'));
+    if (!beside.length) return board;
+    const box = el('div', 'bpp-makeovers');
+    box.append(...beside.map((p) => el('p', 'bpp-live', UNREAD_WORDS[p])), ...(board ? [board] : []));
+    return box;
+  }
   if (kind === 'cash') {
     // The figures, the year against last year, where the revenue came from, the store, then the statements the packet
     // holds (QuickBooks', as of the books' close)
@@ -254,10 +264,16 @@ function liveBox(kind, n, m, money, notes = null, books = n?.books, lostNotes = 
   if (kind === 'events') return datesBox((n.events || []).slice(0, 6).map((e) => ({ when: dayWords(e.date), what: [e.title, e.location].filter(Boolean).join(' · ') })));
   if (kind === 'meetings') return datesBox((n.meetings || []).filter((x) => x.id !== m.id).slice(0, 4).map((x) => ({ when: `${dayWords(x.date)}${x.start ? `, ${clock(x.start)}` : ''}`, what: x.name })));
   const lines = liveLines(kind, n, { meetingId: m.id });
-  if (!lines.length) return null;
+  // (the parts drawn beside it not read just now, What makeovers cost's: said over its lines, which leave out what rests
+  // on them. Board QA round 16)
+  const beside = liveBeside(kind, n);
+  if (!lines.length && !beside.length) return null;
   const box = el('ul', 'bpp-live');
   for (const l of lines) box.append(el('li', '', l));
-  return box;
+  if (!beside.length) return box;
+  const all = el('div', 'bpp-costs');
+  all.append(...beside.map((p) => el('p', 'bpp-live', UNREAD_WORDS[p])), ...(lines.length ? [box] : []));
+  return all;
 }
 
 const RESULT = { passed: 'Passed', failed: 'Did not pass', tabled: 'Tabled' };

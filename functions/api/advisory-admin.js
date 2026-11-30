@@ -8,7 +8,7 @@
  * GET                                  → everything it shows
  * GET ?zeffyForms=1                    → { ok, forms }  the forms in SOARD's Zeffy, for its Zeffy link dropdowns (./_zeffy-forms.js)
  * GET ?zeffyLinks=1                    → { ok, campaignUrl, campaignId, hosted }  for Admin → Site Config → Zeffy
- * GET ?welcomes=1                      → { ok, welcomes: { slug: { at, unconfirmed } | { going } | {} } }  each sign-in email
+ * GET ?welcomes=1                      → { ok, welcomes: { slug: { at, unconfirmed } | { going } | { notSent } | {} } }  each sign-in email
  * POST { action, ... }                 see the cases below
  * POST multipart (file + docId)        a paper's file (advisory_docs); (file + meetingId) a meeting's (./_advisory-meetings.js)
  */
@@ -21,7 +21,8 @@ import { putFile, deleteFile, boardFileProblem } from './_board.js';
 import { logAudit } from './_audit.js';
 import { moneyView, goalNow, creditGift, uncreditGift, matchPage, findGifts, campaignFromUrl, campaignExists, sameLink } from './_advisory-money.js';
 import { pickableKids, pickKid, clearKid, kidCard } from './_advisory-sponsor.js';
-import { askPress, statusPress, sendWelcome, sendWelcomeTo, welcomesSaid, mailLog, welcomedSlugs, welcomeLog, welcomeOf, addressWhy, unsureMail, sendAgain } from './_advisory-mail.js';
+import { askPress, statusPress, sendWelcome, sendWelcomeTo, welcomesSaid, mailLog, welcomedSlugs, welcomeLog, welcomeOf, addressWhy, sendAgainLists, sendAgain } from './_advisory-mail.js';
+import { emailConfigured } from './_broadcast-notify.js';
 import { adminMeetings, meetingAction } from './_advisory-meetings.js';
 import { advisoryBits, sharableBoardDocs } from './_board.js';
 import { boardPapers } from './_advisory-portal.js';
@@ -49,7 +50,17 @@ async function gate(context) {
 }
 const audit = (context, by, action, what) => logAudit(context.env.DB, { userEmail: by, action, entityType: 'advisory-board', entitySlug: 'advisory', entityName: what, path: '/api/advisory-admin' }).catch(() => {});
 
-/** The last time each advisor signed in, from what Board's activity keeps */
+/**
+ * A member's sign-in email as their row shows it (./_advisory-mail.js welcomeOf), and when the last one didn't go, why
+ * and whether it can go now (email not set up: only once it is: Advisory Board QA round 28)
+ */
+function signInState(env, a, w, settings) {
+  const state = welcomeOf(w.welcomed[a.slug], a.email, Date.now(), w.waiting[a.slug], settings.emails, w.unsent?.[a.slug]);
+  if (!state.notSent) return state;
+  return { ...state, notSent: { ...state.notSent, canGo: state.notSent.why !== 'setup' || emailConfigured(env) } };
+}
+
+/** The last time each Advisory Board member signed in, from what Board's activity keeps */
 async function lastSeen(DB) {
   try {
     const rows = (await DB.prepare('SELECT slug, MAX(at) AS at FROM board_signins GROUP BY slug').all()).results || [];
@@ -67,7 +78,7 @@ export async function onRequestGet(context) {
     // Each member's sign-in email alone, for a row showing one going out (a light look, every few seconds while it goes)
     if (new URL(context.request.url).searchParams.get('welcomes')) {
       const [advisors, w, s] = await Promise.all([activeAdvisors(env.DB), welcomeLog(env.DB), getSettings(env.DB)]);
-      return Response.json({ ok: true, welcomes: Object.fromEntries(advisors.map((a) => [a.slug, welcomeOf(w.welcomed[a.slug], a.email, Date.now(), w.waiting[a.slug], s.emails)])) }, { headers: { 'Cache-Control': 'no-store' } });
+      return Response.json({ ok: true, welcomes: Object.fromEntries(advisors.map((a) => [a.slug, signInState(env, a, w, s)])) }, { headers: { 'Cache-Control': 'no-store' } });
     }
     // Admin → Site Config → Zeffy: the group's campaign and each approved fundraiser's Zeffy page, nothing else
     if (new URL(context.request.url).searchParams.get('zeffyLinks')) {
@@ -91,12 +102,17 @@ export async function onRequestGet(context) {
       listWishes(env.DB), listIntros(env.DB), listHosted(env.DB), moneyView(env, settings), advisoryBits(env), advisoryGroupStatus(env).catch(() => null),
       adminMeetings(env), pickableKids(env), mailLog(env.DB).catch(() => []), welcomeLog(env.DB),
     ]);
-    // (emails that may not have gone and never go again by themselves: on their card or row, with Send it again)
-    const unsure = await unsureMail(env.DB);
+    // (emails that may not have gone, and those that didn't go, which never go again by themselves: on their card or row
+    // and under Waiting on you, with Send it again once they can go: Advisory Board QA rounds 27 and 28)
+    const { unsure, unsent } = await sendAgainLists(env);
     const nameOf = (slug) => people.find((p) => p.slug === slug)?.name || '';
     // (mailed: its emails claimed, by the write that marked it emailed, whether they've all gone yet or not: the card
-    // never offers to email an ask that went or is owed. An ask emailed before that mark was kept: its log line)
-    const withAnswers = await Promise.all(asks.map(async (a) => ({ ...a, mailed: !!a.mailed || log.some((l) => l.kind === 'ask' && l.id === a.id && l.sent > 0), answers: (await answersTo(env.DB, a.id)).map((r) => ({ ...r, name: nameOf(r.slug) })) })));
+    // never offers to email an ask that went or is owed. An ask emailed before that mark was kept: its log line. Emailed
+    // only to those it went to (round 28): one it didn't reach that can go now is offered, Email it to just them (emailTo))
+    const missed = (id) => unsent.filter((u) => u.kind === 'ask' && u.ref === id && u.canGo);
+    const withAnswers = await Promise.all(asks.map(async (a) => ({ ...a, mailed: (!!a.mailed || log.some((l) => l.kind === 'ask' && l.id === a.id && l.sent > 0)) && !missed(a.id).length,
+      ...(missed(a.id).length ? { emailTo: missed(a.id).flatMap((u) => u.names) } : {}),
+      answers: (await answersTo(env.DB, a.id)).map((r) => ({ ...r, name: nameOf(r.slug) })) })));
     return Response.json({
       ok: true,
       me: { kind: w.kind, name: w.name || '' },
@@ -106,7 +122,7 @@ export async function onRequestGet(context) {
       group,
       // welcome: their sign-in email ({ at } | { going } | {}); emailWhy: why their email can't be their sign-in ('' when it can)
       advisors: advisors.map((a) => ({ slug: a.slug, name: a.name, email: a.email, photo: a.photo || '', organization: a.organization || '', term: term(a.slug), lastSeen: seen[a.slug] || '', signed: Object.fromEntries(Object.entries(sigs).map(([id, by]) => [id, by[a.slug] || null])),
-        welcome: welcomeOf(welcomes.welcomed[a.slug], a.email, Date.now(), welcomes.waiting[a.slug], settings.emails), emailWhy: addressWhy(a.email) })),
+        welcome: signInState(env, a, welcomes, settings), emailWhy: addressWhy(a.email) })),
       missing,
       board: people.filter((p) => p.group === 'board' && p.status === 'active').map((p) => ({ slug: p.slug, name: p.name, committees: p.committees || [] })),
       docs, docKinds: DOC_KINDS, shelves: SHELVES, boardDocs: await sharableBoardDocs(env.DB),
@@ -120,6 +136,9 @@ export async function onRequestGet(context) {
       meetings,
       mail: log,
       unsure,
+      unsent,
+      // (whether the site's email is set up: what can't go until it is isn't offered: round 28)
+      mailReady: emailConfigured(env),
       welcomed: await welcomedSlugs(env.DB),
     }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (e) {
@@ -311,9 +330,10 @@ export async function onRequestPost(context) {
         return Response.json({ ok: true, ...r });
       }
       case 'send-again': {
-        // One email that may not have gone (its answer lost, and Resend no longer keeps its key): sent now with a new key
-        // (./_advisory-mail.js sendAgain), the switch on or off, as a press on a row is
-        const r = await sendAgain(env, String(body.key || ''));
+        // An email that may not have gone (its answer lost, and Resend no longer keeps its key), or one line's emails that
+        // didn't go (`keys`): sent now with a new key (./_advisory-mail.js sendAgain), the switch on or off, as a press on
+        // a row is
+        const r = await sendAgain(env, Array.isArray(body.keys) ? body.keys.map(String) : String(body.key || ''));
         if (r.sent) await audit(context, by, 'updated', 'Advisory Board email sent again');
         return Response.json({ ok: true, ...r });
       }

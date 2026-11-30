@@ -158,7 +158,7 @@ export async function maybeFillAttendance(env, { fetchImpl = fetch, now = Date.n
         // (approved minutes' roll is the record: who Meet saw join is kept beside it, never put on it. minutesKept,
         // Board QA round 15)
         return { ...cur, attendance: minutesKept(cur) ? cur.attendance : attendance, fromMeet: { at, status: 'ok', error: '', joined } };
-      });
+      }, { orNull: true });
       done.push(m.id);
     }
     return done;

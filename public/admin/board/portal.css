@@ -771,6 +771,9 @@ mark { background: var(--yellow-soft); color: inherit; border-radius: 3px; paddi
 .bp-livehead__row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem 1rem; }
 .bp-livehead__here { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.6rem; font-size: 0.97rem; }
 .bp-livehead__here strong { font-variant-numeric: tabular-nums; }
+/* (the board's settings not read: the quorum not said, in the bar's own quieter tone. Board QA round 16) */
+.bp-livehead__q { font-size: 0.9rem; color: rgba(244, 242, 234, 0.75); }
+.is-ended .bp-livehead__q { color: var(--muted); }
 .bp-livehead__bar { margin-top: 1rem; height: 6px; border-radius: 999px; background: rgba(244, 242, 234, 0.14); overflow: hidden; }
 .is-ended .bp-livehead__bar { background: var(--warm); }
 .bp-livehead__bar span { display: block; height: 100%; width: var(--p); border-radius: inherit; background: var(--yellow); transition: width 0.8s var(--ease); }
@@ -2137,6 +2140,9 @@ html:has(body .bs) { scrollbar-gutter: auto; }
 /* The makeovers on the screen: every column and card in view, the fullest column setting the card size */
 /* The makeovers on the screen (kanban.js Pipeline): the stages as one track toward the reveal, each with its count,
    its families under it as photos; and the reveals coming up (screen.js RevealsSlide) along a line the same way */
+/* (the makeovers with the reveal days not read: the words over the track, the track the rest: Board QA round 16) */
+.bs-beside { height: 100%; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.bs-beside > .bs-quiet { margin: 0; }
 .bs-pipe, .bs-when { height: 100%; min-height: 0; width: min(100%, calc(var(--units) * var(--bs-u) * 23)); display: grid; grid-template-rows: auto minmax(0, 1fr); gap: calc(var(--bs-u) * 1.76); padding-top: calc(var(--bs-u) * 1.36); box-sizing: border-box; }
 .bs-pipe__track, .bs-pipe__cols, .bs-when__line, .bs-when__kids { display: grid; grid-template-columns: var(--tmpl); column-gap: calc(var(--bs-u) * 1.81); min-height: 0; }
 .bs-pipe__track, .bs-when__line { --rule: max(3px, calc(var(--bs-u) * 0.19)); --dot: max(17px, calc(var(--bs-u) * 1.06)); position: relative; list-style: none; margin: 0; padding: 0 0 calc(var(--bs-u) * 1.15); border-bottom: var(--rule) solid var(--bs-line); }
@@ -3176,6 +3182,9 @@ select.bn-in:disabled { background-color: var(--warm); opacity: 1; }
 .lc-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem 1rem; margin: 0 0 0.85rem; }
 .lc-sum { margin: 0 0 1.1rem; color: var(--muted); font-size: 0.92rem; }
 .lc-note { margin: 0.9rem 0 0; color: var(--muted); font-size: 0.86rem; }
+/* (Home's card: what follows its notes, the board or the map, as far from them as on the Makeovers page, whose grid gap
+   is 1rem. Board QA round 16 polish: Home's note sat 10px over the board's headings) */
+.lc > .lc-note + :not(.lc-note) { margin-top: 1rem; }
 .lc-none { margin: 0; color: var(--muted); }
 /* The track: a phase to a stretch of the way, its line in its color; each step its count */
 .lc-track { display: grid; gap: 0 1.25rem; margin: 0 0 1.5rem; }

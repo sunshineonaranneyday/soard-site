@@ -30,6 +30,9 @@ import * as boardPortal from '../functions/api/board-portal.js';
 import * as boardFile from '../functions/api/board-file.js';
 import { saveMeeting, getMeeting, provideBoardFinance, patchMeeting, getSettings } from '../functions/api/_board.js';
 import { cleanMeeting } from '../public/admin/board-shared.js';
+import { inOneAtlantaDay } from './lib/atlanta-day.mjs';
+
+await inOneAtlantaDay(10); // (a run of up to 10 minutes stays on one day in Atlanta, the day it dates what it makes by)
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const OUT = join(ROOT, 'test-results/board-round3/');

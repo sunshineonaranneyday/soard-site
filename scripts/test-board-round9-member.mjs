@@ -41,6 +41,9 @@ import { maybeReadGifts } from '../functions/api/_board-gifts.js';
 import { FIELD_JOB_STATUS } from '../functions/api/_reveals.js';
 import { cleanMeeting, money } from '../public/admin/board-shared.js';
 import { compact } from '../public/admin/board/money.js';
+import { inOneAtlantaDay } from './lib/atlanta-day.mjs';
+
+await inOneAtlantaDay(65); // (a run of up to 65 minutes stays on one day in Atlanta, the day it dates what it makes by)
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const OUT = join(ROOT, 'test-results/board-round9-member/');
