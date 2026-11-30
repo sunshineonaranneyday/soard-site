@@ -123,7 +123,14 @@ export function matchProject(project, jobs, { path = '' } = {}) {
     if (agree.length) cands = agree;
   }
   if (cands.length === 1) return { key: cands[0].key, how: y ? 'its first name and year' : 'its first and last name' };
-  return { key: null, why: cands.length ? 'more than one project could be it' : 'no project with that name and year', candidates: cands.map((j) => j.key).slice(0, 5) };
+  if (cands.length) return { key: null, why: 'more than one project could be it', candidates: cands.map((j) => j.key).slice(0, 5) };
+  // None: offer the near ones for a person (Benjamin → Ben, Abigail → Abby; the year or the one next to it)
+  const near = jobs.filter((j) => {
+    const jw = [...jobWords(j)];
+    const close = !y || years(j).some((x) => Math.abs(x - y) <= 1);
+    return close && jw.some((w) => w.length >= 3 && [...firsts, ...rest].some((x) => x.length >= 3 && (w.startsWith(x.slice(0, 3)) || x.startsWith(w.slice(0, 3)))));
+  });
+  return { key: null, why: 'no project with that name and year', candidates: near.map((j) => j.key).slice(0, 5) };
 }
 
 /** The name a paper gets in JobTread: Google's own files get their export's ending */
@@ -373,9 +380,9 @@ export async function papersStatus(DB) {
   await ensurePastPapers(DB);
   const by = Object.fromEntries((((await DB.prepare('SELECT state, count(*) AS n FROM past_papers GROUP BY state').all()).results) || []).map((r) => [r.state, r.n]));
   const folders = await DB.prepare('SELECT count(*) AS n, sum(key IS NOT NULL) AS matched FROM past_papers_projects').first();
-  const waiting = (((await DB.prepare(`SELECT f.project, f.papers, f.why, f.candidates, f.answer FROM past_papers_projects f
+  const waiting = (((await DB.prepare(`SELECT f.project, f.papers, f.key, f.why, f.candidates, f.answer FROM past_papers_projects f
       WHERE f.key IS NULL OR f.why IS NOT NULL ORDER BY f.papers DESC, f.project`).all()).results) || [])
-    .map((r) => ({ project: r.project, papers: r.papers, why: r.why, candidates: r.candidates ? JSON.parse(r.candidates) : [], answer: r.answer }));
+    .map((r) => ({ project: r.project, papers: r.papers, key: r.key, why: r.why, candidates: r.candidates ? JSON.parse(r.candidates) : [], answer: r.answer }));
   const failed = (((await DB.prepare("SELECT project, name, error FROM past_papers WHERE state = 'failed' ORDER BY project LIMIT 5").all()).results) || []);
   const [on, imported, lastRun, lastError, check] = await Promise.all(['on', 'imported', 'lastRun', 'lastError', 'check'].map((k) => getState(DB, k)));
   const first = on?.key ? await DB.prepare('SELECT key, name, year FROM past_jobs WHERE key = ?').bind(on.key).first() : null;

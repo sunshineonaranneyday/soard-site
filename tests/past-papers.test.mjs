@@ -45,6 +45,7 @@ test('a folder goes to its project only when the name says so; anything else wai
   assert.deepEqual(m('Selections 2022'), { key: null, why: 'not one project’s folder' });
   assert.equal(m('Resumes 2024').key, null);
   assert.equal(m('Key Kids 2019').why, 'no project with that name and year');
+  assert.deepEqual(m('Christina Smith 2019').candidates, ['christian-b', 'christian-v'], 'none fits, so the near ones are offered: same year, a name that starts alike');
 });
 
 test('names and what stays in Drive', () => {

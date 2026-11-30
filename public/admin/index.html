@@ -11810,6 +11810,9 @@
       const projects = (data.rows || []).slice().sort((a, b) => String(a.name).localeCompare(String(b.name)) || a.year - b.year);
       const nameOf = (key) => { const r = projects.find((x) => x.key === key); return r ? `${r.name} (${r.year})` : key; };
       const c = pp.check;
+      // Matched to a project that has no JobTread job yet: they follow once it has one (no person needed)
+      const onJob = (pp.waiting || []).filter((w) => w.key && !w.answer);
+      const forPerson = (pp.waiting || []).filter((w) => !w.key || w.answer);
       return html`<section class="pj-group pj-papers">
         <h3>Papers from Drive</h3>
         <p class="kd-fold__hint">Each past project’s papers (designs, quotes, sponsor papers, scopes, applications, consents) go onto its job with no tag, so only staff see them. A Drive folder goes to the project with the same folder name as its photos, or with its first name and year; the rest wait below for a person. A Google Doc or Slides goes as a PDF and a Sheet as an Excel file; a Google Form or a file over 100 MB stays in Drive. Drive keeps every original.</p>
@@ -11826,10 +11829,15 @@
           ${scope !== 'all' && copied ? html`<button type="button" class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => run('papers', { action: 'papers', scope: 'all' })}>Copy every project’s papers</button>` : null}
           ${scope ? html`<button type="button" class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => run('papers', { action: 'papers', scope: 'off' })}>Stop</button>` : null}
         </div>
-        ${pp.waiting?.length ? html`<div class="pj-had">
-          <h4>Folders waiting for a person <span class="text-muted">${pp.waiting.length}</span></h4>
+        ${onJob.length ? html`<div class="pj-had">
+          <h4>Waiting for their project’s job <span class="text-muted">${onJob.length}</span></h4>
+          <p class="kd-fold__hint">These folders’ projects are known but have no JobTread job yet (most wait on an “Its job is …” answer above). Their papers go on by themselves within the hour of it.</p>
+          <ul class="kd-fold-list pj-had__list">${onJob.map((w) => html`<li key=${w.project}><strong>${w.project}</strong> <span class="text-muted">${kdPlural(w.papers, 'paper')} for ${nameOf(w.key)}</span></li>`)}</ul>
+        </div>` : null}
+        ${forPerson.length ? html`<div class="pj-had">
+          <h4>Folders waiting for a person <span class="text-muted">${forPerson.length}</span></h4>
           <p class="kd-fold__hint">Say whose papers each folder holds. Once its project has a JobTread job, they go on it by themselves.</p>
-          <ul class="kd-fold-list pj-papers__list">${pp.waiting.map((w) => html`<li key=${w.project}>
+          <ul class="kd-fold-list pj-papers__list">${forPerson.map((w) => html`<li key=${w.project}>
             <div><strong>${w.project}</strong> <span class="text-muted">${kdPlural(w.papers, 'paper')}: ${w.answer === 'none' ? 'not one project, so it stays in Drive' : w.answer ? `${nameOf(w.answer)}, ${w.why || 'waiting its turn'}` : w.why}</span></div>
             <label class="pj-papers__pick"><span class="sr-only">Whose papers are in ${w.project}?</span>
               <select disabled=${busy} value=${w.answer || ''} onChange=${(e) => run('papers-answer', e.target.value ? { action: 'papers-answer', project: w.project, key: e.target.value } : { action: 'papers-answer', project: w.project, clear: true })}>

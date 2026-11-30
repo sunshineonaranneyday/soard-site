@@ -115,7 +115,8 @@ function makeApi() {
       pj.photos ||= { by: {}, stages: {}, on: null, jobsToList: 0, failed: [] };
       // Each past project's papers (functions/api/_past-papers.js)
       pj.papers ||= { imported: { at: new Date().toISOString(), added: 12 }, folders: 3, matched: 2, by: { listed: 10, waiting: 2 }, on: null, first: null, failed: [],
-        waiting: [{ project: 'Selections 2022', papers: 2, why: 'not one project’s folder', candidates: [], answer: null }] };
+        waiting: [{ project: 'Selections 2022', papers: 2, why: 'not one project’s folder', candidates: [], answer: null },
+          { project: 'Max Ray 2026', papers: 3, key: 'max', why: 'its project has no JobTread job yet', candidates: [], answer: null }] };
       const status = () => ({ success: true, rows: pj.rows, summary: { by: {} }, planned: pj.planned, first: pj.first, queued: pj.queued || null, photos: pj.photos, papers: pj.papers });
       if (!isPost) return json(status());
       const b = body();
@@ -663,6 +664,7 @@ try {
     const papers = await page.evaluate(() => document.querySelector('.pj-papers')?.textContent.replace(/\s+/g, ' ') || '');
     ok(/Papers from Drive/.test(papers) && /12 papers in 3 folders/.test(papers) && /0 copied, 10 ready, 2 waiting for a person/.test(papers), `${label}: the papers say what's ready and what waits (${papers.slice(0, 200)})`);
     ok(/Selections 2022/.test(papers) && /2 papers: not one project’s folder/.test(papers), `${label}: a folder that isn't one project waits, saying why`);
+    ok(/Waiting for their project’s job 1/.test(papers) && /Max Ray 2026 3 papers for /.test(papers) && /Folders waiting for a person 1/.test(papers), `${label}: a folder whose project has no job yet waits apart, with no picker`);
     await page.select('.pj-papers__pick select', 'none');
     await sleep(400);
     const said2 = api.st.calls.filter((c) => c.body?.action === 'papers-answer').at(-1)?.body;
