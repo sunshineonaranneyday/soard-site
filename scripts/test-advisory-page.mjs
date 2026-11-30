@@ -21,6 +21,9 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, statSync } from 'no
 import { join, extname } from 'node:path';
 // (round 24: every page served without Cloudflare's analytics beacon, so nothing leaves this machine)
 import { servesPage } from '../tests/lib/local-only.mjs';
+import { inOneAtlantaDay } from './lib/atlanta-day.mjs';
+
+await inOneAtlantaDay(10); // (a run of up to 10 minutes stays on one day in Atlanta, the day it dates what it makes by)
 
 const ROOT = join(import.meta.dirname, '..', 'public');
 const SHOTS = process.env.SHOTS || join(import.meta.dirname, '..', 'test-results', 'advisory-page');

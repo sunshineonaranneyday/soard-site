@@ -24,7 +24,7 @@ import { money, plural, showsOf, meetingName } from '../board-shared.js';
 import { compact, writer, moneyTiles, yearFigures, mixOf, storeOf, storeChange, pctOf, paceOf, growthText, monthsPhrase, spentOf, budgetDue, shortAsOf, andText, monthSoFar, cashLines, nonCashName, nonCashOf, yearLabel, lessWritten, asWritten, ioOf, wentParts } from './money.js';
 import { unreadOf, unreadWords } from './unread.js';
 import { yearEnds } from './books.js';
-import { planOf, typicalLately, statsOf, operatingOf, recentSeasons, rowsOf } from '../makeover-costs-shared.js';
+import { planOf, typicalLately, statsOf, operatingOf, recentSeasons, rowsOf, costsKnown } from '../makeover-costs-shared.js';
 import { answerText, screenText, toComeText, answerSub } from './costs.js';
 import { underwayOf } from './stages.js';
 import { windowStart, shortDate, dayText } from './parts.js';
@@ -72,7 +72,9 @@ export function figureTiles({ data, cash, budget, variant = 'home' }) {
   // A part whose read failed says so in its tile, never a zero or "None" (./unread.js): the money's tiles one tile of
   // words (Financials says it in its own card), the makeovers' tile the same
   const lost = unreadOf(data);
-  const notLoaded = (key, label, href) => ({ key, label, value: 'Couldn’t load just now', words: true, sub: 'Reload in a moment.', href, unread: key === 'money' ? 'money' : 'projects', figs: [] });
+  // (the reveal days their own part: the reveals ahead not read say so in their tile, the makeovers underway counted from
+  // JobTread's projects, which loaded, with no next reveal said. Board QA round 16)
+  const notLoaded = (key, label, href) => ({ key, label, value: 'Couldn’t load just now', words: true, sub: 'Reload in a moment.', href, unread: key === 'money' ? 'money' : key === 'reveals' ? 'reveals' : 'projects', figs: [] });
   if (lost.money && variant === 'fin') return [];
   // The makeovers underway: being built, Design to Build, by stage so the parts add up (./stages.js underwayOf, the
   // meaning What makeovers cost has too). Awaiting funding hasn't started: said beside them, never counted in them
@@ -117,12 +119,12 @@ export function figureTiles({ data, cash, budget, variant = 'home' }) {
     rev ? tile({ key: 'rev', label: yearLabel(yr, 'revenue'), meter: rev, note: pace(rev), href: '#/financials', focus: rev.budget ? 'budget' : '' }, ($) => ({
       value: rev.actual == null ? '…' : $('rev', rev.actual), sub: against($, 'rev', rev), aside: rev.inKind ? `Not counting ${$('inkind', rev.inKind)} in kind` : '',
     }))
-      : lost.projects ? notLoaded('reveals', 'Reveals ahead', '#makeovers') : { key: 'reveals', label: 'Reveals ahead', value: String((n.reveals || []).length), sub: next ? `Next ${nextWhen || 'date to come'}` : 'None scheduled', href: '#makeovers', figs: [] },
+      : lost.reveals ? notLoaded('reveals', 'Reveals ahead', '#makeovers') : { key: 'reveals', label: 'Reveals ahead', value: String((n.reveals || []).length), sub: next ? `Next ${nextWhen || 'date to come'}` : 'None scheduled', href: '#makeovers', figs: [] },
     exp ? tile({ key: 'exp', label: yearLabel(yr, 'expenses'), meter: exp, note: pace(exp), href: '#/financials', focus: exp.budget ? 'budget' : '' }, ($) => ({
       // (what's left out named as everywhere on the page: ./money.js nonCashName)
       value: exp.actual == null ? '…' : $('exp', exp.actual), sub: against($, 'exp', exp), aside: exp.inKind ? `Not counting ${$('exp:nc', exp.inKind)} ${nonCashOf(n.books)}` : '',
     })) : null,
-    lost.projects ? notLoaded('build', 'Makeovers underway', '#makeovers') : { key: 'build', label: 'Makeovers underway', value: String(underway.count), sub: underway.count ? underway.parts.join(' · ') : 'None right now', note: rev && nextWhen ? `Next reveal ${nextWhen}` : '', aside: waitingFunds.length ? `${waitingFunds.length} more awaiting funding` : '', href: '#makeovers', figs: [] },
+    lost.projects ? notLoaded('build', 'Makeovers underway', '#makeovers') : { key: 'build', label: 'Makeovers underway', value: String(underway.count), sub: underway.count ? underway.parts.join(' · ') : 'None right now', note: rev && lost.reveals ? unreadWords('reveals', 'next') : rev && nextWhen ? `Next reveal ${nextWhen}` : '', noteUnread: rev && lost.reveals ? 'reveals' : '', aside: waitingFunds.length ? `${waitingFunds.length} more awaiting funding` : '', href: '#makeovers', figs: [] },
   ].filter(Boolean);
   if (variant !== 'fin') return all;
   // Financials: the net so far beside last year's same days in the makeovers' place, each figure to its card. The net
@@ -427,8 +429,12 @@ export function moneyFigures(data, { cash = null, budget = null } = {}) {
     const stats = statsOf(typical?.seasons ? makeovers.filter((x) => typical.seasons.includes(Number(x.season))) : makeovers);
     const icon = 'financials';
     const said = new Set();
+    // (who the money starts, not said with the order it rests on not read: its sentence and what it works out aren't
+    // found either, as the card doesn't draw them. ../makeover-costs-shared.js costsKnown, Board QA round 16)
+    const known = costsKnown(lost);
+    const says = plan && !known.order;
     // (the card's lines, each where it's written: an amount lands on the first that writes it, or nowhere when none does)
-    const lines = plan ? [['bc-free', answerSub(cash, operating, plan)], ['bc-says', answerText(plan, typical)], ...(screenText(plan, typical) !== answerText(plan, typical) ? [['bc-says-short', screenText(plan, typical)]] : []), ...(plan.jobs?.length ? [['bc-under-sum', toComeText(plan)]] : [])] : [];
+    const lines = plan ? [['bc-free', answerSub(cash, operating, plan)], ...(says ? [['bc-says', answerText(plan, typical)]] : []), ...(says && screenText(plan, typical) !== answerText(plan, typical) ? [['bc-says-short', screenText(plan, typical)]] : []), ...(plan.jobs?.length ? [['bc-under-sum', toComeText(plan)]] : [])] : [];
     const written = (v) => lines.find(([, t]) => String(t).includes(dollars(Math.abs(v))))?.[0] || '';
     const cost = (k, v, title, tail, words = '', focus = written(v)) => { if (typeof v === 'number' && Math.abs(v) >= 0.5 && focus) { said.add(Math.round(Math.abs(v))); put(k, v, { title, tail, words: `what makeovers cost ${words}`, focus, icon }); } };
     if (plan) {
@@ -438,8 +444,10 @@ export function moneyFigures(data, { cash = null, budget = null } = {}) {
       cost('costs:paid', plan.paid, 'Paid so far on the makeovers underway', ', what’s been paid on the makeovers underway', 'paid so far underway');
       const next = (plan.families || []).find((f) => !f.covered);
       // (on that family's line, "Needs $X more", only while something's free: else the card says nothing is)
-      cost('costs:need', plan.need, 'Needed for the next family', ', what the next family waiting needs more', 'needs more next family waiting', written(plan.need || 0) || (next && plan.free >= 0 ? `bc-f-${next.key}` : ''));
-      cost('costs:left', plan.left, 'Left for makeovers', ', left once the families covered are started', 'left over');
+      if (says) {
+        cost('costs:need', plan.need, 'Needed for the next family', ', what the next family waiting needs more', 'needs more next family waiting', written(plan.need || 0) || (next && plan.free >= 0 ? `bc-f-${next.key}` : ''));
+        cost('costs:left', plan.left, 'Left for makeovers', ', left once the families covered are started', 'left over');
+      }
       for (const j of plan.jobs || []) { cost(`costs:j:${j.key}`, j.left, `${j.name}’s makeover, still to come`, `, still to come, ${j.status}`, `${j.name} underway still to come`, `bc-j-${j.key}`); cost(`costs:jp:${j.key}`, Number(j.paid) || 0, `${j.name}’s makeover, paid so far`, `, paid so far, ${j.status}`, `${j.name} underway paid`, `bc-j-${j.key}`); }
       for (const f of plan.families || []) {
         if (!f.estimate) continue;

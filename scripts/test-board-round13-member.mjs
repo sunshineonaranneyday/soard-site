@@ -38,6 +38,9 @@ import { maybeReadGifts } from '../functions/api/_board-gifts.js';
 import { FIELD_JOB_STATUS } from '../functions/api/_reveals.js';
 import { cleanMeeting } from '../public/admin/board-shared.js';
 import { deflateRawSync } from 'node:zlib';
+import { inOneAtlantaDay } from './lib/atlanta-day.mjs';
+
+await inOneAtlantaDay(10); // (a run of up to 10 minutes stays on one day in Atlanta, the day it dates what it makes by)
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const OUT = join(ROOT, 'test-results/board-round13-member/');

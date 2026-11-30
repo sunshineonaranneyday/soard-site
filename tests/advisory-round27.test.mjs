@@ -332,7 +332,7 @@ test('8: Add\'s box opened, then their sign-in email sent from Run it: Add is re
   assert.equal((await press(env, { action: 'send-welcome-to', slug: ONA.slug })).sent, 1);
   const r = await quietly(() => appsPress(env, { add: { id: 'adv-r27addqa-001', as: 'same', seen: plan.key } }));
   assert.notEqual(r.status, 200);
-  assert.equal(r.error, 'Ona Askqa was sent their sign-in email from Run it a moment ago. Read it again and press Add.');
+  assert.equal(r.error, 'Ona Askqa was sent their sign-in email from Run it a moment ago. Read it again and press Link them.'); /* r28: the button the box shows (public/admin/advisory-words.js pressWords), never "press Add" beside Link them */
   // (People changing is still said as that)
   const plan2 = await addPlan(env, 'adv-r27addqa-001');
   await env.DB.prepare("UPDATE team SET data = json_set(data, '$.organization', 'Testco') WHERE slug = ?").bind(ONA.slug).run();

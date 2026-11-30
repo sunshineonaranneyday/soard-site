@@ -28,6 +28,9 @@ import { createD1 } from '../tests/lib/d1-shim.mjs';
 import * as admin from '../functions/api/demo-invites-admin.js';
 import { reconcileDemo, writeConfig, FIELD_MONETARY_SPONSOR } from '../functions/api/_demo-invites.js';
 import { FIELD_STATUS, FIELD_MAKEOVER_TYPE, FIELD_CONTACT_EMAIL } from '../functions/api/_reveal-invites.js';
+import { inOneAtlantaDay } from './lib/atlanta-day.mjs';
+
+await inOneAtlantaDay(10); // (a run of up to 10 minutes stays on one day in Atlanta, the day it dates what it makes by)
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const OUT = join(ROOT, 'test-results/demo-invites/');

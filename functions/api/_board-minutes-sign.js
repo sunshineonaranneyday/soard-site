@@ -91,47 +91,82 @@ export function minutesPage(m, { corrections = [], onlyCorrections = false } = {
 export async function signMinutes(env, id, member, opts = {}, more = {}) {
   return signingMinutes(env, id, member, opts, more).catch(nothingDone(NOTHING_SIGNED));
 }
+/** Said when the meeting was deleted between the secretary's page and their signature's write: nothing was signed */
+export const MINUTES_GONE = 'That meeting was deleted a moment ago, so there’s nothing to sign.';
+/**
+ * The meeting exactly as the signature read it (its row's own time, read before the meeting itself), as the condition
+ * the signature's write goes under, so the minutes it signs are the minutes as signed, as a paper's signature goes only
+ * while its paper is as read (./_board.js signable). Delete this meeting takes the signature with it in its one write;
+ * a signature after the delete finds no meeting and nothing of it lands, its event and agreement neither. Board QA round
+ * 16, Nov 29 2026: both answered 200, and the secretary's signature, its events and her agreement stayed for a meeting
+ * that was gone
+ */
+const meetingAsRead = (id, stamp) => ({ sql: "EXISTS (SELECT 1 FROM board_meetings WHERE id = ? AND COALESCE(updated_at, '') = ?)", bind: [id, stamp] });
 async function signingMinutes(env, id, member, { mark: rawMark = null, consent = false, evidence = {} } = {}, { now = Date.now() } = {}) {
   await ensureSchema(env.DB);
   const { DB } = env;
   if (member?.seat !== 'secretary') throw no('Only the board’s secretary signs the minutes', 403);
   if (!ID.test(String(id || ''))) throw no('Which meeting?', 400);
-  const m = await getMeeting(DB, id);
-  if (!m || m.practice || m.notBoard || !m.shared) throw no('That meeting isn’t on the board page', 404);
-  // (minutes that can be signed, by the one rule the board page asks by: approved, from when signing began here, and
-  // never ones the board can't read, their only file kept Staff only. Board QA round 15: the page didn't ask, but the
-  // site signed them)
-  const cant = minutesCantSign(m);
-  if (cant) throw no(CANT_SIGN[cant], 409, cant === 'draft' ? { reload: true } : undefined);
   const mark = cleanMark(rawMark || {});
-  if (typeof mark === 'string') throw no(mark, 400);
-  const typed = signsAs(mark.text, member.name);
-  if (!typed) throw no(`Sign with your own name, as the board has it: ${member.name}`, 400);
-  const marks = await DB.prepare('SELECT * FROM board_member_marks WHERE slug = ?').bind(member.slug).first();
-  const consentHash = marks?.consent_hash || await sha256Hex(CONSENT_TEXT);
-  if (!consent && !(await agreedOnRecord(DB, member.slug, marks))) throw no('Tick that you agree to sign electronically, then sign', 409, { consent: true });
-  const hash = await minutesHash(m);
-  const at = iso(now);
-  const how = mark.type === 'drawn' ? 'drawn' : 'typed';
-  const year = yearOf(m);
-  const kept = { type: mark.type, style: mark.style, text: typed, initials: mark.initials, ...(mark.path ? { path: mark.path } : {}) };
-  const done = await appendEvents(DB, async () => {
-    // (asked again if another device got to the chain first: its signature is the signature)
-    const now2 = await DB.prepare('SELECT hash, name, at, how FROM board_minutes_signed WHERE meeting_id = ?').bind(id).first();
-    const agreeing = await markPlan(DB, member, { mark, typed, at, evidence, consentHash, docId: docIdOf(id), year, version: 0 });
-    // (the same words signed already: the signature stands; an agreement the record hasn't got is written, never skipped)
-    if (now2?.hash === hash) return { ...(agreeing.need ? { stmts: agreeing.stmts, events: agreeing.events } : {}), result: { name: now2.name, at: now2.at, how: now2.how, same: true } };
-    return {
-      stmts: [DB.prepare(`INSERT OR REPLACE INTO board_minutes_signed (meeting_id, slug, name, title, at, how, mark, hash, signer_email, ip, device, signin_at, consent_hash, event_hash, file_id, record_tries, record_claim_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, NULL)`).bind(id, member.slug, typed, member.title || 'Board Secretary', at, how, JSON.stringify(kept), hash, evidence.signerEmail || member.email || '', evidence.ip || '', evidence.device || '', evidence.signinAt || '', consentHash), ...agreeing.stmts],
-      events: [{ kind: 'signed', docId: docIdOf(id), slug: member.slug, year, version: 0, at, by: member.email || '', ip: evidence.ip, device: evidence.device, detail: { hash, mark: { type: mark.type, style: mark.style }, consentHash } }, ...agreeing.events],
-      // (its event's hash on it, in the same write: the 'signed' event is the first)
-      last: (hashes) => [DB.prepare('UPDATE board_minutes_signed SET event_hash = ? WHERE meeting_id = ? AND at = ?').bind(hashes[0], id, at)],
-      result: {},
-    };
-  });
-  if (done?.same) return { name: done.name, at: done.at, how: done.how };
-  return { name: typed, at, how, mark: kept };
+  // (the meeting written to between the read and the write, as the calendar's answers are: read again, five times at most)
+  for (let i = 0; i < 5; i++) {
+    // (the row's time first: anything written after it, the write sees)
+    const stamp = (await DB.prepare('SELECT updated_at FROM board_meetings WHERE id = ?').bind(id).first())?.updated_at ?? null;
+    const m = await getMeeting(DB, id);
+    if (!m && i > 0) throw no(MINUTES_GONE, 404, { gone: true });
+    if (!m || m.practice || m.notBoard || !m.shared) throw no('That meeting isn’t on the board page', 404);
+    // (minutes that can be signed, by the one rule the board page asks by: approved, from when signing began here, and
+    // never ones the board can't read, their only file kept Staff only. Board QA round 15: the page didn't ask, but the
+    // site signed them)
+    const cant = minutesCantSign(m);
+    if (cant) throw no(CANT_SIGN[cant], 409, cant === 'draft' ? { reload: true } : undefined);
+    if (typeof mark === 'string') throw no(mark, 400);
+    const typed = signsAs(mark.text, member.name);
+    if (!typed) throw no(`Sign with your own name, as the board has it: ${member.name}`, 400);
+    const marks = await DB.prepare('SELECT * FROM board_member_marks WHERE slug = ?').bind(member.slug).first();
+    const consentHash = marks?.consent_hash || await sha256Hex(CONSENT_TEXT);
+    if (!consent && !(await agreedOnRecord(DB, member.slug, marks))) throw no('Tick that you agree to sign electronically, then sign', 409, { consent: true });
+    const hash = await minutesHash(m);
+    const at = iso(now);
+    const how = mark.type === 'drawn' ? 'drawn' : 'typed';
+    const year = yearOf(m);
+    const kept = { type: mark.type, style: mark.style, text: typed, initials: mark.initials, ...(mark.path ? { path: mark.path } : {}) };
+    // Every statement and event of the write only while the meeting is as read; the meeting as the write found it read
+    // in the same write (its last statement), so a write that didn't go says why from the write itself
+    const there = meetingAsRead(id, stamp ?? '');
+    const found = () => DB.prepare('SELECT updated_at FROM board_meetings WHERE id = ?').bind(id);
+    const refused = (res) => ({ refused: true, there: !!res?.at(-1)?.results?.length });
+    const done = await appendEvents(DB, async () => {
+      // (asked again if another device got to the chain first: its signature is the signature)
+      const now2 = await DB.prepare('SELECT hash, name, at, how FROM board_minutes_signed WHERE meeting_id = ?').bind(id).first();
+      const agreeing = await markPlan(DB, member, { mark, typed, at, evidence, consentHash, docId: docIdOf(id), year, version: 0, only: there });
+      // (the same words signed already: the signature stands; an agreement the record hasn't got is written, never skipped)
+      const same = { name: now2?.name, at: now2?.at, how: now2?.how, same: true };
+      if (now2?.hash === hash) {
+        return agreeing.need
+          ? { stmts: agreeing.stmts, events: agreeing.events, guard: there, last: () => [found()], after: (res) => ((res?.[0]?.meta?.changes ?? 0) > 0 ? same : refused(res)), result: same }
+          : { result: same };
+      }
+      return {
+        stmts: [DB.prepare(`INSERT OR REPLACE INTO board_minutes_signed (meeting_id, slug, name, title, at, how, mark, hash, signer_email, ip, device, signin_at, consent_hash, event_hash, file_id, record_tries, record_claim_at)
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, NULL WHERE ${there.sql}`).bind(id, member.slug, typed, member.title || 'Board Secretary', at, how, JSON.stringify(kept), hash, evidence.signerEmail || member.email || '', evidence.ip || '', evidence.device || '', evidence.signinAt || '', consentHash, ...there.bind), ...agreeing.stmts],
+        events: [{ kind: 'signed', docId: docIdOf(id), slug: member.slug, year, version: 0, at, by: member.email || '', ip: evidence.ip, device: evidence.device, detail: { hash, mark: { type: mark.type, style: mark.style }, consentHash } }, ...agreeing.events],
+        guard: there,
+        // (its event's hash on it, in the same write: the 'signed' event is the first; then the meeting as the write found it)
+        last: (hashes) => [DB.prepare('UPDATE board_minutes_signed SET event_hash = ? WHERE meeting_id = ? AND at = ?').bind(hashes[0], id, at), found()],
+        after: (res) => ((res?.[0]?.meta?.changes ?? 0) > 0 ? {} : refused(res)),
+        result: {},
+      };
+    });
+    if (done?.refused) {
+      // (gone: deleted between the read and the write, nothing of it landed; changed: read again)
+      if (!done.there) throw no(MINUTES_GONE, 404, { gone: true });
+      continue;
+    }
+    if (done?.same) return { name: done.name, at: done.at, how: done.how };
+    return { name: typed, at, how, mark: kept };
+  }
+  throw no('The meeting kept changing while it was signed. Nothing was signed: try again.', 409);
 }
 
 /**

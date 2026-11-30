@@ -38,6 +38,8 @@ import { ensureApplicantSchema } from '../functions/api/_applicants.js';
 const { cleanMeeting, todayEastern } = shared;
 const ROOT = new URL('..', import.meta.url).pathname;
 const day = (n) => new Date(Date.parse(`${todayEastern()}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+// A calendar month k back, never a 30-day step: on Nov 30, 30 and 60 days back are both October (round 16, Nov 30 2026)
+const monthBack = (k) => { const d = new Date(`${day(0).slice(0, 7)}-15T12:00:00Z`); d.setUTCMonth(d.getUTCMonth() - k); return d.toISOString().slice(0, 7); };
 const Y0 = Number(day(0).slice(0, 4));
 const r2 = (n) => Math.round(n * 100) / 100;
 const usd = (n) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
@@ -344,7 +346,7 @@ async function world() {
   await raw.prepare("UPDATE board_files SET words = 'Article One. The fiscal year runs from August.' WHERE id = 'f_bylaws'").run().catch(() => {});
   await raw.prepare('INSERT INTO board_member_marks (slug, mark, initials, consent_at) VALUES (?, ?, ?, ?)').bind('sam-ortiz', JSON.stringify({ type: 'typed', text: 'Sam Ortiz', style: 'a' }), 'SO', new Date().toISOString()).run();
   // The month-end balances (no QuickBooks), and today's practice meeting for the founder
-  for (const [month, total] of [[day(-60).slice(0, 7), 350000], [day(-30).slice(0, 7), 362000], [day(0).slice(0, 7), 375000]]) await raw.prepare('INSERT INTO board_cash (month, total, at) VALUES (?, ?, ?)').bind(month, total, new Date().toISOString()).run();
+  for (const [month, total] of [[monthBack(2), 350000], [monthBack(1), 362000], [monthBack(0), 375000]]) await raw.prepare('INSERT INTO board_cash (month, total, at) VALUES (?, ?, ?)').bind(month, total, new Date().toISOString()).run();
   await raw.prepare('INSERT INTO board_practice (id, date, data, updated_at) VALUES (?, ?, ?, ?)').bind('p_today01', day(0), JSON.stringify(cleanMeeting({ id: 'p_today01', date: day(0), start: '09:00', end: '10:00', practice: true, sections: [{ title: 'Practice', items: [{ title: 'A vote' }] }] })), new Date().toISOString()).run();
   _resetKeyCacheForTests();
   return raw._db.export();
@@ -429,7 +431,9 @@ function partsOf(path) {
   /* r15: what makeovers cost (JobTread's figures, the operating balance they rest on) is its own part, never all the money */
   if (/^numbers\.(operating|costs)/.test(path)) return ['costs'];
   if (/^numbers\.(cash|mercury|finance|books)/.test(path)) return ['money'];
-  if (/^numbers\.(projects|reveals|pastReveals)/.test(path)) return ['projects'];
+  /* r16: the reveal days are their own part, never all the makeovers (Board QA round 16, finding 5) */
+  if (/^numbers\.(reveals|pastReveals)/.test(path)) return ['reveals'];
+  if (/^numbers\.projects/.test(path)) return ['projects'];
   if (/^numbers\.(impact|rooms|photos)/.test(path)) return ['kids'];
   if (/^numbers\.(events|recentEvents)/.test(path)) return ['events'];
   /* r15: today's numbers' list of the meetings (an item's list, the screen's year) is its own part, never the page's meetings */

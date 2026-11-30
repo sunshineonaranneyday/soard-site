@@ -1006,7 +1006,7 @@ function DocumentsTab({ ctx }) {
       }
       // Deleted meanwhile: what's in the editor can be saved as a new paper (or Cancel)
       if (j.deleted) {
-        addToast(`${j.error}. Save to add it again as a new paper, or Cancel.`, 'error');
+        addToast(`${sentence(j.error)} Save to add it again as a new paper, or Cancel.`, 'error');
         setDraft((x) => (x ? { ...x, id: undefined, version: 0, signFrom: 0, existing: null } : x));
         call().then((r) => { if (r.ok) setData(r); });
         return;
@@ -1298,7 +1298,7 @@ function AccessPanel({ ctx, ready, working, welcome, now }) {
       ? { meta: `The site couldn’t check People at ${clock(g.failingSince)}, so the group was left as it is. It’s asking again.${history}` }
       : { warn: true, meta: `The site hasn’t been able to check People since ${clock(g.failingSince || g.failedAt)}, so changes on People → Board aren’t reaching the group. The site keeps trying.`, actions: again('sync-group', 'group', 'group') })
     : !g.ok && !groupFix && passing(g.failingSince) ? { meta: `Google had a problem at ${clock(g.failingSince)}. The site is asking again.${history}` }
-    : !g.ok ? { warn: true, meta: groupFix || (/^Google didn’t take/.test(g.error || '') ? `${g.error}. The site keeps trying every half hour.` : `Google has had a problem since ${clock(g.failingSince || g.failedAt)} (${gWhy(g.error)}), so changes on People → Board aren’t reaching the group. The site keeps trying every half hour.`), actions: again('sync-group', 'group', 'group') }
+    : !g.ok ? { warn: true, meta: groupFix || (/^Google didn’t take/.test(g.error || '') ? `${sentence(g.error)} The site keeps trying every half hour.` : `Google has had a problem since ${clock(g.failingSince || g.failedAt)} (${gWhy(g.error)}), so changes on People → Board aren’t reaching the group. The site keeps trying every half hour.`), actions: again('sync-group', 'group', 'group') }
     : !g.current ? { meta: `Updating the group.${history}` }
     : { on: true, meta: `Has ${names([inGroup, ...admins])}.${history}` };
 
@@ -1527,8 +1527,6 @@ function MembersTab({ ctx }) {
     const signedIn = j.signedIn || askedNow.filter((p) => p.lastSeen && usableEmail(p.email)).map((p) => p.name);
     const bad = unusable.length ? ` The email on People → Board for ${unusable.join(', ')} isn’t a whole address.` : '';
     const inAlready = signedIn.length ? ` ${signedIn.length > 1 ? `${signedIn.slice(0, -1).join(', ')} and ${signedIn.at(-1)} have` : `${signedIn[0]} has`} signed in already, so ${signedIn.length > 1 ? 'they weren’t' : 'wasn’t'} emailed.` : '';
-    // (Resend's own words end their sentence before anything is said after them)
-    const ended = (t) => (/[.!?]$/.test(String(t).trim()) ? String(t).trim() : `${String(t).trim()}.`);
     const unsureText = 'Resend didn’t confirm it went, so it may have gone. It’s counted as sent; Emails & invites → What went out shows whether it was delivered.';
     // This click's own send, found on the record by its id (the answer lost, cut off, or the browser posting it again):
     // said as sent, or as Resend not confirming it
@@ -1559,7 +1557,8 @@ function MembersTab({ ctx }) {
     }
     // (a send that finished a moment ago, its claim still on: said as gone, never as not sent. Board QA round 12)
     else if (j.status === 409 && j.already) addToast(j.error, 'info');
-    else if (!j.ok) addToast(`${ended(j.failed ? (j.sent ? `Emailed ${j.sent}; ${plural(j.failed, 'email')} didn’t go (${j.error})` : `Nobody got it, so sending again is safe. ${j.error}`) : `Not sent: ${j.error}`)}${inAlready}${bad}`, 'error');
+    // (Resend's own words end their sentence before anything is said after them)
+    else if (!j.ok) addToast(`${sentence(j.failed ? (j.sent ? `Emailed ${j.sent}; ${plural(j.failed, 'email')} didn’t go (${j.error})` : `Nobody got it, so sending again is safe. ${j.error}`) : `Not sent: ${j.error}`)}${inAlready}${bad}`, 'error');
     else {
       // (nothing sent by this answer: the browser posted the request again, and its first try sent it)
       if (!j.sent && ownToast(j.welcome)) { /* said */ }
