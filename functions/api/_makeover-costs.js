@@ -72,6 +72,20 @@ const parse = (s, d = {}) => { try { return s == null ? d : JSON.parse(s) ?? d; 
 const photoOf = (url) => (/^(https:\/\/imagedelivery\.net\/|\/cdn-cgi\/imagedelivery\/)[\w/=,.-]+$/.test(String(url || '')) ? String(url) : null);
 const cents = (n) => Math.round(Number(n || 0) * 100) / 100;
 
+// (a table or column a copy of the database doesn't have, an older one's or a test's, is none: never a read that failed)
+const noTable = (err) => /no such (table|column)/i.test(String(err?.message || err));
+/**
+ * Each read the page's answer is drawn from beside the heartbeat's copy (the scores, the families' applications, the
+ * sponsors' pledges and names, the season's plan): one that fails marks its own part in `unread` (the board page says
+ * that part couldn't load in its place, ../../public/admin/board/unread.js) and gives none in its place, never "not
+ * scored", a family's name or a pledge dropped without a word (Board QA round 16). A table that isn't there is none
+ */
+const lostTo = (unread, part, none) => (err) => {
+  if (noTable(err)) return none;
+  console.error(`[board] costs: ${part}`, err?.message || err);
+  if (unread) unread[part] = true;
+  return none;
+};
 /** Every SOARD job, open and closed, with what a cost needs (follows pagination) */
 export async function fetchCostJobs(grantKey, fetchImpl = fetch) {
   const jobs = [];
@@ -119,7 +133,9 @@ export async function fetchCostJobs(grantKey, fetchImpl = fetch) {
  * once the page is public
  */
 export async function loadCostRecords(DB) {
-  const read = async (sql) => { try { return (await DB.prepare(sql).all()).results || []; } catch { return []; } };
+  // (no such table or column is none; a read that failed is thrown, so the heartbeat keeps its last good copy and never
+  // writes one where every finished makeover went unmatched for want of its page. Board QA round 16)
+  const read = async (sql) => { try { return (await DB.prepare(sql).all()).results || []; } catch (err) { if (noTable(err)) return []; throw err; } };
   const [kids, community] = await Promise.all([read('SELECT slug, name, year, data FROM kids'), read('SELECT slug, name, data FROM community')]);
   const out = [];
   for (const r of kids) {
@@ -291,20 +307,16 @@ const STAGE = ['Design', 'Finalization', 'Approval', 'Mobilization', 'Build'];
  * first), then the ones not scored yet, longest waiting first. Each with its sponsors' pledges and its score.
  * Scores come through Applicants (the family's JobTread account is linked to the job)
  */
-export async function orderWaiting(DB, waiting) {
+export async function orderWaiting(DB, waiting, unread = null) {
   if (!waiting.length) return [];
-  const [scores, links, pledges] = await Promise.all([
-    scoreSummaries(DB).catch(() => new Map()),
-    (async () => {
-      try {
-        const ids = waiting.map((w) => w.jobId);
-        const rows = (await DB.prepare(`SELECT account_id, job_id, name, types FROM applicants WHERE job_id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all()).results || [];
-        return new Map(rows.map((r) => [r.job_id, { account: r.account_id, name: r.name, types: parse(r.types, []) }]));
-      } catch { return new Map(); }
-    })(),
-    pledgesFor(DB, waiting.filter((w) => w.kind === 'kid').map((w) => w.slug)).catch(() => ({})),
+  const ids = waiting.map((w) => w.jobId);
+  const [scores, links, pledges, names] = await Promise.all([
+    scoreSummaries(DB).catch(lostTo(unread, 'scores', new Map())),
+    DB.prepare(`SELECT account_id, job_id, name, types FROM applicants WHERE job_id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all()
+      .then((r) => new Map((r.results || []).map((x) => [x.job_id, { account: x.account_id, name: x.name, types: parse(x.types, []) }])), lostTo(unread, 'applicants', new Map())),
+    pledgesFor(DB, waiting.filter((w) => w.kind === 'kid').map((w) => w.slug)).catch(lostTo(unread, 'pledges', {})),
+    partnerNames(DB, [...new Set(waiting.flatMap((w) => w.sponsors || []))]).catch(lostTo(unread, 'sponsors', {})),
   ]);
-  const names = await partnerNames(DB, [...new Set(waiting.flatMap((w) => w.sponsors || []))]);
   const out = waiting.map(({ jobId, sponsors, ...w }) => {
     const link = links.get(jobId) || null;
     const account = link?.account || null;
@@ -316,7 +328,8 @@ export async function orderWaiting(DB, waiting) {
     }
     if (!w.name) w.name = String(link?.name || '').trim() || 'A family';
     const mine = pledges[w.slug] || {};
-    const list = (sponsors || []).map((slug) => ({ slug, name: names[slug] || slug, pledged: mine[slug]?.pledged || 0, received: mine[slug]?.received || 0 }));
+    // (a sponsor's name not read is none, never its slug in its place: the page says the names couldn't load)
+    const list = (sponsors || []).map((slug) => ({ slug, name: names[slug] || (unread?.sponsors ? '' : slug), pledged: mine[slug]?.pledged || 0, received: mine[slug]?.received || 0 }));
     return {
       ...w, account,
       score: s && s.count ? { total: s.total, tier: s.tier, ranked: !!s.ranked, count: s.count, of: s.of } : null,
@@ -330,31 +343,27 @@ export async function orderWaiting(DB, waiting) {
 }
 
 /** The season applications are for, and how many makeovers staff plan for each (Applicants → Scores): { season, capacity: { [year]: n } } */
-export async function seasonPlan(DB) {
+export async function seasonPlan(DB, unread = null) {
   const [{ applicationSettings, cleanYear }, { capacities }] = await Promise.all([import('./_applications.js'), import('./_applicant-scores.js')]);
-  const [settings, caps] = await Promise.all([applicationSettings(DB).catch(() => ({})), capacities(DB).catch(() => ({}))]);
+  // (the season and the makeovers planned for it not read: its own part, never the pace of reveals said in its place)
+  const [settings, caps] = await Promise.all([applicationSettings(DB, { strict: true }).catch(lostTo(unread, 'seasonPlan', {})), capacities(DB).catch(lostTo(unread, 'seasonPlan', {}))]);
   return { season: settings?.year ? cleanYear(settings.year) : null, capacity: Object.fromEntries(Object.entries(caps || {}).map(([y, c]) => [y, Number(c?.count) || 0]).filter(([, n]) => n > 0)) };
 }
 
 /** Open jobs with no page: the family's name from Applicants (the account linked to the job), else "A family"; never the job's id */
-export async function nameUnderway(DB, underway) {
+export async function nameUnderway(DB, underway, unread = null) {
   const ids = underway.filter((u) => !u.name && u.jobId).map((u) => u.jobId);
-  let names = new Map();
-  if (ids.length) {
-    try {
-      const rows = (await DB.prepare(`SELECT job_id, name FROM applicants WHERE job_id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all()).results || [];
-      names = new Map(rows.map((r) => [r.job_id, String(r.name || '').trim()]));
-    } catch { /* no Applicants mirror (tests) */ }
-  }
+  // (the applications not read: their names unknown, "A family" with the page saying why; no Applicants mirror is none)
+  const names = ids.length ? await DB.prepare(`SELECT job_id, name FROM applicants WHERE job_id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all()
+    .then((r) => new Map((r.results || []).map((x) => [x.job_id, String(x.name || '').trim()])), lostTo(unread, 'applicants', new Map())) : new Map();
   return underway.map(({ jobId, ...u }) => ({ ...u, name: u.name || names.get(jobId) || 'A family' }));
 }
 
+/** The sponsors' names by slug (no partners table: none); a read that fails is thrown, for its caller to mark */
 async function partnerNames(DB, slugs) {
   if (!slugs.length) return {};
-  try {
-    const rows = (await DB.prepare(`SELECT slug, data FROM partners WHERE slug IN (${slugs.map(() => '?').join(',')})`).bind(...slugs).all()).results || [];
-    return Object.fromEntries(rows.map((r) => [r.slug, String(parse(r.data).name || r.slug)]));
-  } catch { return {}; }
+  const rows = (await DB.prepare(`SELECT slug, data FROM partners WHERE slug IN (${slugs.map(() => '?').join(',')})`).bind(...slugs).all()).results || [];
+  return Object.fromEntries(rows.map((r) => [r.slug, String(parse(r.data).name || r.slug)]));
 }
 
 /**
@@ -383,6 +392,8 @@ export async function makeoverCostsNow(env, { fetchImpl = fetch, now = Date.now(
     }
   }
   if (!value) return null;
-  const [waiting, underway, plan] = await Promise.all([orderWaiting(env.DB, value.waiting || []), nameUnderway(env.DB, value.underway || []), seasonPlan(env.DB)]);
-  return { ...value, waiting, underway, plan };
+  // (each read beside the copy that failed just now, by its part: `unread`, for the page to say in its place)
+  const unread = {};
+  const [waiting, underway, plan] = await Promise.all([orderWaiting(env.DB, value.waiting || [], unread), nameUnderway(env.DB, value.underway || [], unread), seasonPlan(env.DB, unread)]);
+  return { ...value, waiting, underway, plan, ...(Object.keys(unread).length ? { unread } : {}) };
 }

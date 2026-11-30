@@ -53,8 +53,8 @@ export async function call(body, { form = null, query = '' } = {}) {
 export const nameIn = (m, meetings = []) => { const n = meetingName(m); return m?.date && meetings.some((x) => x.id !== m.id && meetingName(x) === n) ? `${n} (${shortDate(m.date)})` : n; };
 /** A send whose answer never came: it may have gone (call's `unknown`) */
 export const answerLost = (j) => !!j && !j.ok && !!j.unknown;
-/** Words as one sentence: a full stop at the end, never two ("…try again.." ) */
-export const sentence = (t) => { const s = String(t || '').trim(); return !s ? '' : /[.!?…]$/.test(s) ? s : `${s}.`; };
+/** Words as one sentence: a full stop at the end, never two (board-shared.js, where the board page says them too) */
+export { sentence } from './board-shared.js';
 /**
  * Upload a file to a meeting or a document (`forItem`: to go on one of the meeting's agenda items). `fileId`: the page's
  * own id for the file it chose, made once (uid('f_')): sent again, the site answers with the file it kept, never a second

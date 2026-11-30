@@ -262,7 +262,11 @@ try {
     const shown = await p.waitForFunction(() => /can’t be saved now|Not saved/.test(document.querySelector('main')?.innerText || ''), { timeout: 20000 }).then(() => true, () => false);
     const words = await textOf(p);
     hook = async () => {};
-    ok(shown && /That meeting isn’t on the board page/.test(words), `m3: the page says the meeting isn’t there (${(words.match(/[^\n]*(can’t be saved|Not saved)[^\n]*/) || [''])[0].slice(0, 160)})`);
+    /* r16 */ // (deleted in the moment the save lands: said as that, in the privacy fix's words, with one full stop.
+    // Board QA round 16: "That meeting was deleted a moment ago.. Copy what you wrote")
+    const line = (words.match(/[^\n]*(can’t be saved|Not saved)[^\n]*/) || [''])[0];
+    ok(shown && /That meeting was deleted a moment ago\. Copy what you wrote/.test(line), `m3: the page says the meeting was deleted (${line.slice(0, 160)})`);
+    ok(!/[^.][.!?]\.(?!\.)/.test(line), `m3: each sentence ends once, never “..” (${line.slice(0, 160)})`);
     ok(!/Cannot read|properties of null|TypeError|UNIQUE|D1_ERROR/.test(words), 'm3: never a program’s error');
     await p.screenshot({ path: join(OUT, 'm3-report-gone.png') });
     await p.close();

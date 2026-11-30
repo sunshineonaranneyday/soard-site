@@ -25,8 +25,8 @@
  */
 
 import { fileText, attendanceIn, dateIn } from './_board-mail.js';
-import { getMeeting, patchMeeting, listMeetings, roster, boardFiles, updateFile, approveMinutes, putFile, deleteFile, fileLocked, MAX_FILE, ID } from './_board.js';
-import { readState, writeState } from './_board-roles.js';
+import { getMeeting, patchMeeting, listMeetings, roster, boardFiles, updateFile, approveMinutes, putFile, deleteFile, fileLocked, MAX_FILE, ID, MINUTES_UNDO, meetingGoneNow } from './_board.js';
+import { readState, writeState, stateReady } from './_board-roles.js';
 import { parseAgendaText, agendaIsDraft, meetingName, shortDate, isDate, uid, LIVE_TITLES, todayEastern, cleanMeeting, mergeMeeting, minutesHeld, approvedFileOf, FILE_KINDS, FILE_STAYS, minutesFilesOf } from '../../public/admin/board-shared.js';
 import { viaGateway, aiCapped, AI_REST_MS } from './_ai.js';
 
@@ -734,7 +734,7 @@ export async function maybeFinishMinutes(env, { now = Date.now() } = {}) {
     const people = await minutesPeople(env.DB);
     await writeState(env.DB, 'runs', { ...runs, minutesAt: new Date(now).toISOString() });
     // The try is counted before the read: a run cut off during the model's long answer would otherwise never count one, and read again every 2 minutes for good
-    await patchMeeting(env.DB, m.id, (cur) => (cur.minutesFrom?.name === m.minutesFrom.name ? { ...cur, minutesFrom: { ...cur.minutesFrom, tries: (cur.minutesFrom.tries || 0) + 1 } } : cur));
+    await patchMeeting(env.DB, m.id, (cur) => (cur.minutesFrom?.name === m.minutesFrom.name ? { ...cur, minutesFrom: { ...cur.minutesFrom, tries: (cur.minutesFrom.tries || 0) + 1 } } : cur), { orNull: true });
     // (renamed since: the meeting's own minutes file, never the last meeting's on an agenda item. Round 9: Undo of a
     // Replace puts minutes back whose file is gone, and none is read for them)
     const f = m.files.find((x) => x.name === m.minutesFrom.name) || ownMinutesFiles(m).at(-1);
@@ -758,14 +758,14 @@ export async function maybeFinishMinutes(env, { now = Date.now() } = {}) {
       found = cur;
       left = applyMinutes(cur, { ...read, attendance: [], sections: [] }, { fileName: cur.minutesFrom.name, now, keepMarked: true });
       return left;
-    });
+    }, { orNull: true });
     if (found) await finishUndo(env.DB, m.id, found, left);
     return m.id;
   } catch (err) {
     // A cap reached: the try is given back and it waits, or its three would go in six minutes and it's never read again
     if (m && aiCapped(err)) {
       const name = m.minutesFrom.name;
-      await patchMeeting(env.DB, m.id, (cur) => (cur.minutesFrom?.name === name ? { ...cur, minutesFrom: { ...cur.minutesFrom, tries: Math.max(0, (cur.minutesFrom.tries || 0) - 1) } } : cur)).catch(() => {});
+      await patchMeeting(env.DB, m.id, (cur) => (cur.minutesFrom?.name === name ? { ...cur, minutesFrom: { ...cur.minutesFrom, tries: Math.max(0, (cur.minutesFrom.tries || 0) - 1) } } : cur), { orNull: true }).catch(() => {});
       const runs = await readState(env.DB, 'runs').catch(() => ({}));
       await writeState(env.DB, 'runs', { ...runs, minutesAt: new Date(now + AI_REST_MS).toISOString() }).catch(() => {});
       return null;
@@ -857,7 +857,8 @@ export async function approvedFileNo(env, fileId, { kind = null } = {}) {
  */
 export async function readMinutesInto(env, id, fileId, { by = '', now = Date.now(), dry = false, anyway = false, staged = null } = {}) {
   const m = await getMeeting(env.DB, id);
-  if (!m) throw Object.assign(new Error('That meeting is gone'), { status: 404 });
+  // (the secretary's, whose own read found it a moment ago: deleted since, said so. Board QA round 16)
+  if (!m) throw staged ? meetingGoneNow() : Object.assign(new Error('That meeting is gone'), { status: 404 });
   // Typed and sent, the minutes change in the notes: a file read over them changes who was there, can take items off the
   // agenda, and a re-send can't put that back
   // (with the meeting as the site has it, for a tab that still shows them as a file's: Board QA round 12)
@@ -865,10 +866,12 @@ export async function readMinutesInto(env, id, fileId, { by = '', now = Date.now
   // (`staged`: a file whose bytes are kept and whose row goes in the meeting's own write below, { file, insert, bytes }:
   // the secretary's, so minutes that aren't read in leave no file on the meeting. Board QA round 14)
   const f = staged ? staged.file : m.files.find((x) => x.id === fileId);
-  const row = staged ? { staged: true } : f && await env.DB.prepare('SELECT r2_key FROM board_files WHERE id = ? AND owner_type = ? AND owner_id = ?').bind(fileId, 'meeting', id).first();
-  if (!f || !row) throw Object.assign(new Error('That file isn’t on this meeting'), { status: 404 });
+  // (its row, and whether the meeting is still there, in one read: deleted since it was read, said so. Board QA round 16)
+  const row = staged ? { staged: true } : await env.DB.prepare('SELECT (SELECT r2_key FROM board_files WHERE id = ? AND owner_type = ? AND owner_id = ?) AS r2_key, EXISTS (SELECT 1 FROM board_meetings WHERE id = ?) AS there').bind(String(fileId || ''), 'meeting', id, id).first();
+  if (!staged && !Number(row?.there)) throw meetingGoneNow();
+  if (!f || !row || (!staged && !row.r2_key)) throw Object.assign(new Error('That file isn’t on this meeting'), { status: 404 });
   const obj = staged ? null : await boardFiles(env)?.get(row.r2_key);
-  if (!staged && !obj) throw Object.assign(new Error('That file is gone'), { status: 404 });
+  if (!staged && !obj) throw (await getMeeting(env.DB, id)) ? Object.assign(new Error('That file is gone'), { status: 404 }) : meetingGoneNow();
   const bytes = staged ? staged.bytes : new Uint8Array(await new Response(obj.body).arrayBuffer());
   const [people, meetings] = await Promise.all([minutesPeople(env.DB), listMeetings(env.DB)]);
   const prev = meetings.filter((x) => x.id !== m.id && !x.notBoard && !x.practice && isDate(x.date) && x.date < m.date).sort((a, b) => b.date.localeCompare(a.date))[0] || null;
@@ -960,7 +963,7 @@ export async function readMinutesInto(env, id, fileId, { by = '', now = Date.now
   const foundPrev = touched && (touched.id === prev?.id ? approvalOf(prev) : { minutes: 'approved', approvedOn: rec?.prev?.approvedOn || '' });
   const leftPrev = touched && approvalOf(approved || touched);
   if (was && after) {
-    await after2('its Undo record', writeState(env.DB, UNDO_KEY(id), {
+    await after2('its Undo record', keepUndo(env.DB, id, {
       fileId, at: new Date(now).toISOString(), by, before: undoShape(was), after: undoShape(after),
       // Undo of a Replace (or of a read over the email reader's minutes) is the meeting as it was before it, the earlier
       // minutes on it again: never left with none. Board QA round 9, Nov 22 2026: Undo right after Replace left no minutes
@@ -992,7 +995,17 @@ export async function readMinutesInto(env, id, fileId, { by = '', now = Date.now
 // ─── Undo, right after the admin's upload ───────────────────────────
 
 /** Where the site keeps a meeting as it was just before minutes were read into it, for Undo (one per meeting: the last read) */
-const UNDO_KEY = (id) => `minutes-undo:${id}`;
+const UNDO_KEY = (id) => MINUTES_UNDO(id);
+/**
+ * A meeting's Undo record kept, only while the meeting is there: Delete this meeting takes it in its one write, and a
+ * record written after that write (minutes read in at the moment the meeting was deleted) would be the whole meeting kept
+ * for good with no meeting (Board QA round 16, Nov 29 2026)
+ */
+async function keepUndo(DB, id, rec) {
+  await stateReady(DB);
+  await DB.prepare('INSERT OR REPLACE INTO board_state (key, data, updated_at) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM board_meetings WHERE id = ?)').bind(UNDO_KEY(id), JSON.stringify(rec), new Date().toISOString(), id).run();
+  return rec;
+}
 /** The same reading of the same minutes: the file they were read from, at the moment they were read in */
 const sameRead = (a, b) => !!a?.name && a.name === b?.name && (a.at || '') === (b?.at || '');
 /**
@@ -1013,7 +1026,7 @@ async function finishUndo(DB, id, was, now) {
     motions: [...(rec.later?.motions || []), ...merged.motions.filter((x) => !had.motions.has(x.id)).map((x) => x.id)],
     actions: [...(rec.later?.actions || []), ...merged.actions.filter((x) => !had.actions.has(x.id)).map((x) => x.id)],
   };
-  await writeState(DB, key, { ...rec, after: { ...rec.after, ...merged, minutesFrom: undoShape(now).minutesFrom }, later });
+  await keepUndo(DB, id, { ...rec, after: { ...rec.after, ...merged, minutesFrom: undoShape(now).minutesFrom }, later });
 }
 /**
  * A meeting as a read and its Undo compare it: what a person or the reader writes (cleanMeeting), without what lives in
@@ -1181,7 +1194,7 @@ async function afterTakenOff(env, rec, cur, put, took, { by = '', undo = false }
     const asLeft = (x) => (pr.after ? JSON.stringify(approvalOf(x)) === JSON.stringify(pr.after) : x?.minutes === 'approved' && x.approvedOn === pr.approvedOn);
     const goes = { minutes: pr.before?.minutes === 'approved' ? 'approved' : 'draft', approvedOn: pr.before?.approvedOn || '' };
     if (p && asLeft(p)) {
-      prev = await patchMeeting(env.DB, p.id, (x) => (asLeft(x) ? { ...x, ...goes } : x), { by });
+      prev = await patchMeeting(env.DB, p.id, (x) => (asLeft(x) ? { ...x, ...goes } : x), { by, orNull: true });
       const said = prev && { id: prev.id, date: prev.date, title: meetingName(prev) };
       if (prev && p.minutes === 'approved' && prev.minutes !== 'approved') prevBack = said;
       else if (prev && p.minutes !== 'approved' && prev.minutes === 'approved') prevAgain = said;
@@ -1223,7 +1236,8 @@ export async function undoMinutes(env, id, fileId, { by = '' } = {}) {
   // write approved minutes' words may go by: ./_board.js keepStated `takesBack`. Board QA rounds 11 and 15)
   const put = await patchMeeting(env.DB, id, (now) => { took = takenOff(rec, now, rec.found || rec.before); return took.next; }, { by, takesBack: rec.before?.minutes === 'approved' && !minutesHeld(rec.before) });
   const r = await afterTakenOff(env, rec, cur, put, took, { by, undo: true });
-  return { meeting: await getMeeting(env.DB, id), ...r };
+  // (the meeting as it is now, or as Undo's own write left it: deleted just after, or that read failing, Undo stands)
+  return { meeting: (await getMeeting(env.DB, id).catch(() => null)) || put, ...r };
 }
 
 /**
@@ -1255,7 +1269,9 @@ export async function secretarySends(env, id, file, w, { now = Date.now(), anywa
   // in leave no file on the meeting, and a database that didn't answer before that write changed nothing, said so (Board
   // QA round 14, Nov 24 2026: the file's row went in, a read after it failed, and the file stayed on the meeting as its
   // minutes, not read in, with "Something went wrong")
-  const { insert, drop, ...f } = await putFile(env, { ownerType: 'meeting', ownerId: id, file, kind: 'minutes', by, stage: true });
+  // (the meeting deleted since it was read a moment ago: said so, never "Save the meeting first". Board QA round 16)
+  const { insert, drop, ...f } = await putFile(env, { ownerType: 'meeting', ownerId: id, file, kind: 'minutes', by, stage: true })
+    .catch(async (err) => { throw err?.status === 404 && !(await getMeeting(env.DB, id)) ? meetingGoneNow() : err; });
   let r;
   try {
     r = await readMinutesInto(env, id, f.id, { by, now, anyway: true, staged: { file: f, insert, bytes: new Uint8Array(await file.arrayBuffer()) } });

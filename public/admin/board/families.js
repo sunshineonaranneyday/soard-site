@@ -28,7 +28,7 @@ import { criteriaOf, rubricOfSeason, fmtScore, TOTAL_MAX, TIERS } from '../scori
 import { nbw } from './costs.js';
 import { Blank } from './money.js';
 import { useKept, More } from './parts.js';
-import { Face, Score, asked, place, areaWords, byScore, day, read, cache, seasonsOf, Media } from './family-parts.js';
+import { Face, Score, asked, place, areaWords, byScore, day, cache, seasonsOf, Media, useLook, familyOf, TryAgain } from './family-parts.js';
 import { FamilyMap } from './family-map.js';
 import { STAGES, stageLabel, byStage, isFamily, stageKnown } from './stages.js';
 import { itemsOf, inSeason, sumLine, Track, LifeBoard, SeasonSwitch, StageChip, STAGE_SCHEME, Journey, toStep } from './lifecycle.js';
@@ -41,18 +41,17 @@ const external = (href) => /^\//.test(href);
 
 /**
  * Every family from application to reveal: a board, a list or the map, now or a season at a time. `lost`: the page's
- * makeovers part not read just now (JobTread's projects, or the reveals: ./unread.js failed(data, 'projects')): said in
- * its place, as Home, the meeting's item, Print and the slides say it, and no card says a reveal it doesn't know
- * (Board QA round 15: every card "Reveal date to come", with nothing said)
+ * makeovers part not read just now (JobTread's projects: ./unread.js failed(data, 'projects')): said in its place, as
+ * Home, the meeting's item, Print and the slides say it; `revealsLost`: the reveal days not read (round 16: a part of
+ * their own), every family drawn and that alone said; with either, no card says a reveal it doesn't know (Board QA
+ * round 15: every card "Reveal date to come", with nothing said). The families are read again with the page's reads
+ * (`again`, ./family-parts.js useLook); the scores not read (`unread.scores`) say so where they go, never "Not scored yet"
  */
-export function FamiliesPage({ view = 'board', open = '', projects = null, reveals = [], lost = false }) {
-  const [data, setData] = useState(cache.list);
-  const [err, setErr] = useState('');
-  useEffect(() => {
-    let live = true;
-    read('families').then((j) => { if (!live) return; if (!j.ok) { setErr(j.error); return; } cache.list = j; setData(j); });
-    return () => { live = false; };
-  }, []);
+export function FamiliesPage({ view = 'board', open = '', projects = null, reveals = [], again = 0, revealsLost = false, lost = false }) {
+  const { got: data, err: failed, retry } = useLook('families', again, { first: cache.list, keep: (j) => { cache.list = j; } });
+  const err = failed?.text || '';
+  const scoresLost = !!data?.unread?.scores;
+  const tagsLost = lost || revealsLost;
   const all = useMemo(() => itemsOf(data, projects), [data, projects]);
   // (a makeover with no application is in its season too: ../../../functions/api/_board-families.js makeoverSeason)
   const seasons = useMemo(() => seasonsOf([...(data?.families || []), ...(data?.makeovers || [])]), [data]);
@@ -72,7 +71,8 @@ export function FamiliesPage({ view = 'board', open = '', projects = null, revea
   // Who they are and how they're scored: families as families, community projects apart, how many ranked and in which tier
   const ranked = list.filter((f) => f.score?.ranked);
   const orgs = list.filter((f) => f.kind === 'organization').length;
-  const rankLine = [list.length - orgs ? plural(list.length - orgs, 'family', 'families') : '', orgs ? plural(orgs, 'community project') : '', ranked.length ? `${ranked.length} ranked` : '', ...TIERS.map((t) => { const k = ranked.filter((f) => f.score.tier === t.id).length; return k ? `${k} ${t.label}` : ''; })].filter(Boolean).join(' · ');
+  // (the scores not read: how many are ranked, and in which tier, isn't known, so not said: round 16)
+  const rankLine = [list.length - orgs ? plural(list.length - orgs, 'family', 'families') : '', orgs ? plural(orgs, 'community project') : '', ...(scoresLost ? [] : [ranked.length ? `${ranked.length} ranked` : '', ...TIERS.map((t) => { const k = ranked.filter((f) => f.score.tier === t.id).length; return k ? `${k} ${t.label}` : ''; })])].filter(Boolean).join(' · ');
   return html`<div class="bf">
     <a class="bp-back" href="#/">← Home</a>
     <header class="bp-pagehead">
@@ -83,16 +83,17 @@ export function FamiliesPage({ view = 'board', open = '', projects = null, revea
         <a href="#/families/map" aria-current=${view === 'map' ? 'true' : null}>Map</a>
       </div>
     </header>
-    ${err ? html`<p class="bf-err" role="alert">${err}</p>` : !data ? html`<p class="bp-muted">Opening the families…</p>` : html`
+    ${err ? html`<div role="alert"><p class="bf-err">${err}</p><p class="bp-btns bp-btns--tight"><${TryAgain} retry=${retry} /></p></div>` : !data ? html`<p class="bp-muted">Opening the families…</p>` : html`
       <div class="bf-filters">
         <${SeasonSwitch} seasons=${seasons} season=${shownSeason} setSeason=${(y) => { setSeason(y); setStage(null); }} />
       </div>
       <p class="bf-sum">${nbw(sumLine(list, shownSeason, app)) || 'Nobody here.'}</p>
-      <${Track} list=${list} application=${windowed} onStep=${view === 'board' ? toStep : view === 'list' ? (k) => setStage(k) : null} />
+      <${Track} list=${list} application=${windowed} onStep=${view === 'board' ? toStep : view === 'list' ? (k) => setStage(k) : null} jobsLost=${data.jobs === false} />
       ${!data.jobs ? html`<p class="lc-note" role="status" data-unread="projects">JobTread can’t be reached right now, so each family’s step is their application’s.</p>` : null}
       ${lost ? html`<${CouldntLoad} part="projects" cls="lc-note" />` : null}
-      ${view === 'map' ? html`<${FamilyMap} key="map" families=${families} boundary=${data.boundary} open=${open} tall=${true} scheme=${STAGE_SCHEME} level=${2} away=${list.filter((x) => !isFamily(x))} />`
-      : view === 'board' ? html`<${LifeBoard} key=${shownSeason} list=${list} application=${windowed} reveals=${reveals} revealsLost=${lost} />
+      ${revealsLost ? html`<${CouldntLoad} part="reveals" cls="lc-note" />` : null}
+      ${view === 'map' ? html`<${FamilyMap} key="map" families=${families} boundary=${data.boundary} open=${open} tall=${true} scheme=${STAGE_SCHEME} level=${2} away=${list.filter((x) => !isFamily(x))} again=${again} scoresLost=${scoresLost} />`
+      : view === 'board' ? html`<${LifeBoard} key=${shownSeason} list=${list} application=${windowed} reveals=${reveals} revealsLost=${tagsLost} />
         ${aside ? html`<p class="lc-note">${nbw(`${plural(aside, 'family', 'families')} not chosen or with no status ${aside === 1 ? 'isn’t' : 'aren’t'} on the board.`)} <a class="bp-link" href="#/families/list">See them in the list</a></p>` : null}`
       : html`
         <div class="bf-chips" role="group" aria-label="Step">
@@ -100,13 +101,14 @@ export function FamiliesPage({ view = 'board', open = '', projects = null, revea
           ${chips.map((k) => html`<button type="button" key=${k} aria-pressed=${stage === k} onClick=${() => setStage(stage === k ? null : k)}>${stageLabel(k)} <span>${list.filter((x) => x.stage === k).length}</span></button>`)}
         </div>
         ${rankLine ? html`<p class="bf-sum bf-rank">${nbw(rankLine)}</p>` : null}
+        ${scoresLost ? html`<${CouldntLoad} part="scores" cls="lc-note" />` : null}
         ${rows.length ? html`<ul class="bf-list">${rows.map((f) => {
           const job = !isFamily(f);
           const href = job ? f.page || '' : `#/families/${encodeURIComponent(f.id)}`;
           const inner = html`<${Face} f=${{ ...f, photo: f.card?.photo || f.photo }} size=${44} />
             <span class="bf-row__who"><strong>${(job ? f.card?.name : f.name) || 'A family'}</strong><span>${[asked(f), place(f)].filter(Boolean).join(' · ') || (job ? (f.revealYear ? `Revealed in ${f.revealYear}, no application in Board` : 'No application in Board') : '')}</span></span>
             <span class="bf-row__status"><${StageChip} f=${f} /><small>${nbw([f.season, f.applied ? `applied ${day(f.applied)}` : ''].filter(Boolean).join(' · '))}</small></span>
-            <span class="bf-row__score">${job ? null : html`<${Score} s=${f.score} />`}</span>`;
+            <span class="bf-row__score">${job ? null : html`<${Score} s=${f.score} lost=${scoresLost} />`}</span>`;
           return html`<li key=${f.id}>${href ? html`<a class="bf-row" href=${href} ...${external(href) ? { target: '_blank', rel: 'noopener' } : {}}>${inner}</a>` : html`<div class="bf-row">${inner}</div>`}</li>`;
         })}</ul>` : html`<p class="bp-muted">Nobody here.</p>`}`}
     `}
@@ -130,16 +132,13 @@ function Meanings({ crit }) {
 
 /**
  * One family: what they asked for, the facts their score rests on, and each scorer's card. `lost`: the makeovers part
- * not read just now (their reveal's day among it): said under their way, never a way drawn as if no day were set
+ * not read just now; `revealsLost`: the reveal days (their reveal's day among them): each said under their way, never a
+ * way drawn as if no day were set. Read again with the page's reads (`again`, ./family-parts.js useLook); their scores
+ * not read (`unread.scores`) say so where the score goes, never "Nobody has scored this family yet"
  */
-export function FamilyPage({ id, reveals = [], lost = false }) {
-  const [f, setF] = useState(cache.one.get(id) || null);
-  const [err, setErr] = useState(null);
-  useEffect(() => {
-    let live = true;
-    read(`family=${encodeURIComponent(id)}`).then((j) => { if (!live) return; if (!j.ok) { setErr({ text: j.error, gone: j.status === 404 }); return; } cache.one.set(id, j.family); setF(j.family); });
-    return () => { live = false; };
-  }, [id]);
+export function FamilyPage({ id, reveals = [], again = 0, revealsLost = false, lost = false }) {
+  const { got: f, err: failed, retry } = useLook(`family=${encodeURIComponent(id)}`, again, { first: cache.one.get(id) || null, keep: (x) => cache.one.set(id, x), take: familyOf });
+  const err = failed ? { text: failed.text, gone: failed.status === 404 } : null;
   // (the tab says what's open: a family's name, or that the link leads to none, as a dead meeting's or document's does)
   useEffect(() => { if (f) document.title = `${f.name} · SOARD Board`; else if (err) document.title = `${err.gone ? 'Family not found' : 'Makeovers'} · SOARD Board`; }, [f, err]);
   const back = html`<a class="bp-back" href="#/families">← Makeovers</a>`;
@@ -149,6 +148,7 @@ export function FamilyPage({ id, reveals = [], lost = false }) {
     return html`<div class="bf">${back}<div class="bp-card bp-empty bp-gap" role=${err.gone ? null : 'alert'}>
       <h1 class="bp-h2">${err.gone ? 'That family isn’t on the board page' : 'That family didn’t open'}</h1>
       <p class="bp-muted">${err.gone ? html`The link may be cut short or out of date. Every family is in <a class="bp-link" href="#/families">Makeovers</a>.` : err.text}</p>
+      ${err.gone ? null : html`<p class="bp-btns"><${TryAgain} retry=${retry} /></p>`}
     </div></div>`;
   }
   if (!f) return html`<div class="bf">${back}<p class="bp-muted">Opening…</p></div>`;
@@ -170,6 +170,7 @@ export function FamilyPage({ id, reveals = [], lost = false }) {
   const rubric = f.rubric || rubricOfSeason(f.season);
   const crit = criteriaOf(rubric);
   const cards = (f.cards || []).filter((c) => c.done > 0);
+  const scoresLost = !!f.unread?.scores;
   const avg = f.score?.criteria || {};
   const talk = new Set(f.score?.talk || []);
   return html`<div class="bf">
@@ -177,11 +178,12 @@ export function FamilyPage({ id, reveals = [], lost = false }) {
     <header class="bf-head">
       <${Face} f=${f} size=${72} />
       <div><h1 class="bp-h1">${f.name}</h1><p class="bf-head__meta"><${StageChip} f=${f} /> <span>${nbw([f.season ? `${f.season} season` : '', f.kind === 'organization' ? 'Community project' : ''].filter(Boolean).join(' · '))}</span>${f.page ? html` <a class="bp-link" href=${f.page} target="_blank" rel="noopener">Their page</a>` : null}</p></div>
-      <div class="bf-head__score"><${Score} s=${f.score} big=${true} /></div>
+      <div class="bf-head__score"><${Score} s=${f.score} big=${true} lost=${scoresLost} /></div>
     </header>
-    <${Journey} f=${f} reveals=${lost ? [] : reveals} known=${stageKnown(f, f.jobs)} />
+    <${Journey} f=${f} reveals=${lost || revealsLost ? [] : reveals} known=${stageKnown(f, f.jobs)} />
     ${stageKnown(f, f.jobs) ? null : html`<p class="lc-note" role="status" data-unread="projects">JobTread can’t be reached right now, so their step is their application’s.</p>`}
     ${lost ? html`<${CouldntLoad} part="projects" cls="lc-note" />` : null}
+    ${revealsLost ? html`<${CouldntLoad} part="reveals" cls="lc-note" />` : null}
     <${Media} f=${f} />
     <div class="bf-split">
       <section class="bp-card" aria-labelledby="bf-facts-h">
@@ -190,7 +192,7 @@ export function FamilyPage({ id, reveals = [], lost = false }) {
       </section>
       <section class="bp-card" aria-labelledby="bf-score-h">
         <h2 class="bp-h2" id="bf-score-h">The score</h2>
-        ${!cards.length ? html`<p class="bp-muted">Nobody has scored ${f.kind === 'organization' ? 'this application' : 'this family'} yet.</p>` : html`
+        ${scoresLost ? html`<${CouldntLoad} part="scores" />` : !cards.length ? html`<p class="bp-muted">Nobody has scored ${f.kind === 'organization' ? 'this application' : 'this family'} yet.</p>` : html`
           <p class="bf-score-line">${nbw(f.score?.ranked ? `${plural(f.score.count, 'scorer')} finished: the score is the average of their totals.` : `${f.score?.count || 0} of ${plural(f.score?.of || cards.length, 'scorer')} finished. It’s ranked once everyone scoring ${f.season || 'the season'} has.`)}</p>
           <div class="bf-cards-wrap"><table class="bp-table bf-cards">
             <thead><tr><th scope="col">Criterion</th>${f.score?.count ? html`<th scope="col" class="num">Average</th>` : null}${cards.map((c, i) => html`<th scope="col" class="num" key=${i} title=${c.name}>${String(c.name || '').split(/\s+/)[0]}${c.complete ? '' : html`<small> partway</small>`}</th>`)}</tr></thead>

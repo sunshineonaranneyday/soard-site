@@ -25,7 +25,7 @@ import { plural } from '../board-shared.js';
 import { fmtScore } from '../scoring-shared.js';
 import { viewerLink } from '../file-viewer.js';
 import { STATUS_COLOR, FAR_MILES, loadLeaflet, takeDown, dressMap, areaShape, closeRing, pinIcon, onPress, frameArea, wheelZoom, MapLegend } from '../family-map.js';
-import { Face, Status, Score, asked, place, areaWords, byScore, seasonsOf, openingSeason, read, cache, setOf, Video, Photos, mediaNote } from './family-parts.js';
+import { Face, Status, Score, asked, place, areaWords, byScore, seasonsOf, openingSeason, cache, setOf, Video, Photos, mediaNote, useLook, familyOf } from './family-parts.js';
 import { nbw } from './costs.js';
 
 const html = htm.bind(h);
@@ -61,17 +61,11 @@ export function seasonLine(list) {
  * A family in the list's place: what they sent, first. `level`: their name's heading, the next under the page's (an h2
  * under the Makeovers page's h1, an h3 in Home's Makeovers card under its h2), so headings go in order
  */
-function FamilyCard({ f, onBack, back, scheme = STATUS_SCHEME, level = 3 }) {
-  const [d, setD] = useState(cache.one.get(f.id) || null);
-  const [err, setErr] = useState('');
+function FamilyCard({ f, onBack, back, scheme = STATUS_SCHEME, level = 3, again = 0, scoresLost = false }) {
+  // (read again with the page's reads, as every read Makeovers makes for itself: ./family-parts.js useLook)
+  const { got: d, err: lookErr } = useLook(`family=${encodeURIComponent(f.id)}`, again, { first: cache.one.get(f.id) || null, keep: (x) => cache.one.set(f.id, x), take: familyOf });
+  const err = lookErr?.text || '';
   const head = useRef(null);
-  useEffect(() => {
-    let live = true;
-    setD(cache.one.get(f.id) || null);
-    setErr('');
-    read(`family=${encodeURIComponent(f.id)}`).then((j) => { if (!live) return; if (!j.ok) { setErr(j.error); return; } cache.one.set(f.id, j.family); setD(j.family); });
-    return () => { live = false; };
-  }, [f.id]);
   useEffect(() => { head.current?.focus({ preventScroll: true }); }, [f.id]);
   const m = d?.media;
   const set = setOf(m);
@@ -95,7 +89,7 @@ function FamilyCard({ f, onBack, back, scheme = STATUS_SCHEME, level = 3 }) {
     ${note ? html`<p class="bp-muted fm-card__note">${note}</p>` : m && !set.length ? html`<p class="bp-muted fm-card__note">No video or photos on file.</p>` : null}
     <dl class="fm-card__facts">
       ${facts.map(([k, v]) => html`<div key=${k}><dt>${k}</dt><dd>${nbw(v)}</dd></div>`)}
-      <div><dt>Score</dt><dd><${Score} s=${f.score} /></dd></div>
+      <div><dt>Score</dt><dd><${Score} s=${f.score} lost=${scoresLost} /></dd></div>
     </dl>
     <a class="fm-card__more" href=${`#/families/${encodeURIComponent(f.id)}`}>Everything about ${who}${ARROW}</a>
   </div>`;
@@ -133,7 +127,7 @@ export function awayLine(away, scheme = STATUS_SCHEME) {
  * `open`: a family to open with; `tall`: Families → Map's height, and the wheel zooms there; `level`: an open family's
  * name's heading (FamilyCard); `away`: the season's makeovers with no application, so no pin (said beside the key)
  */
-export function FamilyMap({ families, boundary, open = '', tall = false, scheme = STATUS_SCHEME, level = 3, away = [] }) {
+export function FamilyMap({ families, boundary, open = '', tall = false, scheme = STATUS_SCHEME, level = 3, away = [], again = 0, scoresLost = false }) {
   const box = useRef(null);
   const st = useRef({});
   const listEl = useRef(null);
@@ -294,7 +288,7 @@ export function FamilyMap({ families, boundary, open = '', tall = false, scheme 
       </div>` : null}
     </div>
     <aside class="fm-side" aria-label=${picked ? picked.name : 'Who’s on the map'}>
-      ${picked ? html`<${FamilyCard} key=${picked.id} f=${picked} onBack=${close} back=${plural(rows.length, 'family', 'families').replace(/^(\d+) /, 'All $1 ')} scheme=${scheme} level=${level} />` : html`
+      ${picked ? html`<${FamilyCard} key=${picked.id} f=${picked} onBack=${close} back=${plural(rows.length, 'family', 'families').replace(/^(\d+) /, 'All $1 ')} scheme=${scheme} level=${level} again=${again} scoresLost=${scoresLost} />` : html`
         ${listed.length ? html`<ul class=${`fm-list ${all ? 'is-all' : ''}`} ref=${listEl}>${listed.map((f) => html`<li key=${f.id}>
           <button type="button" class="fm-row" data-id=${f.id} onClick=${() => pick(f.id, true)} onMouseEnter=${() => lightPin(f.id, true)} onMouseLeave=${() => lightPin(f.id, false)} onFocus=${() => lightPin(f.id, true)} onBlur=${() => lightPin(f.id, false)}>
             <${Face} f=${f} size=${38} />

@@ -19,6 +19,8 @@
 
 import { h, htm, useState, useEffect, useRef, useMemo, useCallback } from './vendor.js';
 import { photoUrl, PHOTO_GOOD } from './team-shared.js';
+// (the box's buttons in the words the server's refusals name them with: Advisory Board QA round 28)
+import { ADD_BUTTONS as B, signInNotSent, ADD_REFUSED_THEN } from './advisory-words.js';
 
 const html = htm.bind(h);
 const API = '/api/advisory-applications-admin';
@@ -566,11 +568,11 @@ function AddDialog({ app, plan, shot, soft, boardEmails, busy, onAdd, onClose })
     const label = (x) => labelOf(x, all);
     // (one: the choice in the foot; several: each in the box with what it does, so however many and however long their
     // names, every one can be reached, on a phone too)
-    const pick = (key, cls, onClick, words, does) => html`<li key=${key}><button class=${`btn ${cls} ava-pick`} onClick=${onClick} aria-disabled=${wait} aria-describedby=${`ava-does-${key}`}>${busy ? 'Adding…' : words}</button><p id=${`ava-does-${key}`}>${firstUp(sentence(does))}</p></li>`;
+    const pick = (key, cls, onClick, words, does) => html`<li key=${key}><button class=${`btn ${cls} ava-pick`} onClick=${onClick} aria-disabled=${wait} aria-describedby=${`ava-does-${key}`}>${busy ? B.adding : words}</button><p id=${`ava-does-${key}`}>${firstUp(sentence(does))}</p></li>`;
     // (one found by the web address the name would get has another name: never "the same Jordan Ames")
     return html`<${Dialog} title=${many ? `Is ${app.name} one of these people?` : plan.byAddress ? `Is ${app.name} the same person as ${p.name}?` : `Is this the same ${app.name}?`} busy=${busy} onClose=${onClose} footer=${many ? cancel : html`${cancel}
-        <button class="btn btn-ghost" onClick=${press('new')} aria-disabled=${wait}>${busy ? 'Adding…' : 'A different person'}</button>
-        <button class="btn btn-primary" onClick=${press('same')} aria-disabled=${wait}>${busy ? 'Adding…' : 'The same person'}</button>`}>
+        <button class="btn btn-ghost" onClick=${press('new')} aria-disabled=${wait}>${busy ? B.adding : B.other}</button>
+        <button class="btn btn-primary" onClick=${press('same')} aria-disabled=${wait}>${busy ? B.adding : B.yes}</button>`}>
       ${testLine([...all.map(signInOf), email])}${statusLine}
       <p>${many ? (all.some((x) => x.addressOnly) ? `${all.length} people on People → Advisory could be them, by a name like this one or by the web address this name would get, so say who this is.` : `${all.length} people on People → Advisory have a name like this one, so say who this is.`) : plan.byAddress ? html`${p.name} on People → Advisory has the web address this name would get (${p.slug}). ${theirs}, so say who this is.` : html`Someone on People → Advisory has ${p.name === app.name ? 'this name' : 'a name like this one'}. ${theirs}, so say who this is.`}</p>
       <dl class="ava-compare">
@@ -579,7 +581,7 @@ function AddDialog({ app, plan, shot, soft, boardEmails, busy, onAdd, onClose })
       </dl>
       ${many ? html`<ul class="ava-picks">
           ${all.map((x) => pick(x.slug, 'btn-primary', press('same', x.slug), `It’s ${label(x)}`, sameParts(x)))}
-          ${pick('new', 'btn-ghost', press('new'), 'A different person', newParts())}
+          ${pick('new', 'btn-ghost', press('new'), B.other, newParts())}
         </ul>` : html`<ul>
           <li><strong>The same person</strong> ${sentence(sameParts())}</li>
           <li><strong>A different person</strong> ${sentence(newParts())}</li>
@@ -594,7 +596,7 @@ function AddDialog({ app, plan, shot, soft, boardEmails, busy, onAdd, onClose })
   if (plan.kind === 'same') {
     const parts = sameParts();
     return html`<${Dialog} title=${`Link ${app.name}`} busy=${busy} onClose=${onClose} footer=${html`${cancel}
-        <button class="btn btn-primary" onClick=${press('same')} aria-disabled=${wait}>${busy ? 'Linking…' : 'Link them'}</button>`}>
+        <button class="btn btn-primary" onClick=${press('same')} aria-disabled=${wait}>${busy ? B.linking : B.same}</button>`}>
       ${testLine([signInOf(p)])}${statusLine}
       <p>${p.name} is on People → Advisory${plan.why === 'email' ? ', with the same email' : ''}. This:</p>
       <ul>
@@ -609,7 +611,7 @@ function AddDialog({ app, plan, shot, soft, boardEmails, busy, onAdd, onClose })
   }
   // new
   return html`<${Dialog} title=${`Add ${app.name} to the Advisory Board`} busy=${busy} onClose=${onClose} footer=${html`${cancel}
-      <button class="btn btn-primary" onClick=${press('new')} aria-disabled=${wait}>${busy ? 'Adding…' : 'Add them'}</button>`}>
+      <button class="btn btn-primary" onClick=${press('new')} aria-disabled=${wait}>${busy ? B.adding : B.new}</button>`}>
     ${testLine([email])}${statusLine}
     <p>This:</p>
     <ul>
@@ -849,7 +851,9 @@ function Drawer({ id, statuses, kit, addToast, onClose, onPrev, onNext, onChange
   // same key, which never sends a second; its own no is said as one, with what to do: Advisory Board QA round 26)
   const welcomeWords = (w) => (!w ? '' : w.sent ? 'They’ve been emailed how to sign in.'
     : w.waiting && w.why === 'owed' ? 'Their sign-in email goes in a few minutes.'
-    : w.refused ? 'The email service refused their sign-in email, so it didn’t go. Check their email on their People page, then press Send the sign-in email on their row under Run it → Members.'
+    // (from why, in the words every press of one says it in: the site's email not set up is said as that, with no button to
+    // press that would only be refused again: ./advisory-words.js signInNotSent, Advisory Board QA round 28)
+    : w.refused ? signInNotSent({ their: true, setup: !!w.setup, then: ADD_REFUSED_THEN })
     // (one tried a day ago whose answer was lost: it may have gone, and the site never sends it again by itself)
     : w.unsure ? 'Their sign-in email may not have gone, and the site won’t send it again by itself. Their row under Run it → Members can send it again.'
     : w.waiting && w.why === 'send' ? 'Their sign-in email didn’t go just now. The site sends it again in a few minutes.'

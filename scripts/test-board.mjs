@@ -349,7 +349,8 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(500); res.end(String(err));
   }
 });
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
+// (PORT=<n>: a port of its own, as the round scripts take one; none, any free one)
+await new Promise((r) => server.listen(Number(process.env.PORT ?? 0), '127.0.0.1', r));
 const SITE = `http://localhost:${server.address().port}`;
 
 // No --disable-frame-rate-limit: in headless Chrome it stops all drawing once a view transition starts (the board
