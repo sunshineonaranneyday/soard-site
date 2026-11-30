@@ -239,6 +239,10 @@ PUBLIC_GET_ROUTES.push('/api/books-callback');
 // SOARD's team in JobTread; rate limited below
 PUBLIC_GET_ROUTES.push('/api/jobtread-callback');
 
+// Sunny & Ranney's opening hours as Google has them, for /sunny-and-ranney/ (store-hours.js): the store's public
+// listing only, cached at the edge, never a call to Google
+PUBLIC_GET_ROUTES.push('/api/store-hours');
+
 // ─── Rate Limiting ──────────────────────────────────────────────────
 // Each limited route allows 5 calls per address (clientIp: IPv6 by its /64)
 // per 60 seconds. The in-memory count is a cheap first filter that only sees
