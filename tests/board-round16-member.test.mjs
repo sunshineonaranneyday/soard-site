@@ -319,7 +319,9 @@ test('r16 3: Makeovers and a family’s page say a look’s words and offer Try 
     const one = await draw(h(FamilyPage, { id: 'acctIris01', again: 1 }));
     for (const [name, r] of [['list', list], ['family', one]]) {
       assert.ok(!SAVE_WORDS.test(words(r)), `${name}: ${words(r)}`);
-      assert.match(words(r), /The makeovers couldn’t load just now\. Reload in a moment\./, name);
+      /* r16: beside Try again the words end at what happened, the button doing the rest (round 16 polish) */
+      assert.match(words(r), /The makeovers couldn’t load just now\./, name);
+      assert.ok(!/Reload in a moment/.test(words(r)), `${name}: never “Reload in a moment.” beside Try again`);
       assert.ok(all(r, (e) => e.localName === 'button' && words(e) === 'Try again').length === 1, `${name}: Try again offered`);
     }
     assert.match(words(one), /That family didn’t open/);

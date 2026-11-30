@@ -55,7 +55,7 @@ import { MakeoversCard, itemsOf } from './lifecycle.js';
 import { read as readFamilies, cache as familyCache } from './family-parts.js';
 import { useCashNow, cashKnown, budgetKnown, useBudget, liveCash, Both, compact, shortAsOf, pctOf, andText, moneyTiles, fromBooks, monthsPhrase, paceText, paceOf, monthSoFar, mixOf, RevenueMix, MixHead, mixLeftOut, storeOf, StoreFigures, StoreTable, budgetDue, budgetMonthsText as budgetMonths, stepText, useChangeAs, changeIn, overIn, yearFigures, inKindWords, budgetName, Blank, cashLines, lessWritten, nonCashName, nonCashOf, ioOf, throughWords, wentParts, budgetHeading } from './money.js';
 import { figureTiles, moneyFigures, giftWho, giftAbout, giftKind, moneyTileId } from './figures.js';
-import { failed, CouldntLoad, UNREAD_WORDS, unreadWords, emptyRead, lostOn, routeName, liveLost, liveBeside, forYou } from './unread.js';
+import { failed, CouldntLoad, UNREAD_WORDS, unreadWords, emptyRead, lostOn, routeName, liveLost, liveBeside, forYou, beforeTryAgain } from './unread.js';
 
 const html = htm.bind(h);
 const API = '/api/board-portal';
@@ -689,7 +689,7 @@ function App() {
       <h1>${fail.status === 403 ? 'This page is for SOARD’s board' : 'The board page didn’t open'}</h1>
       <p>${fail.status === 403
         ? 'It opens for the email address SOARD has on file for each board member. If that should be you, reply to any board email and we’ll check the address we have.'
-        : fail.error}</p>
+        : beforeTryAgain(fail.error)}</p>
       <p class="bp-btns bp-btns--center">${staff ? html`<a class="bp-btn bp-btn--primary" href="/admin/">Go to the admin</a>` : null}<button type="button" class="bp-btn" onClick=${load}>Try again</button><a class="bp-btn bp-btn--quiet" href="/cdn-cgi/access/logout">Sign out</a></p>
     </div>`;
   }
@@ -824,6 +824,12 @@ function Spark({ rows }) {
  * Four numbers a board member wants first: the money against its budget, and the makeovers. `variant` 'fin':
  * Financials' own, the year's net in the makeovers' place, the cash's year drawn under it, each to its card below
  */
+/**
+ * A tile's note under its figure ("Next reveal Dec 8", "▲ $35K from a year ago"). One that says a part couldn't load
+ * (`noteUnread`) comes after the tile's counts, never between them (Board QA round 16 polish: "The reveal days couldn't
+ * load" sat between "1 in build · 1 in design" and "1 more awaiting funding")
+ */
+const tileNote = (t) => (t.note ? html`<span class=${`bp-fig__note ${t.tone ? `is-${t.tone}` : ''}`} data-unread=${t.noteUnread || null}>${t.noteUnread ? t.note : nbw(t.note)}</span>` : null);
 function Figures({ data, variant = 'home' }) {
   // (the tiles' words, and each figure in them as it's written, are ./figures.js figureTiles': the search finds them by
   // the same, so every figure here is found)
@@ -846,8 +852,9 @@ function Figures({ data, variant = 'home' }) {
       ${t.spark ? html`<${Spark} rows=${t.spark} />` : null}
       ${t.meter ? html`<${Meter} x=${t.meter} />` : null}
       <span class="bp-fig__sub">${nbw(t.sub)}</span>
-      ${t.note ? html`<span class=${`bp-fig__note ${t.tone ? `is-${t.tone}` : ''}`} data-unread=${t.noteUnread || null}>${t.noteUnread ? t.note : nbw(t.note)}</span>` : null}
+      ${t.noteUnread ? null : tileNote(t)}
       ${t.aside ? html`<span class="bp-fig__note">${nbw(t.aside)}</span>` : null}
+      ${t.noteUnread ? tileNote(t) : null}
     </a>
   </li>`))}</ul>`;
 }
@@ -1858,7 +1865,7 @@ function MotionBox({ m, it, ctx, onDraft, handle }) {
   };
   // Said quietly as it goes; only a failure is announced
   const status = st === 'saving' ? 'Saving…' : st === 'waiting' ? 'Saving in a moment' : st === 'choose' ? 'Waiting for your choice' : st === 'saved' ? (sent.current ? 'Saved' : 'Taken off') : st
-    ? html`<span class="bp-rp__err" role="alert">The motion isn’t saved: ${st} <button type="button" class="bp-linkbtn" onClick=${save}>Try again</button></span>` : '';
+    ? html`<span class="bp-rp__err" role="alert">The motion isn’t saved: ${beforeTryAgain(st)} <button type="button" class="bp-linkbtn" onClick=${save}>Try again</button></span>` : '';
   // (who changed it isn't kept with a motion, so it's never said to be someone else: it may be them, in another tab)
   const choice = clash ? html`<div class="bp-rp__clash bp-rp__motion-clash" role="alert">
     <p><strong>The motion was changed somewhere else</strong> while you were writing: in another tab, on another device or by someone else. Which one should the board vote on?</p>

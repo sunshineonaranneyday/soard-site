@@ -190,6 +190,17 @@ for (const width of [1280, 390]) {
     const page = await open(width);
     const w = await waiting(page);
     await page.screenshot({ path: join(OUT, `6-waiting-${width}.png`), fullPage: true });
+    // (round 16 polish: notes stacked under Waiting on you, and in every list of them on Run it, apart by the card's
+    // rhythm, measured: the space between one note's box and the next, never a line's width)
+    const gaps = await page.evaluate(() => [...document.querySelectorAll('.ar-unsure, .ar-sendlist')].filter((l) => l.checkVisibility()).flatMap((l) => {
+      const notes = [...l.querySelectorAll(':scope > li > .ar-note')].filter((n) => n.checkVisibility()).map((n) => n.getBoundingClientRect());
+      return notes.slice(1).map((r, i) => Math.round(r.top - notes[i].bottom));
+    }));
+    ok(gaps.length > 0 && gaps.every((g) => g >= 8), `${width}, polish: stacked notes stand at least 8px apart (${JSON.stringify(gaps)})`);
+    {
+      const card = await page.evaluateHandle(() => [...document.querySelectorAll('.ar-card')].find((c) => c.querySelector('h3')?.textContent.startsWith('Waiting on you')));
+      await card.asElement()?.screenshot({ path: join(OUT, `6-waiting-card-${width}.png`) }).catch(() => {});
+    }
     ok(w.lines.some((l) => l.text === `The update on Pat Waitintro${W} to Bo may not have gone. Send it again?` && l.seen && l.button === 'Send it again'), `${width}, 6: the introduction's line is under Waiting on you, seen, with Send it again (${JSON.stringify(w.lines)})`);
     ok(w.lines.some((l) => l.text === `The update on “A backyard dinner ${W}”: The email service refused the email to Rex, so it didn’t go. Check their email on People.` && l.seen), `${width}, 1 and 6: the fundraiser's refusal is there in the press's words`);
     ok(w.count === 2 && w.lines.length === 2, `${width}, 6: and counted there (${w.count}, ${w.lines.length} lines)`);

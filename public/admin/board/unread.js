@@ -131,6 +131,9 @@ export const UNREAD_PLACE = {
   'prior:since': 'The last meeting couldn’t load just now, so what’s happened since isn’t shown here. Reload in a moment.',
   // (the makeovers' track, the steps only JobTread says, awaiting funding to build: Board QA round 16)
   'projects:steps': 'JobTread’s steps couldn’t load just now.',
+  // (where the families are drawn, the page's own read of JobTread's projects failing while theirs read it: their cards
+  // their own, as ./lifecycle.js JobsNote says; Board QA round 16 polish)
+  'projects:cards': 'JobTread’s list of the makeovers couldn’t load just now, so each card shows the family’s own name and photo, and no reveal day.',
   // (What makeovers cost's sentence, who the money starts: it rests on the order the families would be funded in)
   'scores:order': 'The scores couldn’t load just now, so who the money starts, and in what order, isn’t said here. Reload in a moment.',
   'applicants:order': 'The families’ applications couldn’t load just now, so who the money starts isn’t said here. Reload in a moment.',
@@ -159,6 +162,12 @@ export function forYou(data, { seat = '', canFix = false, member = false } = {},
   ].filter(Boolean).map((x) => ({ of: '', ...x }));
   return { lost, count: lost.length ? 0 : listed };
 }
+/**
+ * Words said beside a Try again button: the sentence that asks to reload or try again in a moment is the button's to say,
+ * so the words end at what happened ("…couldn't load just now.", "…so nothing was changed."). Where there's no button,
+ * the words stay whole (Board QA round 16 polish: "Reload in a moment." beside Try again)
+ */
+export const beforeTryAgain = (text) => String(text ?? '').replace(/\s*(?:Please try again in a moment|Try again in a moment|Reload in a moment|Please try again)\.\s*$/i, '').trim();
 /** The words for a part that failed, in its place: plain, said once to a screen reader as it appears */
 export const CouldntLoad = ({ part, of = '', cls = '' }) => html`<p class=${`bp-unloaded ${cls}`} role="status" data-unread=${part}>${unreadWords(part, of)}</p>`;
 const sizeOf = (x) => (Array.isArray(x) || typeof x === 'string' ? x.length : x instanceof Map || x instanceof Set ? x.size : typeof x === 'number' ? x : x && typeof x === 'object' ? Object.keys(x).length : x ? 1 : 0);

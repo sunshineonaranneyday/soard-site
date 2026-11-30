@@ -335,7 +335,10 @@ test('r16 B: Home’s Makeovers card with JobTread’s projects not read is draw
       assert.ok(all(root, (e) => /\blc-board\b/.test(e.getAttribute('class') || '')).length === 1, `${name}: the board is drawn: ${t.slice(0, 300)}`);
       assert.match(t, /Iris Example/, `${name}: the families, from their own read`);
       assert.ok(t.includes('JobTread can’t be reached right now, so each family’s step is their application’s.'), `${name}: Makeovers’ own words`);
-      assert.ok(said.some(([p, x]) => p === 'projects' && x === unread.UNREAD_WORDS.projects), `${name}: ${JSON.stringify(said)}`);
+      /* r16: where the families are drawn, only Makeovers' JobTread sentence, the projects part's words in its place, never
+         "The makeovers couldn't load" over them (round 16 polish) */
+      assert.ok(!said.some(([p, x]) => x === unread.UNREAD_WORDS.projects), `${name}: ${JSON.stringify(said)}`);
+      assert.ok(said.some(([p, x]) => p === 'projects' && x === 'JobTread can’t be reached right now, so each family’s step is their application’s.'), `${name}: ${JSON.stringify(said)}`);
       assert.ok(said.some(([p, x]) => p === 'projects' && x === unread.unreadWords('projects', 'steps')), `${name}: JobTread’s steps said, never counted: ${JSON.stringify(said)}`);
       // never a JobTread step counted from a read that failed
       assert.ok(!/\b0\s+(Awaiting funding|Design|Approval|Mobilization|Build)\b/.test(t), `${name}: ${t.slice(0, 400)}`);

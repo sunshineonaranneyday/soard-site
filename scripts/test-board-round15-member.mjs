@@ -662,7 +662,9 @@ try {
       for (const [who, w] of WIDTHS) {
         /* r16: the reveal days are their own part (Board QA round 16, finding 5): the reveals not read say the reveal days
            couldn't load, never the makeovers */
-        await compare(`r1-${read}`, { who, w, hash: '#/families', read: READS[read], part: read === 'reveals' ? 'reveals' : 'projects', words: read === 'reveals' ? WORDS.reveals : WORDS.projects, place: '.bf',
+        /* r16: with the page's own read of JobTread's projects not read (the families' read JobTread), Makeovers draws every
+           family and says each card is the family's own, never "The makeovers couldn't load" over them (round 16 polish) */
+        await compare(`r1-${read}`, { who, w, hash: '#/families', read: READS[read], part: read === 'reveals' ? 'reveals' : 'projects', words: read === 'reveals' ? WORDS.reveals : PLACE['projects:cards'], place: '.bf',
           // (what goes: the reveals on the cards; with the projects, the kid pages' names and photos the cards had)
           gone: (l) => /^Reveal /.test(l) || (read === 'projects' && /^(Maya|Leo|M|L|Someone Else|SE)$/.test(l)),
           gained: (l) => read === 'projects' && /^(Maya Example|ME|Leo Example)$/.test(l),

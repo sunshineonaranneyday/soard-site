@@ -96,7 +96,9 @@ test('r15 1: the Makeovers board passes the makeovers’ flag to every card, and
   assert.match(page, /<\$\{FamilyPage\}[^`]*lost=\$\{failed\(ctx\.data, 'projects'\)\}/);
   const fams = src('public/admin/board/families.js');
   assert.match(fams, /export function FamiliesPage\(\{[^}]*lost = false \}\)/);
-  assert.match(fams, /\$\{lost \? html`<\$\{CouldntLoad\} part="projects"/);
+  /* r16: where the families are drawn, the projects part says Makeovers' JobTread sentence in its place, or (the page's
+     read alone not read) that each card is the family's own: ./lifecycle.js JobsNote, round 16 polish */
+  assert.match(fams, /<\$\{JobsNote\} jobs=\$\{data\.jobs\} lost=\$\{lost\} \/>/);
   /* r16: the reveal days are their own part (Board QA round 16, finding 5): the cards say no day with the makeovers or
      the reveal days not read, either one */
   assert.match(fams, /const tagsLost = lost \|\| revealsLost;/);

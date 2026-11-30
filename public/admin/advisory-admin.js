@@ -1178,8 +1178,12 @@ textarea.ar-input { resize: vertical; }
 .ar-goal__w { flex: 1 1 200px; min-width: 0; }
 .ar-plain { margin: 3px 0 0; padding-left: 18px; }
 .ar-note { padding: 7px 11px; border-radius: 9px; background: var(--ar-warn-bg); color: var(--ar-warn); font-size: 0.93em; }
-/* An email that may not have gone, with Send it again beside it (or under it on a phone) */
+/* An email that may not have gone, with Send it again beside it (or under it on a phone). Notes stacked in a list are
+   apart by the card's own rhythm, never a line's width (Board QA round 16 polish: Waiting on you's nearly touched) */
 .ar-unsure { margin-bottom: 8px; }
+.ar-unsure, .ar-sendlist { gap: 8px; }
+.ar-unsure > li + li, .ar-sendlist > li + li { border-top: none; }
+.ar-sendlist:not(:last-child) { margin-bottom: 8px; }
 .ar-unsure__n { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; }
 .ar-money { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .ar-money li { display: flex; justify-content: space-between; gap: 12px; }

@@ -28,7 +28,7 @@ import { useKept } from './parts.js';
 import { plural, initialsOf } from '../board-shared.js';
 import { sized, revealTag, cardId } from './kanban.js';
 import { Face, asked, cache, seasonsOf, day, byScore, useLook, TryAgain } from './family-parts.js';
-import { CouldntLoad, unreadWords } from './unread.js';
+import { CouldntLoad, unreadWords, beforeTryAgain } from './unread.js';
 import { FamilyMap } from './family-map.js';
 import { nbw } from './costs.js';
 import { STAGES, PHASES, STAGE_KEYS, STAGE_OF_JOB, stageInfo, stageLabel, phaseOf, keyOf, colorOf, inMotion, countsOf, phaseCount, shownStages, trackStages, windowWords, byStage, isFamily, UNDERWAY } from './stages.js';
@@ -263,17 +263,29 @@ export function MakeoversCard({ n, again = 0, revealsLost = false, lost = false 
         <button type="button" aria-pressed=${view === 'map'} onClick=${() => setView('map')}>Map</button>
       </div>
     </div>
-    ${err ? html`<div role="alert"><p class="bf-err">${err}${lost ? '' : ' The makeovers from JobTread are below.'}</p><p class="bp-btns bp-btns--tight"><${TryAgain} retry=${retry} /></p></div>` : null}
+    ${err ? html`<div role="alert"><p class="bf-err">${beforeTryAgain(err)}${lost ? '' : ' The makeovers from JobTread are below.'}</p><p class="bp-btns bp-btns--tight"><${TryAgain} retry=${retry} /></p></div>` : null}
     ${fam ? html`<p class="lc-sum">${nbw(sumLine(list, season, app)) || 'Nobody here.'}</p>` : err ? null : html`<p class="lc-sum">${nbw('Opening the families…')}</p>`}
     ${fam ? html`<${Track} list=${list} application=${season === 'now' || season === app?.year ? app : null} onStep=${view === 'board' ? toStep : null} jobsLost=${fam.jobs === false} />` : null}
-    ${fam && !fam.jobs ? html`<p class="lc-note" role="status" data-unread="projects">JobTread can’t be reached right now, so each family’s step is their application’s.</p>` : null}
-    ${lost ? html`<${CouldntLoad} part="projects" cls="lc-note" />` : null}
+    ${fam ? html`<${JobsNote} jobs=${fam.jobs} lost=${lost} />` : lost && err ? html`<${CouldntLoad} part="projects" cls="lc-note" />` : null}
     ${revealsLost ? html`<${CouldntLoad} part="reveals" cls="lc-note" />` : null}
     ${view === 'map' && fam
       ? html`<${FamilyMap} key="lc-map" families=${families} boundary=${fam.boundary} scheme=${STAGE_SCHEME} away=${away} again=${again} scoresLost=${!!fam.unread?.scores} />`
       // (nothing read to draw yet: no board, never "Nobody here" over the families still on their way or not read)
       : fam || !lost ? html`<${LifeBoard} key=${`${fam ? 'all' : 'jobs'}-${season}`} list=${list} application=${season === 'now' || season === app?.year ? app : null} reveals=${n.reveals || []} revealsLost=${revealsLost || lost} limit=${true} />` : null}
   </section>`;
+}
+
+/**
+ * What Makeovers and Home's card say of JobTread not read, in one place, where the families are drawn: each at their
+ * application's step (the families' own read of JobTread failed, `jobs` false), only that, in Makeovers' words, the
+ * projects part's words in its place, never "The makeovers couldn't load" over the families drawn just below it; the
+ * page's own read of the projects failing while theirs read JobTread (`lost`), that each card is the family's own, with no
+ * reveal day. Board QA round 16 polish. ("The makeovers couldn't load" stays where nothing is drawn: the meeting's item,
+ * Print and the screen)
+ */
+export function JobsNote({ jobs, lost = false }) {
+  if (!jobs) return html`<p class="lc-note" role="status" data-unread="projects">JobTread can’t be reached right now, so each family’s step is their application’s.</p>`;
+  return lost ? html`<${CouldntLoad} part="projects" of="cards" cls="lc-note" />` : null;
 }
 
 /**
