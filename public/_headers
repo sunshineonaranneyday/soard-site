@@ -166,6 +166,13 @@
 /*.webmanifest
   Cache-Control: public, max-age=86400
 
+## SOARD's numbers for the family's other sites (src/pages/stats.json.ts): any site may read them,
+## and a reader sees a new build's numbers within five minutes.
+/stats.json
+  Access-Control-Allow-Origin: *
+  Cache-Control: public, max-age=300
+  X-Robots-Tag: noindex
+
 ## LLM-friendly files
 /llms.txt
   Content-Type: text/plain; charset=utf-8
