@@ -89,3 +89,22 @@ test('partners: no category is no category (not Build)', () => {
   assert.match(block.slice(0, 900), /\(v\) => Array\.isArray\(v\) \? v : \(v \? \[v\] : \[\]\)/);
   assert.match(block.slice(0, 900), /\.default\(\[\]\)/);
 });
+
+test('/stats.json gives other sites the same counts as the home page\'s numbers row, and any site may read it', async () => {
+  // Dec 1 2026 (Peter: "the stats on the page should match from the sunshine on a ranney day repo/website", then
+  // "no patches, no guessing"): theranneysunfiltered.com and sunnyandranney.com read these instead of keeping their own
+  globalThis.__stats = { totalRooms: 303, totalKids: 213, years: 14, inWorksKids: 5, roomsByType: {}, communityProjects: 9 };
+  const m = await tsModule('src/pages/stats.json.ts', (s) => s.replace(/import \{[^}]*\} from ['"]\.\.\/utils\/stats['"];?/, 'const getSiteStats = async () => globalThis.__stats;'));
+  const res = await m.GET();
+  assert.match(res.headers.get('content-type'), /^application\/json/);
+  const body = await res.json();
+  assert.deepEqual({ ...body, builtAt: undefined }, { roomMakeovers: 303, childrenServed: 213, yearsOfImpact: 14, builtAt: undefined });
+  assert.ok(!Number.isNaN(Date.parse(body.builtAt)));
+  const home = readFileSync('src/pages/index.astro', 'utf8');
+  assert.match(home, /totalRooms: computed\.totalRooms/, 'the home page shows getSiteStats()\'s totalRooms too');
+  assert.match(home, /totalKids: computed\.totalKids/);
+  const headers = readFileSync('public/_headers', 'utf8');
+  const block = headers.slice(headers.indexOf('\n/stats.json\n'), headers.indexOf('\n\n', headers.indexOf('\n/stats.json\n')));
+  assert.match(block, /Access-Control-Allow-Origin: \*/);
+  assert.match(block, /Cache-Control: public, max-age=300/);
+});
