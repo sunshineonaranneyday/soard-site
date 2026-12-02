@@ -1,5 +1,6 @@
 /**
- * Ramp bills held for the vendor's W-9 and insurance (functions/api/_ramp.js)
+ * Ramp bills to a vendor whose W-9 or insurance isn't current: listed, never held (functions/api/_ramp.js)
+ * (Peter, Dec 2 2026: "in ramp payments keep unscheduling that were approved and scheduled", then "Stop holding Ramp bills")
  * Run: node --test tests/
  */
 import { test, beforeEach, after } from 'node:test';
@@ -10,11 +11,11 @@ import { writeSlackConfig } from '../functions/api/_broadcast-notify.js';
 import { ensureSpendSchema } from '../functions/api/_spend.js';
 import { ensureBillPaySchema, releaseVendorHolds } from '../functions/api/_bill-pay.js';
 import { jtSetup, ensureVendorSchema, vendorsThatNeedDocs, maybeRunVendors } from '../functions/api/_vendors.js';
-import { matchRampBill, runRamp, maybeRunRamp, rampView, ensureRampSchema, forgetRampToken, WATCH_MS, RAMP_BASE } from '../functions/api/_ramp.js';
+import { matchRampBill, runRamp, maybeRunRamp, rampView, ensureRampSchema, forgetRampToken, RAMP_BASE } from '../functions/api/_ramp.js';
 
 const NOW = Date.parse('2026-10-29T15:00:00Z');
 const MIN = 60e3;
-const LATER = NOW + WATCH_MS + MIN;   // the watching day is over
+const HOUR = 60 * MIN;
 const TKO = 'ACC-TKO';
 const DEPOT = 'ACC-DEPOT';
 
@@ -29,12 +30,12 @@ const fresh = () => ({
     [DEPOT]: { name: 'Home Depot', email: 'pro@depot.example', values: {} },
   },
   comments: [], pinned: [], emails: [], slack: [],
-  bills: [], holds: [], releases: [], tokens: 0, holdFails: false, releaseStatus: 'PAYMENT_SCHEDULED', tokenStatus: 200,
+  bills: [], writes: [], tokens: 0, tokenStatus: 200,
 });
-const rampBill = (o) => ({ id: 'RB1', vendor: 'TKO Plumbing', cents: 185000, invoice: 'INV-77', status: 'AWAITING_PAYMENT', ...o });
+const rampBill = (o) => ({ id: 'RB1', vendor: 'TKO Plumbing', cents: 185000, invoice: 'INV-77', status: 'PAYMENT_SCHEDULED', issued: '2026-10-20T00:00:00+00:00', ...o });
 const apiBill = (b) => ({
   id: b.id, vendor: { name: b.vendor }, amount: { amount: b.cents, currency_code: 'USD', minor_unit_conversion_rate: 100 },
-  invoice_number: b.invoice, status: b.paid ? 'PAID' : 'OPEN', status_summary: b.status, archived_at: null,
+  invoice_number: b.invoice, issued_at: b.issued, status: b.paid ? 'PAID' : 'OPEN', status_summary: b.status, archived_at: null,
 });
 
 function accountOf(id) {
@@ -57,7 +58,7 @@ globalThis.fetch = async (input, init = {}) => {
       world.tokens++;
       assert.equal(init.headers.Authorization, `Basic ${btoa('ramp-id:ramp-secret')}`);
       assert.match(init.body, /grant_type=client_credentials/);
-      assert.match(decodeURIComponent(init.body.replace(/\+/g, ' ')), /scope=bills:read bills:write/);
+      assert.match(decodeURIComponent(init.body.replace(/\+/g, ' ')), /scope=bills:read$/, 'read only: the site never changes a Ramp bill');
       if (world.tokenStatus !== 200) return new Response('{"error":"invalid_client"}', { status: world.tokenStatus });
       return Response.json({ access_token: 'tok', expires_in: 864000 });
     }
@@ -66,19 +67,8 @@ globalThis.fetch = async (input, init = {}) => {
       assert.equal(url.searchParams.get('payment_status'), 'OPEN');
       return Response.json({ data: world.bills.map(apiBill), page: { next: null } });
     }
-    const m = p.match(/^\/bills\/([^/]+)\/(hold|release)$/);
-    if (m && init.method === 'POST') {
-      const b = world.bills.find((x) => x.id === m[1]);
-      if (m[2] === 'hold') {
-        if (world.holdFails) return new Response('{"error":"not allowed"}', { status: 400 });
-        world.holds.push({ id: m[1], ...JSON.parse(init.body) });
-        b.status = 'ON_HOLD';
-      } else {
-        world.releases.push(m[1]);
-        b.status = world.releaseStatus;
-      }
-      return Response.json(apiBill(b));
-    }
+    // Nothing the site does may change a bill in Ramp: a hold takes an approved payment off Ramp's schedule
+    if ((init.method || 'GET') !== 'GET') { world.writes.push(`${init.method} ${p}`); return new Response('{"error":"no"}', { status: 400 }); }
     throw new Error(`Ramp doesn't know ${p}`);
   }
   if (url.host === 'api.jobtread.com') {
@@ -156,156 +146,131 @@ test('a Ramp bill finds its JobTread vendor: the copy of the bill, the vendor al
   assert.equal(matchRampBill({ vendor: 'Nobody Known', cents: 5, invoice: null }, jt, vendors), null);
 });
 
-// ─── The watching day ───────────────────────────────────────────────
+// ─── Listed, never held ─────────────────────────────────────────────
 
-test('the first day connected nothing is held or emailed: the Finance channel gets the list once, with when holds start', async () => {
-  world.bills = [rampBill(), rampBill({ id: 'RB2', vendor: 'Home Depot', cents: 4210, invoice: null })];
-  world.vendors[DEPOT].values[fieldId('Documents')] = 'Not needed';
-  let r = await runRamp(env, { now: NOW });
-  assert.equal(r.open, 2);
-  assert.equal(r.watching, 1);
-  assert.equal(world.holds.length, 0);
-  assert.equal(world.emails.length, 0);
-  assert.equal((await row('RB1')).state, 'watch');
-  assert.equal((await row('RB1')).reason, 'Waiting on TKO Plumbing for a W-9 and a current certificate of insurance (no general liability insurance, no workers’ compensation insurance)');
-  assert.equal((await row('RB1')).jt_bill_id, 'JTB1');
-  assert.equal((await row('RB2')).state, 'clear', 'a vendor set to Not needed is never held');
+test('a scheduled Ramp bill to a vendor without papers stays scheduled: listed in Bills, the Finance channel told once, nothing sent to Ramp', async () => {
+  world.bills = [rampBill()];
+  const r = await runRamp(env, { now: NOW });
+  assert.equal(r.open, 1);
+  assert.equal(r.missing, 1);
+  assert.deepEqual(world.writes, [], 'no hold, no release, nothing written to Ramp');
+  assert.equal(world.bills[0].status, 'PAYMENT_SCHEDULED');
+  assert.equal(world.emails.length, 0, 'no “a payment is waiting” email: nothing is waiting');
+  assert.equal(world.comments.filter((c) => c.targetId === 'JTB1').length, 0, 'no “held in Ramp” note on the JobTread bill');
+  const h = await row('RB1');
+  assert.equal(h.state, 'missing');
+  assert.equal(h.reason, 'No W-9, no general liability insurance, no workers’ compensation insurance');
+  assert.equal(h.jt_bill_id, 'JTB1');
+  assert.equal(h.issued_at, '2026-10-20');
   assert.equal(world.slack.length, 1);
-  assert.match(slackText(), /1 bill go on hold/);
-  assert.match(slackText(), /TKO Plumbing: \$1,850/);
-  assert.match(slackText(), /Not needed/);
+  assert.match(slackText(), /TKO Plumbing: a Ramp bill without current papers/);
+  assert.match(slackText(), /doesn’t hold Ramp bills, so Ramp pays it once approved and scheduled/);
+  assert.doesNotMatch(slackText(), /on hold|emailed/i);
+
+  // The next runs (and the hourly read) leave it be: one card, still nothing to Ramp
   await runRamp(env, { now: NOW + 15 * MIN });
-  assert.equal(world.slack.length, 1, 'the list goes out once');
+  await runRamp(env, { now: NOW + 2 * HOUR });
+  assert.equal(world.slack.length, 1);
+  assert.deepEqual(world.writes, []);
   assert.equal(world.tokens, 1, 'one token, kept between calls');
 
   const v = await rampView(env);
   assert.equal(v.connected, true);
-  assert.equal(v.watch.length, 1);
-  assert.equal(Date.parse(v.startsAt), NOW + WATCH_MS);
+  assert.equal(v.missing.length, 1);
+  assert.equal(v.missing[0].status, 'PAYMENT_SCHEDULED');
+  assert.equal(v.held, undefined);
 });
 
-// ─── Holding and letting go ─────────────────────────────────────────
+test('a second bill for the same vendor joins their card instead of a new one; a vendor set to Not needed is clear', async () => {
+  world.bills = [rampBill(), rampBill({ id: 'RB2', vendor: 'Home Depot', cents: 4210, invoice: null })];
+  world.vendors[DEPOT].values[fieldId('Documents')] = 'Not needed';
+  await runRamp(env, { now: NOW });
+  assert.equal((await row('RB2')).state, 'clear');
+  world.bills.push(rampBill({ id: 'RB3', invoice: 'INV-78', cents: 99000, status: 'APPROVAL_PENDING' }));
+  const r = await runRamp(env, { now: NOW + 15 * MIN });
+  assert.equal(r.missing, 2);
+  assert.equal((await row('RB3')).state, 'missing');
+  assert.equal(world.slack.length, 1, 'TKO’s card is still open: no second post');
+  assert.deepEqual(world.writes, []);
+});
 
-test('after the first day: held in Ramp with the reason, the vendor emailed, a pinned note on the JobTread bill, Slack once', async () => {
+test('their papers check out (an upload, or the hourly read): off the list, the card resolved, Ramp untouched', async () => {
   world.bills = [rampBill()];
   await runRamp(env, { now: NOW });
-  const r = await runRamp(env, { now: LATER });
-  assert.equal(r.held, 1);
-  assert.equal(world.holds.length, 1);
-  assert.match(world.holds[0].reason, /^Waiting on TKO Plumbing for a W-9 and a current certificate of insurance \(no general liability insurance, .*\)\. Comes off by itself/);
-  assert.equal(world.emails.length, 1);
-  assert.equal(world.emails[0].to[0], 'office@tko.example');
-  assert.match(world.emails[0].subject, /payment from Sunshine on a Ranney Day is waiting/);
-  const note = world.comments.find((c) => c.targetId === 'JTB1');
-  assert.ok(note?.isPinned);
-  assert.equal(note.isVisibleToVendorRoles, false);
-  assert.match(note.message, /On hold in Ramp since Oct 30: TKO Plumbing needs to send a W-9 and a current certificate of insurance \(no general liability insurance, /);
-  assert.match(slackText(), /Ramp bill on hold/);
+  current(TKO);
+  // What an upload that checks out runs (fileUpload → releaseVendorHolds)
+  assert.equal(await releaseVendorHolds(env, TKO, { now: NOW + HOUR }), 0, 'no bill was held, so none is let go');
+  assert.equal((await row('RB1')).state, 'clear');
+  assert.match(slackText(), /Their W-9 and insurance are current now/);
+  assert.deepEqual(world.writes, []);
+
+  // The same by the hourly read, for another bill of theirs
+  world = { ...world, slack: [] };
+  delete world.vendors[TKO].values['F-W9'];
+  world.bills = [rampBill({ id: 'RB4', invoice: 'INV-80' })];
+  await runRamp(env, { now: NOW + 2 * HOUR });
+  assert.equal((await row('RB4')).state, 'missing');
+  current(TKO);
+  await runRamp(env, { now: NOW + 4 * HOUR });
+  assert.equal((await row('RB4')).state, 'clear');
+  assert.match(slackText(), /papers in/);
+  assert.equal((await rampView(env)).missing.length, 0);
+});
+
+test('a bill Ramp pays or archives: gone, and the vendor’s card resolved once none is left', async () => {
+  world.bills = [rampBill()];
+  await runRamp(env, { now: NOW });
+  world.bills = [];
+  await runRamp(env, { now: NOW + 15 * MIN });
+  assert.equal((await row('RB1')).state, 'gone');
+  assert.match(slackText(), /Ramp has no unpaid bill of theirs now/);
+  assert.equal((await rampView(env)).missing.length, 0);
+});
+
+test('bills people already dealt with while the site held bills are listed without a card; a new one of theirs gets one', async () => {
+  world.bills = [rampBill({ status: 'PAYMENT_NOT_INSTRUCTED' })];
+  await env.DB.prepare("INSERT INTO ramp_holds (ramp_id, account_id, jt_bill_id, vendor, cents, invoice, state, status, held_at, released_at, updated_at) VALUES ('RB1', ?, 'JTB1', 'TKO Plumbing', 185000, 'INV-77', 'override', 'PAYMENT_SCHEDULED', ?, ?, ?)")
+    .bind(TKO, new Date(NOW - 5 * 86400e3).toISOString(), new Date(NOW - 4 * 86400e3).toISOString(), new Date(NOW - HOUR).toISOString()).run();
+  await runRamp(env, { now: NOW });
   const h = await row('RB1');
-  assert.equal(h.state, 'held');
-  assert.ok(h.asked_at);
+  assert.equal(h.state, 'missing');
+  assert.equal(h.status, 'PAYMENT_NOT_INSTRUCTED', 'shown as approved with no payment scheduled, for a person to schedule in Ramp');
+  assert.equal(world.slack.length, 0);
+  world.bills.push(rampBill({ id: 'RB5', invoice: 'INV-81', cents: 9900 }));
+  await runRamp(env, { now: NOW + 15 * MIN });
+  assert.equal(world.slack.length, 1);
+  assert.match(slackText(), /TKO Plumbing: 2 Ramp bills without current papers/);
+  assert.deepEqual(world.writes, []);
+});
 
-  // The next runs leave it be: no second hold, email or card
-  const slackBefore = world.slack.length;
-  await runRamp(env, { now: LATER + 15 * MIN });
-  await runRamp(env, { now: LATER + 2 * 3600e3 });
-  assert.equal(world.holds.length, 1);
-  assert.equal(world.emails.length, 1);
-  assert.equal(world.slack.length, slackBefore);
-
-  // The heartbeat's sweep counts it as a held bill, for reminders and letting go
-  const who = await vendorsThatNeedDocs(env.DB, { now: LATER });
-  assert.equal(who.get(TKO).why, 'held');
+test('a Ramp bill without papers is a reason to ask its vendor, never a held bill', async () => {
+  world.bills = [rampBill()];
+  await runRamp(env, { now: NOW });
+  const who = await vendorsThatNeedDocs(env.DB, { now: NOW });
+  assert.equal(who.get(TKO).why, 'bill');
   assert.equal(who.get(TKO).bill.ramp, true);
 });
 
-test('their documents check out: the hold comes off in Ramp, the note unpinned, Slack told it pays as usual', async () => {
-  world.bills = [rampBill()];
-  await runRamp(env, { now: NOW });
-  await runRamp(env, { now: LATER });
-  current(TKO);
-  // What an upload that checks out runs (fileUpload → releaseVendorHolds)
-  const n = await releaseVendorHolds(env, TKO, { now: LATER + 3600e3 });
-  assert.equal(n, 1);
-  assert.deepEqual(world.releases, ['RB1']);
-  assert.ok(world.pinned.some((u) => u.id && u.isPinned === false));
-  assert.ok(world.comments.some((c) => c.targetId === 'JTB1' && c.name === 'Documents in'));
-  assert.match(slackText(), /so it pays as usual/);
-  assert.equal((await row('RB1')).state, 'released');
-  // And it's not held again
-  await runRamp(env, { now: LATER + 3 * 3600e3 });
-  assert.equal(world.holds.length, 1);
-  assert.equal((await row('RB1')).state, 'clear');
-});
-
-test('a released bill Ramp leaves unscheduled is said so, since Ramp has no API to schedule it', async () => {
-  world.bills = [rampBill()];
-  world.releaseStatus = 'PAYMENT_NOT_INSTRUCTED';
-  await runRamp(env, { now: NOW });
-  await runRamp(env, { now: LATER });
-  current(TKO);
-  await runRamp(env, { now: LATER + 2 * 3600e3 });
-  assert.deepEqual(world.releases, ['RB1']);
-  assert.match(slackText(), /schedule it in Ramp/);
-});
-
-test('a hold someone takes off in Ramp stays off; holds people made and bills already paying are never touched', async () => {
-  world.bills = [rampBill(), rampBill({ id: 'RB3', status: 'ON_HOLD' }), rampBill({ id: 'RB4', status: 'PAYMENT_PROCESSING' })];
-  await runRamp(env, { now: NOW });
-  await runRamp(env, { now: LATER });
-  assert.deepEqual(world.holds.map((h) => h.id), ['RB1']);
-  world.bills[0].status = 'PAYMENT_SCHEDULED';   // a person released it in Ramp
-  await runRamp(env, { now: LATER + 2 * 3600e3 });
-  await runRamp(env, { now: LATER + 4 * 3600e3 });
-  assert.equal(world.holds.length, 1);
-  assert.equal((await row('RB1')).state, 'override');
-  assert.match(slackText(), /Someone took the hold off in Ramp/);
-  current(TKO);
-  await releaseVendorHolds(env, TKO, { now: LATER + 5 * 3600e3 });
-  assert.deepEqual(world.releases, [], 'nothing of theirs is released');
-});
-
-test('a bill paid or archived in Ramp while held: the note and the card go', async () => {
-  world.bills = [rampBill()];
-  await runRamp(env, { now: NOW });
-  await runRamp(env, { now: LATER });
-  world.bills = [];
-  await runRamp(env, { now: LATER + 15 * MIN });
-  assert.equal((await row('RB1')).state, 'gone');
-  assert.ok(world.pinned.some((u) => u.isPinned === false));
-  assert.match(slackText(), /no longer lists it as unpaid/);
-});
-
-test('a vendor JobTread doesn’t have is listed, not held', async () => {
+test('a vendor JobTread doesn’t have is listed as not checked', async () => {
   world.bills = [rampBill({ id: 'RB5', vendor: 'Mystery Movers', cents: 777 })];
-  const r = await runRamp(env, { now: LATER });
+  const r = await runRamp(env, { now: NOW });
   assert.equal(r.unmatched, 1);
-  assert.equal(world.holds.length, 0);
+  assert.deepEqual(world.writes, []);
   const v = await rampView(env);
   assert.equal(v.unmatched[0].vendor, 'Mystery Movers');
 });
 
 // ─── When Ramp says no ──────────────────────────────────────────────
 
-test('Ramp refusing a hold is kept for the automations map, and the other bills still run', async () => {
-  world.bills = [rampBill(), rampBill({ id: 'RB2', vendor: 'Home Depot', cents: 4210, invoice: null })];
-  await maybeRunRamp(env, { now: NOW });
-  world.holdFails = true;
-  const r = await maybeRunRamp(env, { now: LATER });
-  assert.equal(r.failed.length, 2);
-  const v = await rampView(env);
-  assert.match(v.error.error, /^Ramp: hold TKO Plumbing: Ramp said 400/);
-  world.holdFails = false;
-  await maybeRunRamp(env, { now: LATER + 15 * MIN });
-  assert.equal((await rampView(env)).error, null);
-});
-
 test('wrong keys say which ones, and with no keys Ramp is never called', async () => {
   world.tokenStatus = 401;
   const r = await maybeRunRamp(env, { now: NOW });
   assert.match(r.error, /RAMP_CLIENT_ID and RAMP_CLIENT_SECRET/);
+  assert.match((await rampView(env)).error.error, /RAMP_CLIENT_ID/);
   world.tokenStatus = 200;
   forgetRampToken();
+  await maybeRunRamp(env, { now: NOW + 15 * MIN });
+  assert.equal((await rampView(env)).error, null);
 
   const bare = { ...env, RAMP_CLIENT_ID: '', RAMP_CLIENT_SECRET: '' };
   world.tokens = 0;

@@ -82,9 +82,10 @@ function freshData() {
     ],
     billPay: { approvers: ['approver@example.org'], bigApprovers: [], bigBillCents: 1000000, dailyCapCents: 2500000, payMode: 'off', payFromAccountId: null },
     vendorDocs: { glOccurrence: 1000000, glAggregate: 2000000, workersComp: true, elEachAccident: 100000, renewDays: 30 },
-    ramp: { connected: true, at: iso(5 * 60e3), error: null, startsAt: iso(2 * DAY),
-      held: [{ rampId: 'RB1', accountId: 'V4', jtBillId: 'B9', vendor: 'Rivera Roofing', cents: 412500, invoice: 'INV-2207', state: 'held', reason: 'Waiting on Rivera Roofing for a W-9', heldAt: iso(DAY), askedAt: iso(DAY) }],
-      watch: [], unmatched: [{ rampId: 'RB2', vendor: 'Mystery Movers', cents: 7700, state: 'unmatched' }] },
+    ramp: { connected: true, at: iso(5 * 60e3), error: null,
+      missing: [{ rampId: 'RB1', accountId: 'V4', jtBillId: 'B9', vendor: 'Rivera Roofing', cents: 412500, invoice: 'INV-2207', state: 'missing', status: 'PAYMENT_SCHEDULED', reason: 'No W-9', issuedAt: '2026-11-23', checkedAt: iso(60e3) },
+        { rampId: 'RB3', accountId: 'V5', vendor: 'True Loo Waste Services', cents: 9900, invoice: '113400', state: 'missing', status: 'PAYMENT_NOT_INSTRUCTED', reason: 'No general liability insurance', issuedAt: '2026-11-28', checkedAt: iso(60e3) }],
+      unmatched: [{ rampId: 'RB2', vendor: 'Mystery Movers', cents: 7700, state: 'unmatched' }] },
     closeouts: [
       { jobId: 'J0', name: 'Ava Brooks (2026)', closedOn: '2026-09-30', budget: 1200000, actual: 1312000, rooms: 2, codedShare: 0.95,
         rows: [{ codeId: 'C19', budget: 500000, actual: 610000 }, { codeId: 'C20', budget: 300000, actual: 280000 }, { codeId: 'C24', budget: 400000, actual: 422000 }],
@@ -246,10 +247,11 @@ try {
   ok(active.length === 1 && active[0].startsWith('Bills'), `only Bills is the active tab (${active.join(', ')})`);
   ok(await page.evaluate(() => document.body.textContent.includes('Asked 1 days ago') || document.body.textContent.includes('Asked 24 h ago') || document.body.textContent.includes('Asked 1 day')), 'a bill says when the approver was asked');
   ok(await page.evaluate(() => [...document.querySelectorAll('.jc-charge .tag--warn')].some((e) => e.textContent === 'No W-9') && [...document.querySelectorAll('.jc-charge a')].some((a) => a.textContent === 'Vendor in JobTread')), 'a waiting bill says its vendor’s W-9 is missing, with the vendor in JobTread');
-  const rampCard = await page.evaluate(() => [...document.querySelectorAll('.card')].find((c) => c.querySelector('h3')?.textContent.startsWith('Held in Ramp'))?.textContent || '');
-  ok(rampCard.includes('Rivera Roofing · #INV-2207') && rampCard.includes('On hold in Ramp') && rampCard.includes('Waiting on Rivera Roofing for a W-9') && rampCard.includes('Vendor emailed')
-    && rampCard.includes('$4,125.00') && rampCard.includes('JobTread has no vendor by that name: Mystery Movers') && !rampCard.includes('Holds start'),
-    'Bills shows what’s on hold in Ramp, why, that the vendor was emailed, and the Ramp vendors JobTread doesn’t have');
+  const rampCard = await page.evaluate(() => [...document.querySelectorAll('.card')].find((c) => c.querySelector('h3')?.textContent.startsWith('Ramp bills without papers'))?.textContent || '');
+  ok(rampCard.includes('Rivera Roofing · #INV-2207') && rampCard.includes('No W-9') && rampCard.includes('Scheduled in Ramp') && rampCard.includes('Nov 23')
+    && rampCard.includes('True Loo Waste Services · #113400') && rampCard.includes('Approved, no payment scheduled in Ramp')
+    && rampCard.includes('$4,125.00') && rampCard.includes('never holds or changes one') && rampCard.includes('JobTread has no vendor by that name: Mystery Movers') && !/on hold|emailed/i.test(rampCard),
+    'Bills lists the Ramp bills going to vendors without papers, what each is missing and where it stands in Ramp, never held, and the Ramp vendors JobTread doesn’t have');
   await page.screenshot({ path: `${OUT}bills.png` });
   await axe(page, 'Bills');
   await clickText(page, '.jc-sort button', 'Approve');

@@ -640,7 +640,7 @@ function Bills({ data, act, busy }) {
       <button class="btn btn-ghost btn-sm" aria-expanded=${settings} onClick=${() => setSettings(!settings)}>Settings</button>
     </div>
     ${settings && html`<${BillSettings} data=${data} act=${act} busy=${busy} />`}
-    <${RampHolds} ramp=${data.ramp} />
+    <${RampPapers} ramp=${data.ramp} />
     <section class="card" style="padding: 0;">
       <div class="sec-head"><h3>${labels.find(([k]) => k === show)[1]} <span class="count">${rows.length}</span></h3>
         <p class="sec-head__desc">${show === 'waiting'
@@ -651,28 +651,31 @@ function Bills({ data, act, busy }) {
     </section>`;
 }
 
-/** While Ramp pays bills: the ones held there for the vendor's W-9 or insurance (functions/api/_ramp.js) */
-function RampHolds({ ramp }) {
+/** Where a Ramp bill stands, in words (Ramp's status_summary) */
+const RAMP_STATUS = {
+  APPROVAL_PENDING: 'Waiting for approval in Ramp', PAYMENT_SCHEDULED: 'Scheduled in Ramp', PAYMENT_READY: 'Scheduled in Ramp',
+  AWAITING_PAYMENT: 'Approved in Ramp', AWAITING_RELEASE: 'Approved in Ramp', PAYMENT_NOT_INSTRUCTED: 'Approved, no payment scheduled in Ramp',
+  PAYMENT_PROCESSING: 'Paying', PAYMENT_DETAILS_MISSING: 'Ramp needs the vendor’s payment details', PAYMENT_ERROR: 'Ramp’s payment failed', ON_HOLD: 'On hold in Ramp',
+};
+
+/** While Ramp pays bills: its unpaid bills to a vendor whose W-9 or insurance isn't current. Never held: Ramp pays them (functions/api/_ramp.js) */
+function RampPapers({ ramp }) {
   if (!ramp?.connected) return null;
-  const held = ramp.held || [];
-  const watch = ramp.watch || [];
+  const missing = ramp.missing || [];
   const unmatched = ramp.unmatched || [];
-  if (!ramp.error && !held.length && !watch.length && !unmatched.length) return null;
-  const starts = ramp.startsAt && Date.parse(ramp.startsAt) > Date.now()
-    ? new Date(ramp.startsAt).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : null;
+  if (!ramp.error && !missing.length && !unmatched.length) return null;
   const names = [...new Set(unmatched.map((r) => r.vendor))];
   return html`<section class="card" style="padding: 0;">
-    <div class="sec-head"><h3>Held in Ramp <span class="count">${held.length}</span></h3>
-      <p class="sec-head__desc">Ramp pays bills until the switch to Mercury. A Ramp bill whose vendor’s W-9 or insurance isn’t current (W-9s & insurance) is put on hold in Ramp and the vendor is emailed; the hold comes off by itself once theirs check out. A company paid outside JobTread is never held.${starts ? ` Holds start ${starts}. Until then these are only noted, so mark a store “Nothing” under W-9s & insurance first.` : ''}</p></div>
+    <div class="sec-head"><h3>Ramp bills without papers <span class="count">${missing.length}</span></h3>
+      <p class="sec-head__desc">Ramp pays bills until the switch to Mercury, and the site never holds or changes one. These unpaid Ramp bills go to a vendor whose W-9 or insurance isn’t current (W-9s & insurance), and Ramp pays them as scheduled. Get their papers, or mark a vendor who needs no insurance “W-9 only” or “Nothing” there.</p></div>
     ${ramp.error && html`<div class="jc-body"><p class="sec-head__hint" style="margin: 0;">${ramp.error.error}</p></div>`}
-    ${[...held, ...watch].map((r) => html`<div class="jc-charge" key=${r.rampId}>
-      <span class="jc-charge__date">${day(r.heldAt)}</span>
+    ${missing.map((r) => html`<div class="jc-charge" key=${r.rampId}>
+      <span class="jc-charge__date">${r.issuedAt ? day(`${r.issuedAt}T12:00:00`) : ''}</span>
       <div class="jc-charge__what">
         <strong>${r.vendor}${r.invoice ? ` · #${r.invoice}` : ''}</strong>
         <div class="jc-charge__meta">
-          <span class="tag tag--warn">${r.state === 'held' ? 'On hold in Ramp' : starts ? 'Goes on hold when holds start' : 'Goes on hold at the next check'}</span>
-          ${r.reason ? html`<span>${r.reason}</span>` : ''}
-          ${r.askedAt ? html`<span>Vendor emailed ${ago(r.askedAt)}</span>` : ''}
+          <span class="tag tag--warn">${r.reason || 'No current W-9 or insurance'}</span>
+          ${r.status ? html`<span class="tag">${RAMP_STATUS[r.status] || cap(String(r.status).toLowerCase().replace(/_/g, ' '))}</span>` : ''}
           ${r.accountId ? html`<a href=${`https://app.jobtread.com/vendors/${r.accountId}`} target="_blank" rel="noopener">Vendor in JobTread</a>` : ''}
           ${r.jtBillId ? html`<a href=${`https://app.jobtread.com/documents/${r.jtBillId}`} target="_blank" rel="noopener">JobTread</a>` : ''}
         </div>

@@ -1,58 +1,52 @@
 /**
- * Ramp, while it still pays the bills: held until the vendor's papers are in
- * ===========================================================================
+ * Ramp, while it still pays the bills: which ones are going to a vendor whose papers aren't in
+ * ===========================================================================================
  * Until bills move to Mercury (the switch day in Job Costs → Bills →
- * Settings) Ramp pays them, so the stop in ./_bill-pay.js can't keep Ramp
- * from paying a vendor whose W-9 or insurance isn't current. This does it in
- * Ramp:
+ * Settings) Ramp pays them. The site only reads Ramp's bills: it never holds,
+ * releases or changes one, so a bill someone approved and scheduled in Ramp
+ * stays scheduled.
  *
  *  1. Every 15 minutes (the vendors heartbeat, ./_vendors.js) the site reads
  *     Ramp's unpaid bills and finds each one's JobTread vendor: through the
  *     copy of the bill in JobTread (same amount, the vendor's name alike), or
  *     else the one JobTread vendor by that name.
  *  2. Their W-9 or insurance isn't current (billDocs, fresh from JobTread;
- *     "W-9 only" and "Not needed" count as current): the bill goes on hold in
- *     Ramp, which takes it off the payment schedule, with the reason; the
- *     vendor gets the email with their upload link; the JobTread copy of the
- *     bill gets a pinned note; the Finance channel hears once.
- *  3. Their documents check out: the hold the site made comes off in Ramp
- *     (releaseRampHolds, from releaseVendorHolds in ./_bill-pay.js) and the
- *     note comes unpinned. A hold someone made in Ramp is never touched.
+ *     "W-9 only" and "Not needed" count as current): the bill is listed in
+ *     Job Costs → Bills under "Ramp bills without papers", and the Finance
+ *     channel hears once per vendor. Ramp still pays it.
+ *  3. Their documents check out (clearRampFlags, from releaseVendorHolds in
+ *     ./_bill-pay.js, or the next hourly read), or Ramp no longer has an
+ *     unpaid bill of theirs: off the list, and the Slack card is resolved.
  *
- * For a day after Ramp is first connected nothing is held: the site notes
- * what it would hold and posts that list to the Finance channel once, so a
- * store (or anyone else who needs no papers) can be set to "Not needed" in
- * JobTread before it starts.
+ * Until Dec 2 2026 the site put these bills on hold in Ramp. A hold takes a
+ * bill off Ramp's payment schedule and taking it off doesn't put it back, so
+ * approved, scheduled payments kept coming unscheduled: staff took 18 of 27
+ * holds off by hand, and vendor emails were off, so none came off by itself
+ * (Peter, Dec 2 2026: "in ramp payments keep unscheduling that were approved
+ * and scheduled, whats going on with this?", then "Stop holding Ramp bills").
  *
- * Keys: an API app made in Ramp (client credentials) with bills:read and
- * bills:write, kept in Cloudflare as RAMP_CLIENT_ID and RAMP_CLIENT_SECRET.
+ * Keys: an API app made in Ramp (client credentials), kept in Cloudflare as
+ * RAMP_CLIENT_ID and RAMP_CLIENT_SECRET. Bills are read with bills:read only.
  * The inbox sweep (./_mail-sweep.js) uses the same app for card receipts, with
  * transactions:read, receipts:write and users:read (rampCardCharges, rampAttach).
- * Ramp marks bill hold and release as beta. Ramp has no API to schedule a
- * payment, so a released bill Ramp leaves unscheduled is said so in Slack.
  */
 
-import { pave } from './_reveals.js';
-import { slackIssue, slackResolved, SITE_ORIGIN } from './_broadcast-notify.js';
+import { slackIssue, slackResolved, slackOpenPost, SITE_ORIGIN } from './_broadcast-notify.js';
 import { slackCard } from './_slack-cards.js';
 import { readState, writeState } from './_mercury.js';
 import { vendorLikeness, dollars } from './_spend-match.js';
-import { billDocs, askForBill } from './_vendors.js';
+import { billDocs } from './_vendors.js';
 import { nameKeyOf } from './_vendor-files.js';
 
 export const RAMP_BASE = 'https://api.ramp.com/developer/v1';
 export const STATE_KEY = 'ramp';
 const MIN = 60 * 1000;
 const DAY = 24 * 60 * MIN;
-export const WATCH_MS = DAY;
 const RECHECK_MS = 60 * MIN;      // a vendor with an unpaid Ramp bill, read again
 const READS_PER_RUN = 12;
 const ADMIN = `${SITE_ORIGIN}/admin/#job-costs/bills`;
 
-/** Where a bill can still be stopped; paying, paid, rejected and archived bills are left as they are */
-export const HOLDABLE = new Set(['APPROVAL_PENDING', 'AWAITING_PAYMENT', 'AWAITING_RELEASE', 'PAYMENT_READY', 'PAYMENT_SCHEDULED',
-  'PAYMENT_NOT_INSTRUCTED', 'PAYMENT_DETAILS_MISSING', 'PAYMENT_ERROR', 'WAITING_FOR_VENDOR', 'PENDING_VENDOR_APPROVAL', 'BLOCKED']);
-
+// Each unpaid Ramp bill the site has read (named for the holds it made until Dec 2 2026; held_at, released_at, asked_at and note_id are from then)
 const SCHEMA = `CREATE TABLE IF NOT EXISTS ramp_holds (
   ramp_id TEXT PRIMARY KEY, account_id TEXT, jt_bill_id TEXT, vendor TEXT, cents INTEGER, invoice TEXT,
   state TEXT NOT NULL, reason TEXT, status TEXT, checked_at TEXT, held_at TEXT, released_at TEXT, asked_at TEXT, note_id TEXT, updated_at TEXT)`;
@@ -61,21 +55,24 @@ export async function ensureRampSchema(DB) {
   if (_ready.has(DB)) return;
   await DB.prepare(SCHEMA).run();
   await DB.prepare('CREATE INDEX IF NOT EXISTS ramp_holds_account ON ramp_holds (account_id)').run();
+  const cols = ((await DB.prepare('PRAGMA table_info(ramp_holds)').all()).results || []).map((c) => c.name);
+  if (!cols.includes('issued_at')) await DB.prepare('ALTER TABLE ramp_holds ADD COLUMN issued_at TEXT').run();   // the bill's own date in Ramp
   _ready.add(DB);
 }
 
 const rowOf = (r) => r && ({
   rampId: r.ramp_id, accountId: r.account_id, jtBillId: r.jt_bill_id, vendor: r.vendor, cents: r.cents, invoice: r.invoice,
   state: r.state, reason: r.reason, status: r.status, checkedAt: r.checked_at, heldAt: r.held_at, releasedAt: r.released_at, askedAt: r.asked_at, noteId: r.note_id,
+  issuedAt: r.issued_at || null,
 });
 
 async function putRow(DB, rampId, patch, now = Date.now()) {
   const before = rowOf(await DB.prepare('SELECT * FROM ramp_holds WHERE ramp_id = ?').bind(rampId).first()) || { rampId, state: 'new' };
   const r = { ...before, ...patch };
-  await DB.prepare(`INSERT OR REPLACE INTO ramp_holds (ramp_id, account_id, jt_bill_id, vendor, cents, invoice, state, reason, status, checked_at, held_at, released_at, asked_at, note_id, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+  await DB.prepare(`INSERT OR REPLACE INTO ramp_holds (ramp_id, account_id, jt_bill_id, vendor, cents, invoice, state, reason, status, checked_at, held_at, released_at, asked_at, note_id, issued_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .bind(rampId, r.accountId || null, r.jtBillId || null, r.vendor || null, r.cents ?? null, r.invoice || null, r.state, r.reason || null, r.status || null,
-      r.checkedAt || null, r.heldAt || null, r.releasedAt || null, r.askedAt || null, r.noteId || null, new Date(now).toISOString()).run();
+      r.checkedAt || null, r.heldAt || null, r.releasedAt || null, r.askedAt || null, r.noteId || null, r.issuedAt || null, new Date(now).toISOString()).run();
   return r;
 }
 
@@ -83,7 +80,7 @@ async function putRow(DB, rampId, patch, now = Date.now()) {
 
 export const rampConfigured = (env) => !!(String(env.RAMP_CLIENT_ID || '').trim() && String(env.RAMP_CLIENT_SECRET || '').trim());
 
-const BILLS_SCOPE = 'bills:read bills:write';
+const BILLS_SCOPE = 'bills:read';   // read only: the site never changes a Ramp bill
 export const CARD_SCOPE = 'transactions:read receipts:write users:read';
 const _tokens = new Map();   // scope → { id, value, until }: one isolate's tokens, until shortly before each ends
 export const forgetRampToken = () => { _tokens.clear(); };
@@ -224,81 +221,55 @@ export function matchRampBill(rb, jtBills, vendors, siteNames = null) {
   return named.length === 1 ? { accountId: named[0].jtId, jtBillId: null } : null;
 }
 
-// ─── Holding and letting go ─────────────────────────────────────────
+// ─── Bills going to a vendor whose papers aren't in ────────────────
 
-const holdReason = (vendor, docs) => `Waiting on ${vendor} for ${docs.state.send || 'a W-9 and a current certificate of insurance'}${docs.state.detail ? ` (${docs.state.detail})` : ''}`.slice(0, 200);
+/** What a listed bill is missing, from billDocs' state: "No W-9, no general liability insurance" */
+const missingOf = (docs) => {
+  const s = String(docs.state?.staff || 'no current W-9 or insurance');
+  return (s.charAt(0).toUpperCase() + s.slice(1)).slice(0, 200);
+};
 
-async function billNote(env, billId, { name, message, pinned = false }) {
-  const d = await pave(env.JOBTREAD_GRANT_KEY, {
-    createComment: {
-      $: { targetType: 'document', targetId: billId, name, message, isPinned: pinned, isVisibleToAll: false, isVisibleToInternalRoles: true, isVisibleToVendorRoles: false, isVisibleToCustomerRoles: false },
-      createdComment: { id: {} },
-    },
-  });
-  return d?.createComment?.createdComment?.id || null;
+/** How the rows were kept before Dec 2 2026, when the site held bills: what people already dealt with is listed without a Slack card */
+const HOLD_ERA = new Set(['held', 'watch', 'override', 'released']);
+
+const cardKey = (accountId) => `ramp:papers:${accountId}`;
+
+/** One card per vendor, when an unpaid Ramp bill of theirs turns up without papers and no card of theirs is open */
+async function postMissing(env, accountId, list) {
+  const v = list[0];
+  const total = list.reduce((n, r) => n + (r.cents || 0), 0);
+  await slackIssue(env, cardKey(accountId), slackCard({
+    icon: '📄', title: `${v.vendor}: ${list.length === 1 ? 'a Ramp bill' : `${list.length} Ramp bills`} without current papers`,
+    lead: `${v.reason}. The site doesn’t hold Ramp bills, so Ramp pays ${list.length === 1 ? 'it' : 'them'} once approved and scheduled. Get their papers, or if they need no insurance, set what they need to “W-9 only” or “Nothing” under W-9s & insurance.`,
+    facts: [['Amount', dollars(total)], ...list.slice(0, 5).filter((r) => r.invoice).map((r) => ['Invoice', `#${r.invoice}, ${dollars(r.cents)}`])],
+    buttons: [{ label: 'Open bills', url: ADMIN }, { label: 'Vendor in JobTread', url: `https://app.jobtread.com/vendors/${accountId}` }],
+  }), { title: `${v.vendor}: Ramp bills without papers`, kind: 'attention', area: 'finance' }).catch(() => null);
 }
 
-async function holdOne(env, rb, m, docs, { now, fetchImpl }) {
-  const iso = new Date(now).toISOString();
-  const reason = holdReason(docs.vendor.name, docs);
-  await ramp(env, `/bills/${encodeURIComponent(rb.id)}/hold`, { method: 'POST', body: { reason: `${reason}. Comes off by itself once they check out (SOARD website).` }, fetchImpl });
-  const asked = await askForBill(env, docs.vendor, docs.state, { number: rb.invoice, cents: rb.cents }, { now }).catch((e) => ({ ok: false, error: e.message }));
-  const noteId = m.jtBillId ? await billNote(env, m.jtBillId, {
-    name: 'Held in Ramp', pinned: true,
-    message: `On hold in Ramp since ${new Date(now).toLocaleDateString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric' })}: ${docs.vendor.name} needs to send ${docs.state.send}${docs.state.detail ? ` (${docs.state.detail})` : ''}. `
-      + (asked.noEmail ? 'There’s no email for them in JobTread, so add one to their contact and they’re asked within 15 minutes. ' : 'They were emailed for it with their own upload link. ')
-      + 'The hold comes off by itself once their documents check out. (SOARD website, Job Costs → Bills)',
-  }).catch(() => null) : null;
-  await slackIssue(env, `ramp:${rb.id}`, slackCard({
-    icon: '⏸️', title: `${docs.vendor.name}: Ramp bill on hold`,
-    lead: `Not paid until ${docs.vendor.name} sends ${docs.state.send}${docs.state.detail ? ` (${docs.state.detail})` : ''}. ${asked.noEmail ? 'There’s no email for them in JobTread, so nobody could ask: add one to their contact.' : 'They were emailed for it; the hold comes off by itself once it checks out.'}`,
-    facts: [['Amount', dollars(rb.cents)], ...(rb.invoice ? [['Invoice', rb.invoice]] : [])],
-    buttons: [{ label: 'Open bills', url: ADMIN }, { label: 'Vendor in JobTread', url: `https://app.jobtread.com/vendors/${m.accountId}` }],
-  }), { title: `${docs.vendor.name} Ramp bill`, kind: 'attention', area: 'finance' }).catch(() => null);
-  return putRow(env.DB, rb.id, { state: 'held', reason, status: 'ON_HOLD', heldAt: iso, askedAt: asked.ok && !asked.skipped ? iso : null, noteId }, now);
-}
-
-async function releaseOne(env, row, { now, fetchImpl }) {
-  const d = await ramp(env, `/bills/${encodeURIComponent(row.rampId)}/release`, { method: 'POST', fetchImpl });
-  const status = d?.status_summary || null;
-  if (row.noteId) await pave(env.JOBTREAD_GRANT_KEY, { updateComment: { $: { id: row.noteId, isPinned: false } } }).catch(() => null);
-  if (row.jtBillId) await billNote(env, row.jtBillId, { name: 'Documents in', message: `${row.vendor}’s W-9 and insurance checked out, so the hold came off in Ramp.` }).catch(() => null);
-  const unscheduled = status === 'PAYMENT_NOT_INSTRUCTED';
-  await slackResolved(env, `ramp:${row.rampId}`, slackCard({ icon: '✅', title: `${row.vendor}: documents in` }), {
-    summary: unscheduled ? 'The hold is off in Ramp, but Ramp didn’t schedule the payment again: schedule it in Ramp.' : 'The hold is off in Ramp, so it pays as usual.',
-  }).catch(() => null);
-  return putRow(env.DB, row.rampId, { state: 'released', status, releasedAt: new Date(now).toISOString(), reason: null }, now);
-}
-
-/** A vendor's documents checked out: the holds the site made in Ramp come off → how many */
-export async function releaseRampHolds(env, accountId, { now = Date.now(), fetchImpl = fetch } = {}) {
-  if (!rampConfigured(env) || !accountId) return 0;
+/** A vendor's documents checked out: their Ramp bills come off the list and the card is resolved (nothing in Ramp changes) */
+export async function clearRampFlags(env, accountId, { now = Date.now() } = {}) {
+  if (!rampConfigured(env) || !accountId || !env.DB) return 0;
   await ensureRampSchema(env.DB);
-  const rows = ((await env.DB.prepare("SELECT * FROM ramp_holds WHERE account_id = ? AND state IN ('held', 'watch')").bind(accountId).all()).results || []).map(rowOf);
-  let n = 0;
-  for (const r of rows) {
-    if (r.state === 'watch') { await putRow(env.DB, r.rampId, { state: 'clear', reason: null, checkedAt: new Date(now).toISOString() }, now); continue; }
-    try { await releaseOne(env, r, { now, fetchImpl }); n++; } catch (e) { console.error('[ramp] release', r.rampId, e.message); }
+  const rows = ((await env.DB.prepare("SELECT * FROM ramp_holds WHERE account_id = ? AND state = 'missing'").bind(accountId).all()).results || []).map(rowOf);
+  for (const r of rows) await putRow(env.DB, r.rampId, { state: 'clear', reason: null, checkedAt: new Date(now).toISOString() }, now);
+  if (rows.length) {
+    await slackResolved(env, cardKey(accountId), slackCard({ icon: '✅', title: `${rows[0].vendor}: papers in` }), { summary: 'Their W-9 and insurance are current now.' }).catch(() => null);
   }
-  return n;
+  return rows.length;
 }
 
 // ─── Each run ───────────────────────────────────────────────────────
 
 /**
- * Ramp's unpaid bills against their vendors' documents: hold, keep, or let
- * go. → { open, held, released, watching, unmatched, read } (throws when Ramp
- * doesn't answer)
+ * Ramp's unpaid bills against their vendors' documents, read only: each is
+ * clear, missing papers, or a vendor JobTread doesn't have.
+ * → { open, missing, clear, unmatched, read } (throws when Ramp doesn't answer)
  */
 export async function runRamp(env, { now = Date.now(), fetchImpl = fetch } = {}) {
   await ensureRampSchema(env.DB);
   const DB = env.DB;
   const iso = new Date(now).toISOString();
   const bills = await openRampBills(env, { fetchImpl });
-  const st = await readState(DB, STATE_KEY);
-  const connectedAt = st.connectedAt || iso;
-  if (!st.connectedAt) await writeState(DB, STATE_KEY, { connectedAt });
-  const watching = now - Date.parse(connectedAt) < WATCH_MS;
   const rows = new Map(((await DB.prepare('SELECT * FROM ramp_holds').all()).results || []).map((r) => [r.ramp_id, rowOf(r)]));
   const jtBills = ((await DB.prepare('SELECT id, vendor, cents, number, date, account_id FROM spend_bills WHERE account_id IS NOT NULL AND created_at >= ?')
     .bind(new Date(now - 240 * DAY).toISOString()).all().catch(() => ({ results: [] }))).results || [])
@@ -308,7 +279,7 @@ export async function runRamp(env, { now = Date.now(), fetchImpl = fetch } = {})
   const siteNames = new Set(((await DB.prepare("SELECT vkey, payee FROM vendor_papers WHERE id LIKE 's\\_%' ESCAPE '\\'").all().catch(() => ({ results: [] }))).results || [])
     .flatMap((r) => { let aliases = []; try { aliases = JSON.parse(r.payee || '{}')?.aliases || []; } catch { /* none */ } return [r.vkey, ...aliases]; }).filter(Boolean));
 
-  const out = { open: bills.length, held: 0, released: 0, watching: 0, unmatched: 0, read: 0 };
+  const out = { open: bills.length, missing: 0, clear: 0, unmatched: 0, read: 0 };
   const docsOf = new Map();   // one JobTread read per vendor per run
   const readDocs = async (accountId) => {
     if (!docsOf.has(accountId)) {
@@ -317,91 +288,54 @@ export async function runRamp(env, { now = Date.now(), fetchImpl = fetch } = {})
     }
     return docsOf.get(accountId);
   };
+  const missingBefore = new Set([...rows.values()].filter((r) => r.state === 'missing' && r.accountId).map((r) => r.accountId));
+  const loud = new Set();   // vendors with a bill found without papers this run (not one people dealt with while bills were held)
   const seen = new Set();
-  const failed = [];
   for (const rb of bills) {
     seen.add(rb.id);
     const row = rows.get(rb.id);
-    const base = { vendor: rb.vendor, cents: rb.cents, invoice: rb.invoice, status: rb.status };
-    // Someone took the site's hold off in Ramp: theirs from now on, never held again
-    if (row?.state === 'held' && rb.status !== 'ON_HOLD') { await letGo(env, row, base, { now }); continue; }
-    if (row?.state === 'override') { await putRow(DB, rb.id, base, now); continue; }
-    // A hold a person made in Ramp, or a bill already paying: not the site's to change
-    if (row?.state !== 'held' && !HOLDABLE.has(rb.status)) {
-      if (row) await putRow(DB, rb.id, base, now);
-      continue;
-    }
+    const base = { vendor: rb.vendor, cents: rb.cents, invoice: rb.invoice, status: rb.status, issuedAt: rb.issuedAt ? String(rb.issuedAt).slice(0, 10) : null };
     const m = row?.accountId ? { accountId: row.accountId, jtBillId: row.jtBillId } : matchRampBill(rb, jtBills, vendors, siteNames);
     if (!m) {
       out.unmatched++;
-      if (row?.state !== 'unmatched') await putRow(DB, rb.id, { ...base, state: 'unmatched', checkedAt: iso }, now);
+      await putRow(DB, rb.id, { ...base, state: 'unmatched', checkedAt: row?.state === 'unmatched' ? row.checkedAt : iso }, now);
       continue;
     }
-    const due = !row || ['new', 'unmatched'].includes(row.state) || (row.state === 'watch' && !watching)
-      || !row.checkedAt || now - Date.parse(row.checkedAt) > RECHECK_MS;
+    const due = !row || !['clear', 'missing'].includes(row.state) || !row.checkedAt || now - Date.parse(row.checkedAt) > RECHECK_MS;
     if (!due || (!docsOf.has(m.accountId) && docsOf.size >= READS_PER_RUN)) {
-      if (row?.state === 'watch') out.watching++;
+      if (row) await putRow(DB, rb.id, base, now);
+      if (row?.state === 'missing') out.missing++;
+      else if (row?.state === 'clear') out.clear++;
       continue;
     }
     const docs = await readDocs(m.accountId);
-    if (docs.error) continue;   // JobTread didn't answer: as it was, until the next run
+    if (docs.error) { if (row) await putRow(DB, rb.id, base, now); continue; }   // JobTread didn't answer: as it was, until the next run
     if (docs.ok) {
-      if (row?.state === 'held') {
-        try { await releaseOne(env, { ...row, ...base, ...m }, { now, fetchImpl }); out.released++; } catch (e) { failed.push(`release ${rb.vendor}: ${e.message}`); }
-      } else await putRow(DB, rb.id, { ...base, ...m, state: 'clear', reason: null, checkedAt: iso }, now);
+      await putRow(DB, rb.id, { ...base, ...m, state: 'clear', reason: null, checkedAt: iso }, now);
+      out.clear++;
       continue;
     }
-    if (row?.state === 'held') { await putRow(DB, rb.id, { ...base, checkedAt: iso }, now); continue; }
-    if (watching) {
-      await putRow(DB, rb.id, { ...base, ...m, state: 'watch', reason: holdReason(docs.vendor.name, docs), checkedAt: iso }, now);
-      out.watching++;
-      continue;
-    }
-    await putRow(DB, rb.id, { ...base, ...m, checkedAt: iso }, now);
-    try { await holdOne(env, rb, m, docs, { now, fetchImpl }); out.held++; } catch (e) { failed.push(`hold ${rb.vendor}: ${e.message}`); }
+    if (row?.state !== 'missing' && !HOLD_ERA.has(row?.state)) loud.add(m.accountId);
+    await putRow(DB, rb.id, { ...base, ...m, state: 'missing', reason: missingOf(docs), checkedAt: iso }, now);
+    out.missing++;
   }
-  if (failed.length) out.failed = failed;
-  // Held bills Ramp no longer lists as unpaid (paid by hand, archived): the note and the Slack card go
-  for (const r of rows.values()) {
-    if (seen.has(r.rampId) || !['held', 'watch', 'clear', 'unmatched'].includes(r.state)) continue;
-    if (r.state === 'held') {
-      if (r.noteId) await pave(env.JOBTREAD_GRANT_KEY, { updateComment: { $: { id: r.noteId, isPinned: false } } }).catch(() => null);
-      await slackResolved(env, `ramp:${r.rampId}`, slackCard({ icon: '✅', title: `${r.vendor}: Ramp bill closed` }), { summary: 'Ramp no longer lists it as unpaid.' }).catch(() => null);
-    }
-    await putRow(DB, r.rampId, { state: 'gone' }, now);
-  }
-  if (watching && !st.watchPostedAt) {
-    // Once every unpaid bill has been read (a dozen vendors a run), say what goes on hold and when
-    const after = new Map(((await DB.prepare('SELECT ramp_id, state FROM ramp_holds').all()).results || []).map((r) => [r.ramp_id, r.state]));
-    const read = (b) => ['watch', 'clear', 'unmatched', 'override'].includes(after.get(b.id));
-    if (bills.filter((b) => HOLDABLE.has(b.status)).every(read)) await postWatchList(env, { connectedAt, now });
+  // Bills Ramp no longer lists as unpaid (paid, archived)
+  for (const r of rows.values()) if (!seen.has(r.rampId) && r.state !== 'gone') await putRow(DB, r.rampId, { state: 'gone' }, now);
+
+  // The Finance channel: when a bill turns up without papers and the vendor has no card open, and resolved when none is left
+  const after = ((await DB.prepare("SELECT * FROM ramp_holds WHERE state = 'missing' AND account_id IS NOT NULL ORDER BY cents DESC").all()).results || []).map(rowOf);
+  const byVendor = new Map();
+  for (const r of after) byVendor.set(r.accountId, [...(byVendor.get(r.accountId) || []), r]);
+  for (const [accountId, list] of byVendor) if (loud.has(accountId) && !(await slackOpenPost(env, cardKey(accountId)))) await postMissing(env, accountId, list);
+  for (const accountId of missingBefore) {
+    if (byVendor.has(accountId)) continue;
+    const theirs = [...rows.values()].filter((r) => r.accountId === accountId);
+    const papersIn = theirs.some((r) => seen.has(r.rampId));   // still unpaid in Ramp, and no longer missing anything
+    await slackResolved(env, cardKey(accountId), slackCard({ icon: '✅', title: `${theirs[0]?.vendor || 'Vendor'}: ${papersIn ? 'papers in' : 'Ramp bills closed'}` }), {
+      summary: papersIn ? 'Their W-9 and insurance are current now.' : 'Ramp has no unpaid bill of theirs now.',
+    }).catch(() => null);
   }
   return out;
-}
-
-/** A person took the site's hold off in Ramp (or paid it): the note and the Slack card go, and the site leaves it be */
-async function letGo(env, row, base, { now }) {
-  if (row.noteId) await pave(env.JOBTREAD_GRANT_KEY, { updateComment: { $: { id: row.noteId, isPinned: false } } }).catch(() => null);
-  await slackResolved(env, `ramp:${row.rampId}`, slackCard({ icon: '✅', title: `${row.vendor}: hold taken off in Ramp` }), {
-    summary: 'Someone took the hold off in Ramp, so the site leaves this bill alone.',
-  }).catch(() => null);
-  return putRow(env.DB, row.rampId, { ...base, state: 'override', reason: null, releasedAt: new Date(now).toISOString() }, now);
-}
-
-/** Once, in the watching day: what the site will hold, and when */
-async function postWatchList(env, { connectedAt, now }) {
-  await writeState(env.DB, STATE_KEY, { watchPostedAt: new Date(now).toISOString() });
-  const watch = ((await env.DB.prepare("SELECT * FROM ramp_holds WHERE state = 'watch'").all()).results || []).map(rowOf);
-  if (!watch.length) return;
-  const starts = new Date(Date.parse(connectedAt) + WATCH_MS).toLocaleString('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-  const byVendor = new Map();
-  for (const r of watch) byVendor.set(r.vendor, [...(byVendor.get(r.vendor) || []), r]);
-  const lines = [...byVendor.entries()].slice(0, 15).map(([v, list]) => `• ${v}: ${list.length > 1 ? `${list.length} bills, ` : ''}${dollars(list.reduce((n, r) => n + (r.cents || 0), 0))}`);
-  await slackIssue(env, 'ramp:watch', slackCard({
-    icon: '👀', title: `Ramp is connected: ${watch.length} ${watch.length === 1 ? 'bill' : 'bills'} go on hold ${starts}`,
-    lead: `These vendors have no current W-9 or insurance in JobTread, so from then their Ramp bills wait until they send them (each is emailed). A store or anyone who needs no papers: set their Documents field to “Not needed” in JobTread before then.\n${lines.join('\n')}${byVendor.size > 15 ? `\n…and ${byVendor.size - 15} more in Job Costs → Bills` : ''}`,
-    buttons: [{ label: 'Open bills', url: ADMIN }],
-  }), { title: 'Ramp holds', kind: 'attention', area: 'finance' }).catch(() => null);
 }
 
 /** For Job Costs → Bills and the automations map */
@@ -409,11 +343,10 @@ export async function rampView(env) {
   if (!rampConfigured(env)) return { connected: false };
   await ensureRampSchema(env.DB);
   const st = await readState(env.DB, STATE_KEY);
-  const rows = ((await env.DB.prepare("SELECT * FROM ramp_holds WHERE state IN ('held', 'watch', 'unmatched') ORDER BY updated_at DESC LIMIT 200").all()).results || []).map(rowOf);
+  const rows = ((await env.DB.prepare("SELECT * FROM ramp_holds WHERE state IN ('missing', 'unmatched') ORDER BY vendor, issued_at LIMIT 200").all()).results || []).map(rowOf);
   return {
     connected: true, at: st.lastRunAt || null, error: st.error || null,
-    startsAt: st.connectedAt ? new Date(Date.parse(st.connectedAt) + WATCH_MS).toISOString() : null,
-    held: rows.filter((r) => r.state === 'held'), watch: rows.filter((r) => r.state === 'watch'), unmatched: rows.filter((r) => r.state === 'unmatched'),
+    missing: rows.filter((r) => r.state === 'missing'), unmatched: rows.filter((r) => r.state === 'unmatched'),
   };
 }
 
@@ -422,8 +355,7 @@ export async function maybeRunRamp(env, { now = Date.now(), fetchImpl = fetch } 
   if (!rampConfigured(env) || !env.DB) return null;
   try {
     const report = await runRamp(env, { now, fetchImpl });
-    const at = new Date(now).toISOString();
-    await writeState(env.DB, STATE_KEY, { lastRunAt: at, lastRun: report, error: report.failed ? { at, error: `Ramp: ${report.failed.join(' · ')}`.slice(0, 300) } : null });
+    await writeState(env.DB, STATE_KEY, { lastRunAt: new Date(now).toISOString(), lastRun: report, error: null });
     return report;
   } catch (e) {
     await writeState(env.DB, STATE_KEY, { lastRunAt: new Date(now).toISOString(), error: { at: new Date(now).toISOString(), error: String(e.message).slice(0, 300) } }).catch(() => null);

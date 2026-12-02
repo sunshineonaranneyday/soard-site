@@ -45,7 +45,7 @@ import { readTxns } from './_mercury-txns.js';
 import { vendorLikeness, dollars } from './_spend-match.js';
 import { readLedgers, costCodes } from './_job-ledger.js';
 import { billDocs, askForBill } from './_vendors.js';
-import { releaseRampHolds } from './_ramp.js';
+import { clearRampFlags } from './_ramp.js';
 
 export const KEY = 'bill-pay';
 export const PAY_MODES = ['off', 'request', 'send'];
@@ -490,7 +490,7 @@ async function releaseHold(env, bill, a, { now = Date.now() } = {}) {
   return upsertApproval(env.DB, bill.id, { payState: null, payError: null, hold: null });
 }
 
-/** A vendor's documents checked out: each of their held bills goes on to be paid, here and in Ramp → how many */
+/** A vendor's documents checked out: each of their held bills goes on to be paid, and their Ramp bills come off the missing-papers list → how many were paid */
 export async function releaseVendorHolds(env, accountId, { now = Date.now() } = {}) {
   await ensureBillPaySchema(env.DB);
   const rows = (await env.DB.prepare("SELECT a.bill_id FROM bill_approvals a JOIN spend_bills b ON b.id = a.bill_id WHERE a.pay_state = 'held' AND b.account_id = ?").bind(accountId).all()).results || [];
@@ -499,7 +499,8 @@ export async function releaseVendorHolds(env, accountId, { now = Date.now() } = 
     const p = await payBill(env, r.bill_id, { now }).catch(() => null);
     if (p && p.state !== 'held') n++;
   }
-  return n + await releaseRampHolds(env, accountId, { now }).catch(() => 0);
+  await clearRampFlags(env, accountId, { now }).catch(() => 0);
+  return n;
 }
 
 /** Pay approved bills that haven't gone yet (payment turned on later, a failed day, tomorrow's cap) */

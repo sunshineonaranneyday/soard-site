@@ -456,14 +456,13 @@ export async function partnerInvoices(DB, jtId, { now = Date.now(), months = 18 
   const rows = await DB.prepare(`SELECT b.id, b.number, b.date, b.cents, b.paid, b.balance, b.status, a.state, a.pay_state, a.paid_at, a.pay_started_at, a.hold
       FROM spend_bills b LEFT JOIN bill_approvals a ON a.bill_id = b.id
       WHERE b.account_id = ? AND b.charge_id IS NULL AND b.date >= ? ORDER BY b.date DESC LIMIT 60`).bind(jtId, since).all().then((r) => r.results || [], () => []);
-  const ramp = new Map(await DB.prepare("SELECT jt_bill_id, state FROM ramp_holds WHERE account_id = ?").bind(jtId).all().then((r) => (r.results || []).map((x) => [x.jt_bill_id, x.state]), () => []));
   return rows.map((b) => {
     const owed = b.balance ?? (b.cents - (b.paid || 0));
     let status = 'received';
     if (b.status === 'denied' || b.state === 'rejected') status = 'declined';
     else if (b.pay_state === 'paid' || (owed <= 0 && b.cents > 0)) status = 'paid';
     else if (['requested', 'sent'].includes(b.pay_state)) status = 'sending';
-    else if (b.pay_state === 'held' || ramp.get(b.id) === 'held') status = 'held';
+    else if (b.pay_state === 'held') status = 'held';
     else if (b.state === 'approved' || b.status === 'approved') status = 'approved';
     else if (b.status === 'pending') status = 'review';
     const heldFor = status === 'held' ? (parseJson(b.hold, {}).bank ? 'bank' : 'documents') : null;
