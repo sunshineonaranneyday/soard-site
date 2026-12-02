@@ -742,7 +742,7 @@ const MAP = { t: 'Everything we send', children: [
       { t: 'Gifts', children: [
         { t: 'Gift alert problems', s: 'live', k: 'email', by: 'auto', preview: 'staff-gift-problem',
           who: 'Peter.',
-          when: 'Gift alerts can’t check Zeffy, the webhook missed a gift, gifts aren’t reaching Slack, or Zeffy’s webhook is refused. At most once a day each.',
+          when: 'Gift alerts can’t check Zeffy (at once when Zeffy refuses the key, after an hour when Zeffy is down), the webhook missed a gift, gifts aren’t reaching Slack, or Zeffy’s webhook is refused. At most once a day each.',
           subject: '[SOARD] {what happened}',
           does: 'What’s wrong and the fix. The gift alerts themselves are Slack posts, not emails.',
           touches: ['Resend', 'Zeffy'], where: 'functions/api/_zeffy.js (zeffyAlertEmail)',

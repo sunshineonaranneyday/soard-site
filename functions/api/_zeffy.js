@@ -27,7 +27,9 @@
  *
  * Problems (Slack refusing posts, the API key refused, the webhook missing
  * gifts or failing its signature) email peter@soardcharity.com and
- * ALERT_EMAILS once a day each. Gifts themselves only ever go to Slack, and
+ * ALERT_EMAILS once a day each. Zeffy's API not answering (a 503, a timeout)
+ * emails only once it has lasted an hour: Zeffy's short outages fix
+ * themselves, and the next good check reads the last 2 days again. Gifts themselves only ever go to Slack, and
  * from $1,000 to the board page (./_board-gifts.js reads them from Zeffy).
  *
  * Anyone can send a bad signature, so one alone never emails anybody: a
@@ -59,6 +61,7 @@ const REJECT_NOTE_EVERY_MS = 10 * MIN; // refused deliveries noted at most this 
 const GIVE_UP_MS = 3 * 24 * 60 * MIN; // as long as Zeffy itself retries
 const ALERT_EVERY_MS = 24 * 60 * MIN;
 const FAILING_ALERT_AFTER_MS = 30 * MIN;
+const API_ALERT_AFTER_MS = 60 * MIN; // Zeffy down (5xx, a timeout) this long before anyone is told; a refused key is told at once
 const MAX_BODY = 512 * 1024;
 const CONFIG_KEY = 'zeffy-alerts';
 const DEFAULT_ALERT_EMAILS = ['peter@soardcharity.com'];
@@ -426,6 +429,9 @@ async function rejectedWasZeffy(env, rejected, listed, fetchImpl) {
   }
 }
 
+/** "Dec 1, 2:52 AM", in Eastern time */
+const easternTime = (iso) => new Date(iso).toLocaleString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
 /** A gift-alert problem, as the email the people who look after this get */
 export function zeffyAlertEmail({ title, detail, fix }) {
   return {
@@ -465,6 +471,8 @@ export async function runSweep(env, { now = Date.now(), fetchImpl = fetch } = {}
     const sinceS = Math.floor(Date.parse(since) / 1000);
     const nowS = Math.floor(now / 1000);
     const listed = new Set(); // payment ids Zeffy's API just named: real payments
+    let apiRead = null; // true: Zeffy answered; false: it didn't; null: not asked
+    let keyRefused = false;
 
     if (env.ZEFFY_API_KEY) {
       const from = Math.max(sinceS, nowS - SWEEP_WINDOW_S);
@@ -472,6 +480,7 @@ export async function runSweep(env, { now = Date.now(), fetchImpl = fetch } = {}
       if (to > from) {
         try {
           const payments = await listPayments(env, { from, to }, fetchImpl);
+          apiRead = true;
           summary.checked = payments.length;
           for (const p of payments) listed.add(String(p.id || ''));
           const known = new Set();
@@ -489,7 +498,9 @@ export async function runSweep(env, { now = Date.now(), fetchImpl = fetch } = {}
             if (r.result === 'failed') summary.failed++;
           }
         } catch (e) {
-          summary.error = e.status === 401 ? 'Zeffy refused ZEFFY_API_KEY' : e.message;
+          apiRead = false;
+          keyRefused = e.status === 401 || e.status === 403;
+          summary.error = keyRefused ? 'Zeffy refused ZEFFY_API_KEY' : (e.message || 'Zeffy didn’t answer');
         }
       }
     }
@@ -521,11 +532,20 @@ export async function runSweep(env, { now = Date.now(), fetchImpl = fetch } = {}
 
     // Problems a person has to fix
     const next = await readZeffyConfig(env.DB);
-    if (summary.error) {
+    // Since when Zeffy's API hasn't answered: a short outage on Zeffy's side
+    // fixes itself, and the next good check reads the last 2 days again
+    const apiFailingSince = apiRead === false ? (next.apiFailingSince || iso) : null;
+    if (keyRefused) {
       await alertOnce(env, next, 'api', {
         title: 'Gift alerts can’t check Zeffy',
         detail: `The 15-minute catch-up check for missed gifts failed: ${summary.error}.`,
         fix: 'Create a new API key in Zeffy → Settings → Integrations and put it in Cloudflare as ZEFFY_API_KEY.',
+      }, now);
+    } else if (apiRead === false && now - Date.parse(apiFailingSince) >= API_ALERT_AFTER_MS) {
+      await alertOnce(env, next, 'api', {
+        title: 'Gift alerts can’t check Zeffy',
+        detail: `The 15-minute catch-up check for missed gifts has been failing since ${easternTime(apiFailingSince)}: ${summary.error}. Gifts from Zeffy’s webhook still post, and the check catches up on the last 2 days once Zeffy answers.`,
+        fix: 'Usually Zeffy is down and nothing needs doing. If it lasts more than a day, check that ZEFFY_API_KEY in Cloudflare is the current key in Zeffy → Settings → Integrations, and ask Zeffy’s support.',
       }, now);
     }
     if (summary.missed && env.ZEFFY_WEBHOOK_SECRET) {
@@ -565,7 +585,7 @@ export async function runSweep(env, { now = Date.now(), fetchImpl = fetch } = {}
       }
     }
     await writeZeffyConfig(env.DB, {
-      since, alerted: next.alerted || {}, lastSweep: summary,
+      since, alerted: next.alerted || {}, lastSweep: summary, apiFailingSince,
       ...(summary.missed ? { lastMissed: { at: iso, count: summary.missed } } : {}),
       ...(checkedRejected ? { lastRejected: checkedRejected } : {}),
     });

@@ -48,7 +48,8 @@ globalThis.fetch = async (input, init = {}) => {
   if (url.host === 'api.zeffy.com') {
     world.zeffyCalls.push(url.href);
     assert.equal(init.headers.Authorization, 'Bearer zk_test');
-    if (world.zeffyStatus !== 200) return Response.json({ error: { message: 'Invalid API key.' } }, { status: world.zeffyStatus });
+    if (world.zeffyStatus === 401) return Response.json({ error: { message: 'Invalid API key.' } }, { status: 401 });
+    if (world.zeffyStatus !== 200) return new Response('Service Unavailable', { status: world.zeffyStatus });
     const one = url.pathname.match(/^\/api\/v1\/payments\/(.+)$/);
     if (one) {
       const p = world.payments.find((x) => x.id === decodeURIComponent(one[1]));
@@ -314,10 +315,42 @@ test('catch-up: a refused API key is reported once a day, and webhook gifts stil
   assert.equal(s.error, 'Zeffy refused ZEFFY_API_KEY');
   assert.equal(world.emails.length, 1);
   assert.match(world.emails[0].subject, /can’t check Zeffy/);
+  assert.match(world.emails[0].text, /Create a new API key/);
   await runSweep(env, { now: NOW + 15 * MIN });
   assert.equal(world.emails.length, 1);
   const r = await handleWebhook(env, signed(completed(payment())), { now: NOW });
   assert.equal((await r.json()).result, 'posted');
+});
+
+test('catch-up: Zeffy down for under an hour emails nobody, and its next good check starts the clock over', async () => {
+  await runSweep(env, { now: NOW - 30 * MIN }); // the site takes over
+  world.zeffyStatus = 503;
+  const s = await runSweep(env, { now: NOW });
+  assert.equal(s.error, 'Zeffy answered 503');
+  await runSweep(env, { now: NOW + 45 * MIN });
+  assert.equal(world.emails.length, 0, 'a short outage on Zeffy’s side tells nobody');
+  assert.equal((await readZeffyConfig(env.DB)).apiFailingSince, new Date(NOW).toISOString());
+  world.zeffyStatus = 200;
+  assert.equal((await runSweep(env, { now: NOW + 60 * MIN })).error, null);
+  assert.equal((await readZeffyConfig(env.DB)).apiFailingSince, null);
+  // Down again later: a fresh hour, not the old one
+  world.zeffyStatus = 503;
+  await runSweep(env, { now: NOW + 75 * MIN });
+  await runSweep(env, { now: NOW + 120 * MIN });
+  assert.equal(world.emails.length, 0);
+});
+
+test('catch-up: Zeffy down for an hour is emailed once, saying it’s Zeffy and not the key', async () => {
+  await runSweep(env, { now: NOW - 30 * MIN }); // the site takes over
+  world.zeffyStatus = 503;
+  for (let m = 0; m <= 60; m += 15) await runSweep(env, { now: NOW + m * MIN });
+  assert.equal(world.emails.length, 1);
+  assert.match(world.emails[0].subject, /can’t check Zeffy/);
+  assert.match(world.emails[0].text, /failing since Oct 20, 12:00 PM: Zeffy answered 503/);
+  assert.match(world.emails[0].text, /Usually Zeffy is down/);
+  assert.doesNotMatch(world.emails[0].text, /Create a new API key/);
+  for (let m = 75; m <= 180; m += 15) await runSweep(env, { now: NOW + m * MIN });
+  assert.equal(world.emails.length, 1, 'once a day');
 });
 
 test('catch-up: a wrong signing secret is reported when Zeffy itself is refused', async () => {
