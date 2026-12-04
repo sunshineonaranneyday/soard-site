@@ -7,8 +7,11 @@
  * unavailable. A single instance lives on window so the pill and the live
  * page never open two sockets.
  *
- * Watch party: a live page calls watch() so the hub counts it as a viewer,
- * then gets 'viewers', 'react' and 'msg' / 'msg-hide' events through on().
+ * Watch party: a live page calls watch() to join it, then gets 'viewers',
+ * 'react' and 'msg' / 'msg-hide' events through on(). It's one of the number
+ * watching only while it says playing(true): its live video is showing
+ * (workers/live-hub: email security software opening the "We're live" email's
+ * link joins but never plays, Peter, Dec 4 2026).
  */
 
 import { noteArrival, sender, onHuman, STAFF_KEY } from './live-stats';
@@ -97,6 +100,9 @@ function createClient() {
   const listeners = new Set<Listener>();
   const eventListeners: { [K in keyof LiveEvents]?: Set<EventListener<K>> } = {};
   let watching = false;
+  // This page's live video is showing (playing(), sent with each join so a reconnect keeps it)
+  let playingNow = false;
+  const joinParty = () => send({ t: 'watch', v: 2, p: playingNow ? 1 : 0 });
   const fire = <K extends keyof LiveEvents>(type: K, data: LiveEvents[K]) => {
     for (const l of (eventListeners[type] || []) as Set<EventListener<K>>) { try { l(data); } catch { /* listener bug */ } }
   };
@@ -202,7 +208,7 @@ function createClient() {
     } catch { schedulePoll(); return; }
     ws.onopen = () => {
       wsOk = true; failures = 0;
-      if (watching) send({ t: 'watch' });
+      if (watching) joinParty();
       fire('connection', { connected: true });
       clearTimeout(pollTimer);
       clearInterval(pingTimer);
@@ -276,10 +282,16 @@ function createClient() {
       if (state && settled && !staffHeld) l(shown(), { reminders, timezone });
       return () => listeners.delete(l);
     },
-    /** Count this page as a viewer (live pages only). Re-sent after reconnects. */
-    watch() { if (rehearsal || realtime) return; watching = true; send({ t: 'watch' }); },
-    /** Stop counting this tab as a viewer (it navigated away from the live page). */
-    unwatch() { if (!watching) return; watching = false; send({ t: 'unwatch' }); },
+    /** Join the watch party (live pages only): its number, hearts and messages. Re-sent after reconnects. */
+    watch() { if (rehearsal || realtime) return; watching = true; joinParty(); },
+    /** This page's live video is showing (true) or not (paused, the tab hidden): only a showing one is counted watching */
+    playing(on: boolean) {
+      if (rehearsal || realtime || !!on === playingNow) return;
+      playingNow = !!on;
+      if (watching) send({ t: 'play', on: playingNow ? 1 : 0 });
+    },
+    /** Leave the watch party (the tab navigated away from the live page). */
+    unwatch() { playingNow = false; if (!watching) return; watching = false; send({ t: 'unwatch' }); },
     /** Send a reaction to everyone watching. False when there is no real-time connection. */
     react(kind: ReactionKind) { return send({ t: 'react', k: kind }); },
     on<K extends keyof LiveEvents>(type: K, l: EventListener<K>) {

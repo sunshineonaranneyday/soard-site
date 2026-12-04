@@ -21,7 +21,9 @@
  *             with human = 0 and counted apart; its seconds are kept too, so a
  *             sign that comes later counts the whole visit. Rows from before
  *             Nov 21 2026 are 1, but for the scanner bursts after Dylan's and
- *             Max's emails, marked 0 by hand.
+ *             Max's emails, marked 0 by hand. Colin's (Dec 4 2026): 68 of the
+ *             137 visits in the 2 minutes after its email showed a sign, none
+ *             got a picture; marked 0 by hand too.
  *  Watching   the live page reports seconds actually played with the tab
  *             showing (/api/live-watch): every 20 s live, every 60 s on the
  *             replay. A report can't claim more than the time since that

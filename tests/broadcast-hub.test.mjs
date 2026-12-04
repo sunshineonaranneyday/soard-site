@@ -2,7 +2,8 @@
  * soard-live-hub (workers/live-hub/src/index.js): the limits and what leaves it
  *   no public routes but /health; 50 places kept for the admin; 40 site sockets
  *   per address; a token bucket per socket; state frames give a fixed reason;
- *   only Stream's three event names go out; the stored tick keeps kinds of work only
+ *   only Stream's three event names go out; the stored tick keeps kinds of work only;
+ *   the number watching counts only pages showing the live video, heard from lately
  * The Durable Object runs here against a fake ctx (sockets, storage, alarm).
  * Run: node --test tests/broadcast-hub.test.mjs
  */
@@ -42,10 +43,12 @@ globalThis.WebSocketRequestResponsePair = class { constructor(req, res) { this.r
 function fakeCtx() {
   const sockets = [];
   const store = new Map();
+  const pings = new Map(); // the runtime's last answer to each socket's 'ping'
   let alarm = null;
   return {
-    sockets, store,
+    sockets, store, pings,
     setWebSocketAutoResponse() {},
+    getWebSocketAutoResponseTimestamp(ws) { return pings.has(ws) ? new Date(pings.get(ws)) : null; },
     acceptWebSocket(ws, tags = []) { sockets.push({ ws, tags }); },
     getWebSockets(tag) { return sockets.filter((s) => !s.ws.closed && (!tag || s.tags.includes(tag))).map((s) => s.ws); },
     storage: {
@@ -149,4 +152,67 @@ test("the stored tick keeps kinds of work only, never kid slugs or send counts",
   assert.deepEqual(ctx.store.get('lastTick').work, ['email', 'kid']);
   const status = await (await hub.fetch(new Request('https://hub/status'))).json();
   assert.ok('watchers' in status, 'the binding-only status still has what Automations checks');
+});
+
+test('the number watching: pages showing the live video, not every page that joins (Peter, Dec 4 2026: "its going over 100")', async () => {
+  const realNow = Date.now;
+  let t = realNow();
+  Date.now = () => t;
+  globalThis.fetch = async () => RealResponse.json({ ok: true });
+  try {
+    const { ctx, hub } = newHub();
+    for (let i = 0; i < 4; i++) await connect(hub);
+    const [a, b, scanner, old] = ctx.getWebSockets();
+    const say = (ws, m) => hub.webSocketMessage(ws, JSON.stringify(m));
+    const lastViewers = (ws) => ws.frames().filter((f) => f.type === 'viewers').at(-1)?.n;
+    // Joining: the party (hearts, messages, the number), but not counted until its video shows
+    await say(a, { t: 'watch', v: 2, p: 0 });
+    assert.equal(lastViewers(a), 0, 'told the number as it joins, without itself');
+    await say(a, { t: 'play', on: 1 });
+    await say(b, { t: 'watch', v: 2, p: 1 }); // a reconnect while playing joins counted
+    await say(scanner, { t: 'watch', v: 2, p: 0 }); // the email's link opened by security software: never plays
+    await say(old, { t: 'watch' }); // a page from before "v":2: joined is watching, as before
+    assert.equal(hub.watchingCount(), 3);
+    assert.equal(hub.watchers().length, 4, 'all four in the party');
+    // A page from the party hears hearts whether or not it is counted
+    await say(scanner, { t: 'react', k: 'heart' });
+    assert.deepEqual(hub.pendingReactions, { heart: 1 });
+    clearTimeout(hub.reactTimer); hub.reactTimer = null; hub.pendingReactions = {};
+    // Paused, the tab hidden, a locked phone: out; playing again: back
+    await say(b, { t: 'play', on: 0 });
+    assert.equal(hub.watchingCount(), 2);
+    await say(b, { t: 'play', on: 1 });
+    assert.equal(hub.watchingCount(), 3);
+    // Not in the party: a play says nothing
+    const pill = (await connect(hub), ctx.getWebSockets().at(-1));
+    await say(pill, { t: 'play', on: 1 });
+    assert.equal(hub.watchingCount(), 3);
+    // Silent past 75 s (a phone that lost its signal leaves no close): out; its next ping brings it back
+    t += 60_000;
+    for (const ws of [a, old]) ctx.pings.set(ws, t);
+    t += 30_000;
+    assert.equal(hub.watchingCount(), 2, 'b, playing but unheard for 90 s, is out');
+    ctx.pings.set(b, t);
+    assert.equal(hub.watchingCount(), 3);
+    // The binding-only status: the number, and the whole party
+    const status = await (await hub.fetch(new Request('https://hub/status'))).json();
+    assert.equal(status.watchers, 3);
+    assert.equal(status.joined, 4);
+    // The alarm counts again with nothing else happening, and tells the party only when the number changed
+    hub.pushViewers();
+    const before = a.frames().length;
+    await hub.alarm();
+    assert.equal(a.frames().length, before, 'unchanged: nothing sent');
+    t += 80_000;
+    ctx.pings.set(a, t);
+    await hub.alarm();
+    assert.equal(lastViewers(a), 1, 'b and the old page went silent: only a');
+    assert.equal(lastViewers(scanner), 1, 'the uncounted in the party hear it too');
+    assert.equal(pill.frames().some((f) => f.type === 'viewers'), false, 'not the rest of the site');
+    // Leaving the live page, or closing it: out
+    await say(a, { t: 'unwatch' });
+    assert.equal(hub.watchingCount(), 0);
+  } finally {
+    Date.now = realNow;
+  }
 });

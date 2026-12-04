@@ -186,6 +186,8 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
   let sized: 'portrait' | 'landscape' | '' = '';
   let viewers = 0;
   let watching = false;
+  // (this live video has played: until it has, a stall or a reconnect isn't someone watching it)
+  let livePlayed = false;
   let slowConnect = false;
   // Live: going back through the broadcast so far (the player's: canSeek, behind)
   let liveSeek: LiveSeek = { canSeek: false, behind: 0 };
@@ -385,6 +387,7 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
     player = null;
     kind = '';
     pstatus = '';
+    livePlayed = false;
     liveSeek = { canSeek: false, behind: 0 };
     sized = '';
     revealAt = null; hasCaptions = false; cues = null;
@@ -407,6 +410,7 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
   function onStatus(st: PlayerStatus) {
     pstatus = st;
     root.dataset.pstatus = st;
+    if (kind === 'live' && (st === 'playing' || st === 'iframe')) livePlayed = true;
     if (st !== 'reconnecting') { reconnectingSince = 0; clearTimeout(endWaitTimer); }
     else if (!reconnectingSince) { reconnectingSince = Date.now(); clearTimeout(endWaitTimer); endWaitTimer = setTimeout(tellPage, END_WAIT_MS + 50); }
     repaintPlay?.();
@@ -645,7 +649,21 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
       glide.onfinish = done; glide.oncancel = done;
     });
   }
+  // One of the number watching only while the live video is on the screen (Peter, Dec 4 2026, at Colin's reveal: "its
+  // going over 100" when about 30 were watching: some 140 visits from the "We're live" email's link were email security
+  // software, which never plays a second). Playing, or stalled or reconnecting after it has played, with the tab
+  // showing: never before the picture comes, nor paused, at Tap to watch, in a hidden tab or a locked phone, or under
+  // "That's the reveal!". The page is in the watch party all the same (hearts, messages); live-client sends it on
+  // only when it changes.
+  function sayPlaying() {
+    let shown = true;
+    try { shown = document.visibilityState === 'visible'; } catch { /* as if showing */ }
+    client.playing(watching && shown && kind === 'live' && view.mode === 'live' && !endShown && livePlayed
+      && (pstatus === 'playing' || pstatus === 'buffering' || pstatus === 'reconnecting' || pstatus === 'iframe'));
+  }
+  document.addEventListener('visibilitychange', sayPlaying);
   function paint() {
+    sayPlaying();
     const v = video();
     const isVideo = !!player && pstatus !== 'iframe';
     const showing = pstatus === 'playing' || pstatus === 'buffering' || pstatus === 'paused';
@@ -1495,6 +1513,7 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
       unmount();
       mounted = '';
       if (watching) { watching = false; client.unwatch(); }
+      document.removeEventListener('visibilitychange', sayPlaying);
       io?.disconnect();
       removeEventListener('scroll', onFollowScroll);
       cancelAnimationFrame(follow);

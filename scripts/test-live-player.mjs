@@ -46,6 +46,12 @@
  *   - the sound plays on a computer when it comes as its own track, the way
  *     Cloudflare Stream sends it (tests/fixtures/live-hls/split: the portrait
  *     fixture's picture and sound as separate fMP4 renditions)
+ *   - the number watching (Peter, Dec 4 2026: "its going over 100"): the page
+ *     joins the watch party at once but tells the hub it's watching only while
+ *     its live video shows (not before the picture comes, paused, in a hidden
+ *     tab), joining again after a reconnect as it was; a page whose picture
+ *     never comes (email security software) never says it; the real-time view
+ *     never joins. ONLY=watching runs just these.
  * Screenshots land in test-results/live-player/. Exits non-zero on any
  * failure or console error.
  */
@@ -324,6 +330,96 @@ try {
     ok(again <= 1 && rb3 != null && rb3 >= 3 && rb3 <= 9, `real time: back by itself, nothing shown twice, a few seconds behind again (${again} frames again; ${rb3?.toFixed(1)} s)`);
   }
   if (process.env.ONLY === 'realtime') throw Object.assign(new Error('only the real-time view'), { only: true });
+
+  console.log('\n▶ the number watching: the page joins the watch party, and is counted only while its live video shows');
+  // Peter, Dec 4 2026, at Colin's reveal: "its going over 100" when about 30 were watching. Some 140 visits from the
+  // "We're live" email's link in two minutes were email security software, none of which ever got a picture. The hub
+  // (workers/live-hub, tests/broadcast-hub.test.mjs) counts a page that joins with "v":2 only while it says
+  // {"t":"play","on":1}. Here the page's socket is a stand-in that keeps what the page sends
+  {
+    state = STATES.live; feed.shape = 'portrait'; feed.down = false;
+    if (recordings.get(feed.rec).closed || feed.phone !== 'on') phoneOn();
+    const socketed = async () => {
+      const pg = await browser.newPage();
+      pg.on('console', (m) => { if (m.type() === 'error' && !/WebSocket|Failed to load resource|cloudflareinsights\.com/.test(m.text())) errors.push(m.text()); });
+      pg.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+      await pg.evaluateOnNewDocument(() => {
+        const w = window;
+        w.__sent = []; w.__socks = [];
+        class HubSocket {
+          constructor() { this.readyState = 0; w.__socks.push(this); setTimeout(() => { if (this.readyState) return; this.readyState = 1; this.onopen?.({}); }, 50); }
+          send(s) { if (this.readyState !== 1) throw new Error('not open'); if (s !== 'ping') w.__sent.push(JSON.parse(s)); }
+          close() { if (this.readyState === 3) return; this.readyState = 3; setTimeout(() => this.onclose?.({}), 0); }
+        }
+        w.WebSocket = HubSocket;
+      });
+      await mock(pg);
+      await pg.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+      return pg;
+    };
+    const sentBy = (pg) => pg.evaluate(() => window.__sent.filter((m) => m.t !== 'react'));
+    const lastPlay = async (pg) => (await sentBy(pg)).filter((m) => m.t === 'play' || m.t === 'watch').map((m) => (m.t === 'play' ? m.on : m.p)).at(-1);
+    const shown = (pg, on) => pg.evaluate((s) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (s ? 'visible' : 'hidden') });
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => !s });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, on);
+
+    // Someone watching
+    const wp = await socketed();
+    feed.held = [];
+    await wp.goto(`${BASE}/live/?visit=${++visits}`, { waitUntil: 'domcontentloaded' });
+    await wp.waitForFunction(() => window.__sent.some((m) => m.t === 'watch'), { timeout: 15000 }).catch(() => null);
+    await sleep(1500);
+    let sent = await sentBy(wp);
+    ok(sent.length === 1 && sent[0].t === 'watch' && sent[0].v === 2 && sent[0].p === 0, `before the picture comes, the page joins the watch party but isn't watching yet (${JSON.stringify(sent)})`);
+    for (const send of feed.held.splice(0)) send();
+    feed.held = null;
+    await waitFor(wp, ['playing'], 30000);
+    await sleep(500);
+    sent = await sentBy(wp);
+    ok(JSON.stringify(sent.slice(1)) === JSON.stringify([{ t: 'play', on: 1 }]), `once its picture plays: watching, said once (${JSON.stringify(sent.slice(1))})`);
+    await wp.evaluate(() => document.querySelector('.stage__player video').pause());
+    await sleep(500);
+    const paused = await lastPlay(wp);
+    await wp.evaluate(() => document.querySelector('.stage__player video').play());
+    await waitFor(wp, ['playing'], 20000); await sleep(500);
+    const again = await lastPlay(wp);
+    ok(paused === 0 && again === 1, `paused: not watching; playing again: watching (${paused}, then ${again})`);
+    await shown(wp, false); await sleep(300);
+    const hidden = await lastPlay(wp);
+    await shown(wp, true); await sleep(300);
+    const back = await lastPlay(wp);
+    ok(hidden === 0 && back === 1, `the tab hidden or the phone locked: not watching; showing again: watching (${hidden}, then ${back})`);
+    // The connection drops and comes back: it joins again as it is, watching
+    const before = (await sentBy(wp)).length;
+    await wp.evaluate(() => window.__socks.at(-1).close());
+    await wp.waitForFunction((n) => window.__sent.length > n, { timeout: 15000 }, before).catch(() => null);
+    const rejoin = (await sentBy(wp)).slice(before);
+    ok(rejoin.length === 1 && rejoin[0].t === 'watch' && rejoin[0].v === 2 && rejoin[0].p === 1, `reconnected while playing: joins again, watching (${JSON.stringify(rejoin)})`);
+    await wp.close();
+
+    // A visit whose picture never comes (email security software opening the email's link, 0 of 133 got a picture at
+    // Colin's reveal): in the party, never watching
+    const scan = await socketed();
+    feed.held = [];
+    await scan.goto(`${BASE}/live/?visit=${++visits}`, { waitUntil: 'domcontentloaded' });
+    await sleep(12000);
+    sent = await sentBy(scan);
+    ok(sent.length >= 1 && sent[0].t === 'watch' && sent.every((m) => (m.t === 'play' ? m.on === 0 : m.p === 0)), `a page whose picture never comes is never counted watching (${JSON.stringify(sent)})`);
+    await scan.close();
+    feed.held = null;
+
+    // Staff's real-time view: never joins, so never counted
+    const rt = await socketed();
+    await rt.goto(`${BASE}/live/?realtime&visit=${++visits}`, { waitUntil: 'domcontentloaded' });
+    await waitFor(rt, ['playing'], 45000); await sleep(1000);
+    sent = await sentBy(rt);
+    ok(sent.length === 0, `the real-time view, playing, sends nothing to be counted (${JSON.stringify(sent)})`);
+    await rt.close();
+    await page.bringToFront();
+  }
+  if (process.env.ONLY === 'watching') throw Object.assign(new Error('only the number watching'), { only: true });
 
   for (const [name, vp] of VIEWPORTS) {
     console.log(`\n▶ live, portrait picture — ${name}`);
@@ -1524,7 +1620,7 @@ try {
   const fb = await page.$eval('[data-live="cta-facebook"]', (a) => !a.hidden);
   ok(!g.party && fb, 'photo hero with Watch on Facebook');
 } catch (e) {
-  // (ONLY=realtime: just the real-time view's checks)
+  // (ONLY=realtime: just the real-time view's checks; ONLY=watching: it and the number watching's)
   if (!e?.only) throw e;
 } finally {
   await browser.close();

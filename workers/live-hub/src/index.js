@@ -22,12 +22,26 @@
  *  3. Snapshot. The last public state is stored, so a new socket gets the
  *     current state instantly on connect.
  *
- *  4. Watch party. Live pages send {"t":"watch"} so they count as viewers
- *     (every page on the site holds a socket for the LIVE pill, so plain
- *     connections are not viewers). Viewers get the viewer count, each
- *     other's reactions ({"t":"react","k":"heart"}, batched every 400 ms and
- *     rate limited per socket) and messages for the family, which the Pages
- *     Function screens and then hands over with POST /relay.
+ *  4. Watch party. Live pages send {"t":"watch"} to join it (every page on
+ *     the site holds a socket for the LIVE pill, so plain connections are not
+ *     in it). Those in it get the number watching, each other's reactions
+ *     ({"t":"react","k":"heart"}, batched every 400 ms and rate limited per
+ *     socket) and messages for the family, which the Pages Function screens
+ *     and then hands over with POST /relay.
+ *
+ *     The number watching counts only pages showing the live video (Peter,
+ *     Dec 4 2026, at Colin's reveal: "its going over 100", when about 30 were
+ *     watching). A page joins with {"t":"watch","v":2} and then says
+ *     {"t":"play","on":1|0} as its video plays or stops showing (paused, the
+ *     tab hidden, a locked phone), so email security software opening the
+ *     "We're live" email's link, which never plays a second of video, is
+ *     never counted (at Colin's: about 140 such visits in the two minutes
+ *     after the email, at least 52 at once). A page whose socket has been
+ *     silent past STALE_MS (it pings every 25 s) isn't counted either: a
+ *     phone that lost its signal mid-reveal leaves no close behind. Pages
+ *     from before "v":2 count as they always did (joined is watching), and
+ *     the alarm counts again on each beat, so the stale drop out by
+ *     themselves.
  *
  * The Pages project binds this class as LIVE_HUB (wrangler.toml,
  * durable_objects.bindings with script_name = "soard-live-hub") and pushes
@@ -68,6 +82,7 @@ const REACT_FLUSH_MS = 400;
 const REACT_WINDOW_MS = 3000;
 const REACT_MAX_PER_WINDOW = 15;
 const VIEWERS_DEBOUNCE_MS = 2000;
+const STALE_MS = 75 * 1000;  // a page pings every 25 s: three missed and it isn't watching
 const RELAY_TYPES = new Set(['msg', 'msg-hide']);
 
 function pickInterval(state) {
@@ -131,6 +146,8 @@ export class LiveHub extends DurableObject {
       const [client, server] = Object.values(pair);
       // Site sockets carry their address as a tag, so counting them per address is one lookup
       this.ctx.acceptWebSocket(server, role === 'site' && ip ? [role, `ip:${ip}`] : [role]);
+      // (when it was last heard from, until its first ping: watchingCount)
+      server.serializeAttachment({ at: Date.now() });
       const state = (await this.ctx.storage.get('state')) || null;
       server.send(JSON.stringify({ type: 'state', state, reason: 'connect', ts: Date.now() }));
       await this.ensureAlarm(state);
@@ -182,7 +199,9 @@ export class LiveHub extends DurableObject {
         ok: true,
         clients: this.ctx.getWebSockets().length,
         adminClients: this.ctx.getWebSockets('admin').length,
-        watchers: this.watchers().length,
+        // The number watching (pages showing the live video), and every page in the watch party
+        watchers: this.watchingCount(),
+        joined: this.watchers().length,
         reactions: reactions && reactions.broadcastId === (state?.id || null) ? reactions : null,
         phase: state?.phase || 'idle',
         lastTick: lastTick || null,
@@ -240,10 +259,18 @@ export class LiveHub extends DurableObject {
     let m;
     try { m = JSON.parse(message); } catch { return; }
     if (m.t === 'watch') {
+      // ("v":2: counted only while it says its video is showing, "p" as it joins; a reconnect joins again with it)
       const att = ws.deserializeAttachment() || {};
-      if (!att.w) ws.serializeAttachment({ ...att, w: 1 });
-      try { ws.send(JSON.stringify({ type: 'viewers', n: this.watchers().length, ts: Date.now() })); } catch {}
+      ws.serializeAttachment({ ...att, w: 1, at: Date.now(), ...(m.v === 2 ? { v: 2, p: m.p ? 1 : 0 } : {}) });
+      try { ws.send(JSON.stringify({ type: 'viewers', n: this.watchingCount(), ts: Date.now() })); } catch {}
       this.scheduleViewers();
+    } else if (m.t === 'play') {
+      // The page's live video showing ({"on":1}) or not ({"on":0}: paused, the tab hidden, the phone locked)
+      const att = ws.deserializeAttachment() || {};
+      if (!att.w) return;
+      const p = m.on ? 1 : 0;
+      ws.serializeAttachment({ ...att, v: 2, p, at: Date.now() });
+      if (att.p !== p || att.v !== 2) this.scheduleViewers();
     } else if (m.t === 'unwatch') {
       // Left the live page but kept the tab (client-side navigation): stop counting it
       const att = ws.deserializeAttachment() || {};
@@ -266,11 +293,29 @@ export class LiveHub extends DurableObject {
     if (watching) this.scheduleViewers();
   }
 
-  /** Sockets on a live page (they sent {"t":"watch"}). */
+  /** Sockets on a live page (they sent {"t":"watch"}): the watch party, who get its hearts, messages and number. */
   watchers() {
     return this.ctx.getWebSockets('site').filter((ws) => {
       try { return !!(ws.deserializeAttachment() || {}).w; } catch { return false; }
     });
+  }
+
+  /**
+   * The number watching: the watch party's pages showing the live video ({"t":"play","on":1}; a page from before
+   * "v":2 by joining), each heard from within STALE_MS (its last ping, or its last word to the hub).
+   */
+  watchingCount(now = Date.now()) {
+    let n = 0;
+    for (const ws of this.watchers()) {
+      let a;
+      try { a = ws.deserializeAttachment() || {}; } catch { continue; }
+      if (a.v === 2 && !a.p) continue;
+      let heard = Number(a.at) || 0;
+      try { const t = this.ctx.getWebSocketAutoResponseTimestamp?.(ws); if (t) heard = Math.max(heard, t.getTime()); } catch { /* not this runtime */ }
+      if (heard && now - heard > STALE_MS) continue;
+      n++;
+    }
+    return n;
   }
 
   /** Send to viewers and the admin; the rest of the site only needs state. */
@@ -287,11 +332,16 @@ export class LiveHub extends DurableObject {
     if (this.viewersTimer) return;
     this.viewersTimer = setTimeout(() => {
       this.viewersTimer = null;
-      const n = this.watchers().length;
-      if (n === this.lastViewers) return;
-      this.lastViewers = n;
-      this.broadcastWatchers({ type: 'viewers', n, ts: Date.now() });
+      this.pushViewers();
     }, VIEWERS_DEBOUNCE_MS);
+  }
+
+  /** The number watching to the watch party and the admin, when it has changed */
+  pushViewers() {
+    const n = this.watchingCount();
+    if (n === this.lastViewers) return;
+    this.lastViewers = n;
+    this.broadcastWatchers({ type: 'viewers', n, ts: Date.now() });
   }
 
   async flushReactions() {
@@ -315,6 +365,8 @@ export class LiveHub extends DurableObject {
 
   async alarm() {
     await this.tick('alarm');
+    // (counted again each beat: a page gone silent drops out of the number with nothing else happening)
+    if (this.watchers().length || this.lastViewers > 0) this.pushViewers();
     await this.ensureAlarm();
   }
 
