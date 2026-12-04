@@ -111,8 +111,9 @@ export function noteArrival(): void {
 export function shareable(href: string): string {
   try {
     const url = new URL(href);
-    // (and a staff rehearsal's mark, live-client.ts rehearsal: a shared rehearsal link would send people to sign in)
-    for (const k of [...url.searchParams.keys()]) if (k === 'src' || k === 'rehearsal' || k.startsWith('utm_')) url.searchParams.delete(k);
+    // (and a staff rehearsal's or real-time view's mark, live-client.ts rehearsal and realtime: a shared link with one
+    // would send people to sign in)
+    for (const k of [...url.searchParams.keys()]) if (k === 'src' || k === 'rehearsal' || k === 'realtime' || k.startsWith('utm_')) url.searchParams.delete(k);
     return url.toString();
   } catch { return href; }
 }

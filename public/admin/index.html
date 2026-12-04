@@ -1385,9 +1385,9 @@
     .bc-room > .bc-card-head { margin-bottom: .5rem; }
     .bc-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 1rem; margin-bottom: 1rem; }
     .bc-pair > .card { margin: 0; }
-    .bc-mini h3, .bc-family h3 { font-size: var(--fs-base); margin-bottom: .35rem; }
-    .bc-mini p, .bc-family p { margin: 0 0 .75rem; }
-    .bc-family { display: flex; gap: 1.25rem; align-items: center; }
+    .bc-mini h3, .bc-family h3, .bc-realtime h3 { font-size: var(--fs-base); margin-bottom: .35rem; }
+    .bc-mini p, .bc-family p, .bc-realtime p { margin: 0 0 .75rem; }
+    .bc-family, .bc-realtime { display: flex; gap: 1.25rem; align-items: center; }
     .bc-family-body { min-width: 0; flex: 1; }
     /* The staff rehearsal of the live page, under the mic check's preview (BcRehearsal) */
     .bc-rehearse { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--color-border); }
@@ -1513,7 +1513,7 @@
     @media (max-width: 768px) {
       .page-header.bc-header { flex-direction: row; align-items: flex-start; }
       .page-header.bc-header .btn { flex: none; }
-      .bc-family { flex-direction: column; align-items: flex-start; }
+      .bc-family, .bc-realtime { flex-direction: column; align-items: flex-start; }
       .bc-rows .bc-row { grid-template-columns: 1fr; }
       .bc-savebar { left: .75rem; right: .75rem; bottom: calc(.5rem + env(safe-area-inset-bottom, 0px)); }
     }
@@ -5573,6 +5573,25 @@
       </div>`;
     }
 
+    // Staff's real-time view of the live page (live-client.ts realtime): the same page as everyone's, the video a few
+    // seconds behind the phone instead of 20, for showing the reveal to people in the room. Opened through
+    // /admin/realtime, which signs an iPad or phone in first. Peter, Dec 4 2026: "i want the 2nd to be real time for
+    // admin only so that they can share it with viewers in person"
+    const BC_REALTIME_URL = `${location.origin}/admin/realtime`;
+    function BcRealtime({ live }) {
+      return html`<div class="card bc-realtime">
+        <${QrCode} value=${BC_REALTIME_URL} size=${104} ecc="M" label="Open it on an iPad" />
+        <div class="bc-family-body">
+          <h3>Real-time view for the room</h3>
+          <p class="text-sm text-muted">The live page exactly as viewers see it, but about 15 seconds ahead of it, nearly as it happens, to show people there in person${live ? '' : ' once the reveal starts'}. Staff only: an iPad asks for the emailed code the first time. If the phone's signal drops, it shows Reconnecting sooner than the public page does.</p>
+          <div class="bc-btns">
+            <a class="btn btn-primary btn-sm" href="/admin/realtime" target="_blank" rel="noopener">Open the real-time view</a>
+            <${CopyBtn} text=${BC_REALTIME_URL} label="Copy link" />
+          </div>
+        </div>
+      </div>`;
+    }
+
     // A staff rehearsal of the live page (functions/api/_broadcast-rehearsal.js): the real live page, driven by the
     // rehearsal feed, that only signed-in staff can open (from the countdown through going live to the replay).
     // Opened through /admin/rehearsal, which signs a phone in first. Peter, Nov 17 2026: "i need a way to do real live
@@ -6154,6 +6173,7 @@
       if (st.source === 'manual' && phase !== 'idle') sub.push(html`<span>Emergency banner (no stream)</span>`);
       const links = [];
       if (pub.liveUrl && phase !== 'idle') links.push(html`<a href=${pub.liveUrl} target="_blank" rel="noopener">Live page ↗</a>`);
+      if (st.source !== 'manual' && !testing && (sched || live)) links.push(html`<a href="/admin/realtime" target="_blank" rel="noopener">Real-time view (staff) ↗</a>`);
       if (st.fb?.permalink) links.push(html`<a href=${st.fb.permalink} target="_blank" rel="noopener">Facebook post ↗</a>`);
       if (st.jobId && (sched || live)) links.push(html`<a href=${`https://app.jobtread.com/jobs/${st.jobId}/schedule`} target="_blank" rel="noopener">Change it in JobTread ↗</a>`);
 
@@ -6281,6 +6301,8 @@
         </div>`}
         <${BcFamilyQr} addToast=${addToast} />
       </div>`;
+      // (for showing the reveal to people in the room: Peter, Dec 4 2026)
+      const realtimeCard = (sched || live) && !testing && st.source !== 'manual' ? html`<${BcRealtime} live=${live} />` : null;
 
       // Every upcoming reveal and what has gone out for it (where the schedule form used to be)
       const tracker = html`<${RevealTracker} addToast=${addToast} refreshKey=${`${trackKey}:${st.broadcastId || ''}:${phase}`} />`;
@@ -6292,8 +6314,8 @@
         <${BcEmergency} kids=${kids} busy=${busy} act=${act} />`;
       if (sched) return html`${status}
         ${editing ? html`<${BcCustomize} key=${`edit-${st.broadcastId}`} current=${{ kidSlug: pub.kidSlug, kidName: pub.kidName, title: pub.title, message: pub.message, image: st.image, kitLive: kitWanted, revealAt: st.revealAtSeconds != null ? String(st.revealAtSeconds / 60) : '' }} kit=${kit} busy=${busy} act=${act} addToast=${addToast} onDone=${() => setEditing(false)} onCancel=${() => setEditing(false)} />` : null}
-        ${setupNote}${preflight}${micPanel}${liveRoom}${tracker}${messages}${tools}`;
-      if (live) return html`${status}${liveRoom}${messages}<${BcSends} sends=${data.sends} />`;
+        ${setupNote}${preflight}${micPanel}${liveRoom}${realtimeCard}${tracker}${messages}${tools}`;
+      if (live) return html`${status}${liveRoom}${realtimeCard}${messages}<${BcSends} sends=${data.sends} />`;
       return html`${status}
         <${BcReplay} recordings=${data.recordings} busy=${busy} act=${act} />
         ${st.reel || st.replayUid ? html`<${BcReel} key=${st.broadcastId} reel=${st.reel} whole=${c?.reels?.length === 'whole'} fb=${c?.reels?.facebook !== false} busy=${busy} act=${act} setConfirm=${setConfirm} />` : null}

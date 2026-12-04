@@ -233,6 +233,20 @@ try {
       await clickText('.bc-form button', /^Cancel$/);
     }
     if (name === 'idle') ok(/Email our Kit list \(All subscribers\) when we go live/.test(nowText), 'idle: schedule form has the Kit switch');
+    // Staff's real-time view for the room (Peter, Dec 4 2026): on Now while a reveal is coming up or live, through the sign-in
+    {
+      const rt = await page.evaluate(() => {
+        const card = document.querySelector('.bc-realtime');
+        const open = card?.querySelector('a.btn');
+        const link = [...document.querySelectorAll('.bc-links a')].find((a) => /Real-time view/.test(a.textContent));
+        return { card: !!card, qr: !!card?.querySelector('.bc-qr svg'), href: open?.getAttribute('href'), target: open?.getAttribute('target'), text: card?.innerText || '', link: link?.getAttribute('href') || null };
+      });
+      if (name === 'live' || name === 'scheduled') {
+        ok(rt.card && rt.qr && rt.href === '/admin/realtime' && rt.target === '_blank' && rt.link === '/admin/realtime' && /about 15 seconds ahead of it, nearly as it happens/.test(rt.text),
+          `${name}: the real-time view for the room, with a code for an iPad, opened through the sign-in (${rt.href}, link ${rt.link})`);
+        if (name === 'live') await (await page.$('.bc-realtime')).screenshot({ path: `${OUT}admin-realtime.png` });
+      } else ok(!rt.card && !rt.link, `${name}: no real-time view (no reveal coming up or live)`);
+    }
 
     if (name === 'live') {
       console.log('  · messages, engagement, keepsake, history (live)');

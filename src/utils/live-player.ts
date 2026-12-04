@@ -132,28 +132,80 @@ interface Options {
   onFeedEnd?: () => void;
   /** Live: waitingForMore changed */
   onWaitingForMore?: (waiting: boolean) => void;
+  /** Live: staff's real-time view (live-client.ts realtime): REALTIME_DELAY_S behind instead of LIVE_DELAY_S (livePace) */
+  realtime?: boolean;
 }
 
 /** Live: how far behind the phone viewers watch (Peter, Nov 18 2026: "about 20 seconds") */
 export const LIVE_DELAY_S = 20;
-/** Live: further behind than this, and not by choice, the picture jumps to the usual delay (the player's own rule: hls.js never moves the live picture) */
-const LIVE_MAX_BEHIND_S = LIVE_DELAY_S + 30;
-/** Live: within this many seconds of the usual delay counts as at the live moment (the delay's own drift never shows) */
-const AT_LIVE_SLACK_S = 6;
+/**
+ * Live, staff's real-time view (Peter, Dec 4 2026: "i want the 2nd to be real time for admin only so that they can share
+ * it with viewers in person"): this far behind the recording's newest piece. The same recording, playlist and player as
+ * everyone's, so it holds, ends and never repeats the same way; only the cushion is smaller. Stream's pieces are 2 s and
+ * the player hears of a new one up to a playlist reload (2 s) late, so 6 s (hls.js's own default, three pieces) is the
+ * least that plays through without stopping on a good connection: a drop of the phone's signal longer than a few
+ * seconds shows here as Reconnecting, where viewers 20 s behind never see it
+ */
+export const REALTIME_DELAY_S = 6;
 /** Live: going back is offered once the broadcast reaches this far before the live moment */
 const SEEK_MIN_S = 30;
 /** Live: at most this much faster to catch up after a dip, too gently to notice (the sound keeps its pitch) */
 const REBUILD_RATE = 0.97;
-const REBUILD_BELOW_S = LIVE_DELAY_S - 5;
-const REBUILD_TO_S = LIVE_DELAY_S - 1;
 /**
  * Live: later than the usual delay by more than a few seconds (the viewer's own signal, a phone busy for a moment), the
  * picture plays this much faster until it's back, just as gently (the sound keeps its pitch). Measured on the real feed,
  * Nov 19 2026: without it viewers drifted to 25 to 32 s behind and stayed there
  */
 const CATCH_UP_RATE = 1.03;
-const CATCH_UP_ABOVE_S = LIVE_DELAY_S + 3;
-const CATCH_UP_TO_S = LIVE_DELAY_S + 1;
+
+/** Live: how far behind the newest piece a player keeps the picture, and its rules for staying there (livePace) */
+export interface LivePace {
+  /** Seconds behind the recording's newest piece: the live moment */
+  delay: number;
+  /** Further behind than this, and not by choice, the picture jumps to the live moment (the player's own rule: hls.js never moves the live picture) */
+  maxBehind: number;
+  /** Within this many seconds of the live moment counts as at it (the delay's own drift never shows) */
+  slack: number;
+  /** Less cushion than this: REBUILD_RATE until it's back to rebuildTo */
+  rebuildBelow: number;
+  rebuildTo: number;
+  /** More than this behind the newest piece: CATCH_UP_RATE until it's back to catchUpTo */
+  catchUpAbove: number;
+  catchUpTo: number;
+  /** After a hold (or a start-over at the live moment), the feed has to reach this far past the held frame before it plays on */
+  resume: number;
+  /**
+   * A viewer's first start waits until the recording reaches this far (the delay and a little more), then starts
+   * exactly `delay` behind its newest moment. Peter's test, Nov 18 2026: viewers there before the video started were
+   * started by the player's own guess at the live moment, only 5 to 15 s behind, and stayed there; now "Waiting for the
+   * camera" stays up those few seconds longer instead (the crew films before the reveal moment, so nobody misses anything)
+   */
+  firstStart: number;
+  /** A recording newer than the one the viewer was on, and no longer than this: watched from its first second (nothing was filmed between) */
+  fromStart: number;
+}
+
+/**
+ * Everyone's pace (20 s behind, a drop under that never seen), or staff's real-time view's (REALTIME_DELAY_S): the same
+ * rules around a smaller delay, except that the real-time view jumps to the live moment sooner (16 s behind, not 50),
+ * counts only 3 s either side of it as at it, and starts a newer recording at the live moment unless it's only a few
+ * seconds old (it's there to keep up with the room)
+ */
+export function livePace(realtime = false): LivePace {
+  const delay = realtime ? REALTIME_DELAY_S : LIVE_DELAY_S;
+  return {
+    delay,
+    maxBehind: delay + (realtime ? 10 : 30),
+    slack: realtime ? 3 : 6,
+    rebuildBelow: delay - 5,
+    rebuildTo: delay - 1,
+    catchUpAbove: delay + 3,
+    catchUpTo: delay + 1,
+    resume: delay - 2,
+    firstStart: delay + 2,
+    fromStart: delay + (realtime ? 4 : 30),
+  };
+}
 /** Live: the only move hls.js may make by itself once the picture is up: forward, over a gap in what's loaded, by at most this */
 const ENGINE_STEP_MAX_S = 3;
 /** Live, Safari's own player: how often it reads the recording's playlist for its newest second (Safari's own seekable end trails that by three pieces or more) */
@@ -177,16 +229,6 @@ const RETRY_SLOW_MS = 10_000;
 const BACK_OVER_SHOWN_S = 0.5;
 /** After a stop, the recording has to reach this far past where the viewer was before the player starts again */
 const RESUME_NEW_S = 1;
-/** A recording newer than the one the viewer was on, and no longer than this: watched from its first second (nothing was filmed between) */
-const NEW_RECORDING_FROM_START_S = LIVE_DELAY_S + 30;
-/**
- * Live: a viewer's first start waits until the recording reaches this far (the usual delay and a little more), then
- * starts exactly LIVE_DELAY_S behind its newest moment. Peter's test, Nov 18 2026: viewers there before the video
- * started were started by the player's own guess at the live moment, only 5 to 15 s behind, and stayed there; now
- * "Waiting for the camera" stays up those few seconds longer instead (the crew films before the reveal moment, so
- * nobody misses anything)
- */
-const FIRST_START_S = LIVE_DELAY_S + 2;
 /** Reading Stream's playlists before a start: past this, start anyway and let the player find out */
 const FEED_CHECK_MS = 5000;
 
@@ -238,6 +280,8 @@ interface FeedLook {
 export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle {
   const p = opts.player;
   const live = p.kind === 'live';
+  // (how far behind the newest piece, and its rules: everyone's 20 s, or staff's real-time view)
+  const pace = livePace(live && !!opts.realtime);
   const urls = streamUrls(p);
   const video = document.createElement('video');
   video.setAttribute('playsinline', '');
@@ -505,7 +549,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     // seconds, and only after LOOK_FAILS_MAX looks in a row play the plain live playlist (no going back, and a start-
     // over can't know where the viewer was) rather than nothing
     const unsure = (): FeedLook => (++lookFails >= LOOK_FAILS_MAX ? play(null, -1) : { go: null, closed: false });
-    const need = chosen ? RESUME_NEW_S : LIVE_DELAY_S - 2;
+    const need = chosen ? RESUME_NEW_S : pace.resume;
     try {
       // Which recording is on (null: none)
       const input = await media(urls.input);
@@ -539,10 +583,10 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
       // one plays from its first second if it's short (nothing was filmed between)
       if (seen) {
         if (span.total < need) return { go: null, closed: false };
-        return play(rec, span.total <= NEW_RECORDING_FROM_START_S ? 0 : Math.max(0, span.total - LIVE_DELAY_S));
+        return play(rec, span.total <= pace.fromStart ? 0 : Math.max(0, span.total - pace.delay));
       }
-      if (span.total < FIRST_START_S) return { go: null, closed: false };
-      return play(rec, Math.max(0, span.total - LIVE_DELAY_S));
+      if (span.total < pace.firstStart) return { go: null, closed: false };
+      return play(rec, Math.max(0, span.total - pace.delay));
     } catch {
       return unsure();
     } finally {
@@ -567,7 +611,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
       if (end == null) return;
       nativePlace = null;
       const s = video.seekable;
-      seekTo(Math.max(s.length ? s.start(0) : 0, end - LIVE_DELAY_S));
+      seekTo(Math.max(s.length ? s.start(0) : 0, end - pace.delay));
     };
     video.addEventListener('loadedmetadata', () => nativePlace?.(), { once: true });
     video.addEventListener('progress', function place() { if (nativePlace) nativePlace(); else video.removeEventListener('progress', place); });
@@ -628,7 +672,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
       // stopped feed's last seconds faster, eating the cushion) nor jumps to its own idea of the live moment: the delay
       // is the player's (rebuild, below), and so is every move of the live picture (engineMove)
       lowLatencyMode: false,
-      ...(live ? { liveSyncDuration: LIVE_DELAY_S, liveMaxLatencyDuration: 1e9, startPosition: startAt } : {}),
+      ...(live ? { liveSyncDuration: pace.delay, liveMaxLatencyDuration: 1e9, startPosition: startAt } : {}),
       maxLiveSyncPlaybackRate: 1,
       backBufferLength: 30,
       capLevelToPlayerSize: true,
@@ -749,10 +793,10 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
   /**
    * The delay, kept by the player alone (hls.js never moves the live picture nor changes its speed):
    *   - the cushion: each short stop of the feed uses some of it up (nothing was filmed meanwhile), and once it's gone
-   *     the next would hold. With less than REBUILD_BELOW_S of it the picture plays REBUILD_RATE as fast (too little to
-   *     notice; the sound keeps its pitch) until it's back to REBUILD_TO_S
+   *     the next would hold. With less than pace.rebuildBelow of it the picture plays REBUILD_RATE as fast (too little to
+   *     notice; the sound keeps its pitch) until it's back to pace.rebuildTo
    *   - later than the delay by more than a few seconds (the viewer's own signal), CATCH_UP_RATE until it's back
-   *   - further behind than LIVE_MAX_BEHIND_S, straight to the live moment
+   *   - further behind than pace.maxBehind, straight to the live moment
    * Never for a viewer who went back on purpose, nor while the last frame is held
    */
   function rebuild() {
@@ -760,10 +804,10 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     if (live && !chosen && !holding && everPlayed && !fresh) {
       const edge = newestSecond();
       const cushion = edge == null ? null : edge - video.currentTime;
-      if (cushion != null && cushion > LIVE_MAX_BEHIND_S) { seekTo(edge! - LIVE_DELAY_S); return; }
+      if (cushion != null && cushion > pace.maxBehind) { seekTo(edge! - pace.delay); return; }
       if (cushion != null) {
-        if (cushion < REBUILD_BELOW_S || (rebuilding === 'slower' && cushion < REBUILD_TO_S)) want = REBUILD_RATE;
-        else if (cushion > CATCH_UP_ABOVE_S || (rebuilding === 'faster' && cushion > CATCH_UP_TO_S)) want = CATCH_UP_RATE;
+        if (cushion < pace.rebuildBelow || (rebuilding === 'slower' && cushion < pace.rebuildTo)) want = REBUILD_RATE;
+        else if (cushion > pace.catchUpAbove || (rebuilding === 'faster' && cushion > pace.catchUpTo)) want = CATCH_UP_RATE;
       }
     }
     rebuilding = want < 1 ? 'slower' : want > 1 ? 'faster' : '';
@@ -775,7 +819,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     if (edge == null) return null;
     const s = video.seekable;
     const first = hls ? hls.latestLevelDetails?.fragmentStart ?? 0 : s.length ? s.start(0) : 0;
-    return { first, live: Math.max(first, edge - LIVE_DELAY_S) };
+    return { first, live: Math.max(first, edge - pace.delay) };
   }
   /** Work out canSeek and behind, and tell the page when they change (force: re-check now) */
   function report(force = false) {
@@ -788,7 +832,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     let nextBehind = 0;
     if (sp && everPlayed && !holding) {
       const gap = sp.live - video.currentTime;
-      nextBehind = gap > AT_LIVE_SLACK_S ? Math.round(gap) : 0;
+      nextBehind = gap > pace.slack ? Math.round(gap) : 0;
     }
     const changed = nextCan !== canSeek || (nextBehind > 0) !== (behind > 0) || (nextBehind > 0 && nextBehind !== behind);
     canSeek = nextCan;
@@ -881,7 +925,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
   // used to jump about 6 s ahead there, measured Nov 19 2026)
   function toLiveMoment() {
     const sp = span();
-    if (sp && sp.live - video.currentTime > AT_LIVE_SLACK_S) seekTo(sp.live);
+    if (sp && sp.live - video.currentTime > pace.slack) seekTo(sp.live);
   }
   video.addEventListener('ended', () => {
     if (!live) { set('ended'); return; }
@@ -915,7 +959,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     const t = pictureAt();
     if (browserControls()) {
       const sp = span();
-      if (sp && t >= sp.live - AT_LIVE_SLACK_S) setChosen(false);
+      if (sp && t >= sp.live - pace.slack) setChosen(false);
       else if (t < furthest - BACK_OVER_SHOWN_S || chosen) { setChosen(true); furthest = t; }
       report(true);
       return;
@@ -944,10 +988,11 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
   }
 
   // ── Live: holding the last frame while the feed is stopped ──
-  // The usual delay is a broadcast delay: viewers see each moment LIVE_DELAY_S after it's filmed. When the feed stops
-  // and the picture runs out, it holds on its last frame (Reconnecting) and plays on from exactly there once the
-  // feed has LIVE_DELAY_S of new picture again, so the next drop is hidden too (playing on at once would leave no
-  // cushion). A recording that closes with nothing more is the end of it for this viewer.
+  // The usual delay is a broadcast delay: viewers see each moment pace.delay (20 s; staff's real-time view less) after
+  // it's filmed. When the feed stops and the picture runs out, it holds on its last frame (Reconnecting) and plays on
+  // from exactly there once the feed has nearly the delay's worth (pace.resume) of new picture again, so the next drop
+  // is hidden too (playing on at once would leave no cushion). A recording that closes with nothing more is the end of
+  // it for this viewer.
   /** The newest second the feed reaches, on this player's timeline */
   function newestSecond(): number | null {
     if (hls) return hls.latestLevelDetails?.edge ?? null;
@@ -998,7 +1043,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
       if (s.length && s.end(s.length - 1) >= returnTo - 0.05) { seekTo(returnTo); returnTo = null; }
     }
     const edge = newestSecond();
-    if (!fresh && returnTo == null && edge != null && edge - video.currentTime >= LIVE_DELAY_S - 2) { unhold(); tryPlay(); return; }
+    if (!fresh && returnTo == null && edge != null && edge - video.currentTime >= pace.resume) { unhold(); tryPlay(); return; }
     const details = hls?.latestLevelDetails;
     if (details && !details.live && (edge == null || edge - video.currentTime < 1)) { endHere(); return; }
     // (closed with more past the held frame: the last seconds, which Stream's playlist leaves out until it closes the
@@ -1037,10 +1082,10 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
   function viewerMove(t: number) {
     const sp = span();
     if (!sp || !Number.isFinite(t)) return;
-    if (t > pictureAt() && t >= sp.live - AT_LIVE_SLACK_S) { handle.toLive(); return; }
+    if (t > pictureAt() && t >= sp.live - pace.slack) { handle.toLive(); return; }
     unhold();
     const to = Math.max(sp.first + 0.1, t);
-    setChosen(to < sp.live - AT_LIVE_SLACK_S);
+    setChosen(to < sp.live - pace.slack);
     seekTo(to);
     furthest = to;
     if (seen && seen.video === playingVideo) seen = { ...seen, pos: to };

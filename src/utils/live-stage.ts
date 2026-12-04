@@ -90,6 +90,8 @@ interface Options {
    * note just comes up
    */
   reshape?: (end: () => void) => void;
+  /** Staff's real-time view (live-client.ts realtime): the live video a few seconds behind the phone, not 20 (live-player.ts livePace) */
+  realtime?: boolean;
 }
 
 /** Below this the count reads as lonely rather than lively, so it stays hidden. */
@@ -270,7 +272,7 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
         root.dataset.pkind = kind;
         playerEl.hidden = false;
         player = mountPlayer(playerEl, {
-          player: next.player, onStatus, onSize, onMuted,
+          player: next.player, onStatus, onSize, onMuted, realtime: !!opts.realtime,
           onLive: (st) => { liveSeek = st; paint(); },
           // (Reconnecting at the end, holding for its last seconds or not: isPlayingLive)
           onWaitingForMore: () => tellPage(),
