@@ -250,6 +250,81 @@ try {
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
   await mock(page);
 
+  console.log('\n▶ staff\'s real-time view (?realtime): the same Theater, about 6 s behind the phone, while everyone watches 20 s behind');
+  // Peter, Dec 4 2026: "i want the 2nd to be real time for admin only so that they can share it with viewers in person
+  // … same theater and everything, just real time". (Only signed-in staff get the page: tests/live-realtime.test.mjs)
+  {
+    state = STATES.live; feed.shape = 'portrait'; feed.down = false;
+    if (recordings.get(feed.rec).closed || feed.phone !== 'on') phoneOn();
+    await page.setViewport({ width: 1424, height: 830 });
+    await page.goto(`${BASE}/live/?realtime&visit=${++visits}`, { waitUntil: 'domcontentloaded' });
+    await waitFor(page, ['playing'], 45000);
+    await sleep(1500);
+    // (behind the recording's newest moment as the fake Stream has it, the largest reading over just more than a piece:
+    // see trueBehind further down)
+    const trueBehindOn = async (pg) => {
+      let most = null;
+      for (let k = 0; k < 12; k++) {
+        const ct = await pg.evaluate(() => document.querySelector('.stage__player video')?.currentTime ?? null);
+        if (ct != null) { const b = recordings.get(feed.rec).count * 2 - ct; if (most == null || b > most) most = b; }
+        await sleep(200);
+      }
+      return most;
+    };
+    // (the newest piece is only heard of at the next playlist reload, up to a piece later, and the first picture takes a
+    // moment to come: 6 s, give or take, never the 20)
+    const rb = await trueBehindOn(page);
+    let g = await probe(page);
+    const look = await page.evaluate(() => ({ title: document.title, staff: localStorage.getItem('soard-staff') }));
+    ok(g.party && g.pstatus === 'playing' && g.rail && g.status === 'Live' && g.soundCta && !g.covered, `the same Theater as everyone's: the rail beside the picture, Tap for sound, nothing on the picture (${g.pstatus})`);
+    ok(look.title.startsWith('Real time · ') && look.staff === '1', `its tab says Real time, and the browser counts as staff's, out of Reveal stats (${look.title}; staff ${look.staff})`);
+    await page.screenshot({ path: `${OUT}realtime.png` });
+    // Everyone else, on the same feed at the same time: still the 20 s
+    const everyone = await browser.newPage();
+    everyone.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+    await mock(everyone);
+    await everyone.setViewport({ width: 1424, height: 830 });
+    await open(everyone);
+    await waitFor(everyone, ['playing'], 60000);
+    await sleep(1500);
+    const eb = await trueBehindOn(everyone);
+    ok(rb != null && rb >= 5 && rb <= 10 && eb != null && eb >= 19 && eb <= 25, `real time: about 6 s behind the phone (${rb?.toFixed(1)} s), everyone else still about 20 s (${eb?.toFixed(1)} s)`);
+    await everyone.close();
+    await page.bringToFront();
+
+    // Keeps level: still about 6 s behind a while later, at normal speed
+    await sleep(16000);
+    const rb2 = await trueBehindOn(page);
+    const rate = await page.evaluate(() => document.querySelector('.stage__player video').playbackRate);
+    ok(rb2 != null && rb2 >= 5 && rb2 <= 10 && rate === 1, `real time: still about 6 s behind 16 s later, at normal speed (${rb2?.toFixed(1)} s, ${rate}x)`);
+
+    // A drop longer than its cushion: Reconnecting, then on from exactly where it held, nothing shown twice
+    await page.evaluate(() => {
+      const v = document.querySelector('.stage__player video');
+      const w = window;
+      w.__rt = []; w.__rtGen = 0;
+      v.addEventListener('emptied', () => { w.__rtGen++; });
+      const each = (_now, md) => { w.__rt.push([w.__rtGen, md.mediaTime]); v.requestVideoFrameCallback(each); };
+      v.requestVideoFrameCallback(each);
+    });
+    phoneOff();
+    const t0 = Date.now();
+    await waitFor(page, ['reconnecting'], 30000);
+    const shownAfter = (Date.now() - t0) / 1000;
+    g = await probe(page);
+    ok(g.pstatus === 'reconnecting' && g.note === 'Reconnecting' && shownAfter < 12, `real time: a dropped signal shows as Reconnecting within its few seconds (${shownAfter.toFixed(1)} s)`);
+    phoneOn();
+    await waitFor(page, ['playing'], 30000); await sleep(3000);
+    const again = await page.evaluate(() => {
+      const best = new Map(); let n = 0;
+      for (const [gen, t] of window.__rt) { const top = best.get(gen) ?? -1; if (t < top - 0.5) n++; if (t > top) best.set(gen, t); }
+      return n;
+    });
+    const rb3 = await trueBehindOn(page);
+    ok(again <= 1 && rb3 != null && rb3 >= 3 && rb3 <= 9, `real time: back by itself, nothing shown twice, a few seconds behind again (${again} frames again; ${rb3?.toFixed(1)} s)`);
+  }
+  if (process.env.ONLY === 'realtime') throw Object.assign(new Error('only the real-time view'), { only: true });
+
   for (const [name, vp] of VIEWPORTS) {
     console.log(`\n▶ live, portrait picture — ${name}`);
     state = STATES.live; feed.shape = 'portrait'; feed.down = false;
@@ -1448,6 +1523,9 @@ try {
   g = await probe(page);
   const fb = await page.$eval('[data-live="cta-facebook"]', (a) => !a.hidden);
   ok(!g.party && fb, 'photo hero with Watch on Facebook');
+} catch (e) {
+  // (ONLY=realtime: just the real-time view's checks)
+  if (!e?.only) throw e;
 } finally {
   await browser.close();
 }

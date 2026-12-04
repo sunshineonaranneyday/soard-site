@@ -11,7 +11,7 @@
  * then gets 'viewers', 'react' and 'msg' / 'msg-hide' events through on().
  */
 
-import { noteArrival, sender, onHuman } from './live-stats';
+import { noteArrival, sender, onHuman, STAFF_KEY } from './live-stats';
 
 export interface LivePlayer {
   kind: 'live' | 'replay'; uid: string; customerCode: string;
@@ -63,6 +63,19 @@ export const rehearsal = (() => {
   try { return location.pathname.startsWith('/live/') && new URLSearchParams(location.search).has('rehearsal'); } catch { return false; }
 })();
 const STATE_URL = rehearsal ? '/api/broadcast-rehearsal' : '/api/broadcast';
+
+/**
+ * Staff's real-time view of the live page (/live/…?realtime, opened from Reveals → Now through /admin/realtime; Peter,
+ * Dec 4 2026: "i want the 2nd to be real time for admin only so that they can share it with viewers in person … same
+ * theater and everything, just real time"): the same page and the same reveal, its video a few seconds behind the phone
+ * instead of everyone's 20 s (live-player.ts livePace). Only signed-in staff get it: the server sends anyone else to
+ * sign in (functions/live/[[path]].js). The browser is marked as staff's, so Reveal stats leaves it out, and it isn't
+ * one of the number watching. Decided once, when the page is opened; leaving it is a full page load, like a rehearsal.
+ */
+export const realtime = (() => {
+  try { return location.pathname.startsWith('/live/') && new URLSearchParams(location.search).has('realtime'); } catch { return false; }
+})();
+if (realtime) { try { localStorage.setItem(STAFF_KEY, '1'); } catch { /* storage off */ } }
 
 /**
  * A main-feed test's end, for signed-in staff (Peter, Nov 18 2026: "Test the main feed" should end with the theater,
@@ -230,11 +243,13 @@ function createClient() {
 
   // How this tab arrived, for Reveal stats' "where viewers came from" (once per session)
   if (!rehearsal) noteArrival();
-  else {
-    // Leaving a rehearsal is a full page load (the router would keep this client, still reading the rehearsal)
+  if (rehearsal || realtime) {
+    // Leaving a rehearsal is a full page load (the router would keep this client, still reading the rehearsal), and so
+    // is leaving the real-time view (the next live page would keep its few seconds)
+    const mark = rehearsal ? 'rehearsal' : 'realtime';
     document.addEventListener('click', (e) => {
       const a = (e.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
-      try { if (a && !new URL(a.href, location.href).searchParams.has('rehearsal')) a.setAttribute('data-astro-reload', ''); } catch { /* not a link we follow */ }
+      try { if (a && !new URL(a.href, location.href).searchParams.has(mark)) a.setAttribute('data-astro-reload', ''); } catch { /* not a link we follow */ }
     }, true);
   }
   fetchState();
@@ -262,7 +277,7 @@ function createClient() {
       return () => listeners.delete(l);
     },
     /** Count this page as a viewer (live pages only). Re-sent after reconnects. */
-    watch() { if (rehearsal) return; watching = true; send({ t: 'watch' }); },
+    watch() { if (rehearsal || realtime) return; watching = true; send({ t: 'watch' }); },
     /** Stop counting this tab as a viewer (it navigated away from the live page). */
     unwatch() { if (!watching) return; watching = false; send({ t: 'unwatch' }); },
     /** Send a reaction to everyone watching. False when there is no real-time connection. */

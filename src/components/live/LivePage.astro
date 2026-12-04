@@ -867,7 +867,7 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
 </style>
 
 <script>
-  import { getLiveClient, rehearsal, type LiveState, type ReminderOptions } from '../../utils/live-client';
+  import { getLiveClient, rehearsal, realtime, type LiveState, type ReminderOptions } from '../../utils/live-client';
   import { shareable } from '../../utils/live-stats';
   import { remindersUsable, browserCanPush, revealIsToday } from '../../utils/live-banner';
   import { holdPlace, keepFocus } from '../../utils/hold-place';
@@ -892,6 +892,8 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
   const client = getLiveClient();
   // A staff rehearsal looks exactly as viewers will see it; only its tab says what it is (live-client.ts rehearsal)
   if (rehearsal && !document.title.startsWith('Rehearsal')) document.title = `Rehearsal · ${document.title}`;
+  // So does staff's real-time view (live-client.ts realtime): the same page, the video a few seconds behind the phone
+  if (realtime && !document.title.includes('Real time')) document.title = `Real time · ${document.title}`;
 
   /**
    * The site navigates client-side (Astro ClientRouter), which runs this
@@ -1046,6 +1048,7 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
 
     const stage = createStage(stageEl, {
       client,
+      realtime,
       // The live video still playing the broadcast's last seconds, or "That's the reveal!" up: the page draws itself again
       // (decide keeps it live meanwhile, and keeps the video's place for the note)
       onEnd: () => { if (rendered) render(last, lastMeta); },

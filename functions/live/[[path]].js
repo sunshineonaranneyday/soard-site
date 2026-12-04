@@ -612,7 +612,14 @@ export async function onRequest(context) {
   const wantsRehearsal = url.searchParams.has('rehearsal');
   const rehearsal = wantsRehearsal && env.DB && (await isAuthenticated(request, env).catch(() => false))
     ? await rehearsalFor(env.DB).catch(() => null) : null;
-  const ours = (res) => (wantsRehearsal ? unkept(res) : res);
+  // Staff's real-time view (?realtime, live-client.ts realtime): the same page with the video a few seconds behind the
+  // phone. Signed-in staff only: anyone else goes to /admin/realtime, where Access signs them in and sends them back
+  // (a board member's sign-in, or none, ends on the admin's own page). Never kept.
+  const wantsRealtime = url.searchParams.has('realtime');
+  if (wantsRealtime && (isIndex || pageKid) && !(await isAuthenticated(request, env).catch(() => false))) {
+    return new Response(null, { status: 302, headers: { Location: realtimeSignIn(url), 'Cache-Control': 'no-store' } });
+  }
+  const ours = (res) => (wantsRehearsal || wantsRealtime ? unkept(res) : res);
   // Only the live pages themselves are ever rewritten (not images or share cards)
   if (!isIndex && !pageKid) {
     const res = await next();
@@ -742,7 +749,12 @@ export async function onRequest(context) {
   }
 }
 
-/** A rehearsal's page: never kept by a browser, its offline copy or a search engine */
+/** The way in for staff's real-time view of this live page, for someone not signed in (functions/admin/realtime.js) */
+export function realtimeSignIn(url) {
+  return `${url.origin}/admin/realtime?to=${encodeURIComponent(url.pathname)}`;
+}
+
+/** A rehearsal's (or the real-time view's) page: never kept by a browser, its offline copy or a search engine */
 function unkept(res) {
   const headers = new Headers(res.headers);
   headers.set('Cache-Control', 'no-store');
