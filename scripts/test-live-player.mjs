@@ -304,6 +304,34 @@ try {
     const rate = await page.evaluate(() => document.querySelector('.stage__player video').playbackRate);
     ok(rb2 != null && rb2 >= 5 && rb2 <= 10 && rate === 1, `real time: still about 6 s behind 16 s later, at normal speed (${rb2?.toFixed(1)} s, ${rate}x)`);
 
+    // A dip in this viewer's own signal (every piece 9 s late): the picture waits a moment and plays on a few seconds
+    // further behind, which the player takes back by itself. From the start stays where it is all through it and after,
+    // and Back to live doesn't come for it. Before, From the start went at the wait and grew in again, then swapped places
+    // with Back to live every second or two while the lag was taken back, 14 times in 30 s (Peter, Dec 4 2026, during
+    // Colin's reveal: "why does the start from live button keep hover actioning or whatever, its annoying and distracting")
+    {
+      const seen = (k) => page.evaluate((x) => { const e = document.querySelector(`[data-s="${x}"]`); return !!e && !e.closest('[hidden]') && e.getBoundingClientRect().width > 0; }, k);
+      for (let i = 0; i < 40 && !(await seen('from-start')); i++) await sleep(1000);
+      const offered = await seen('from-start');
+      await page.evaluate(() => {
+        const w = window; w.__dip = { changes: 0, toLive: 0, statuses: [] };
+        const fs = document.querySelector('[data-s="from-start"]'); const tl = document.querySelector('[data-s="to-live"]');
+        const st = document.querySelector('[data-stage]');
+        let was = fs.hidden; let wasTl = tl.hidden;
+        new MutationObserver(() => { if (fs.hidden !== was) { was = fs.hidden; w.__dip.changes++; } }).observe(fs, { attributes: true, attributeFilter: ['hidden'] });
+        new MutationObserver(() => { if (tl.hidden !== wasTl) { wasTl = tl.hidden; if (!wasTl) w.__dip.toLive++; } }).observe(tl, { attributes: true, attributeFilter: ['hidden'] });
+        new MutationObserver(() => { w.__dip.statuses.push(st.dataset.pstatus); }).observe(st, { attributes: true, attributeFilter: ['data-pstatus'] });
+      });
+      feed.held = [];
+      await sleep(9000);
+      const late = feed.held; feed.held = null; for (const send of late) send();
+      await sleep(30000);
+      const dip = await page.evaluate(() => window.__dip);
+      const lag = await trueBehindOn(page);
+      ok(offered && dip.statuses.includes('buffering') && dip.changes === 0 && dip.toLive === 0 && (await seen('from-start')),
+        `real time, a 9 s dip in the viewer's signal: From the start stays put through the wait and the 30 s after (${dip.changes} changes; Back to live came ${dip.toLive} times; ${dip.statuses.join(' → ') || 'no wait'}; ${lag?.toFixed(1)} s behind)`);
+    }
+
     // A drop longer than its cushion: Reconnecting, then on from exactly where it held, nothing shown twice
     await page.evaluate(() => {
       const v = document.querySelector('.stage__player video');

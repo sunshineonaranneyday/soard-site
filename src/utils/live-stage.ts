@@ -752,6 +752,9 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
     mute?.setAttribute('aria-pressed', String(!muted));
     // Going back: From the start once the broadcast so far can be gone back through (and it's playing at the live
     // moment); Back to live, with how far behind, once they have
+    // (a moment's wait for the next piece keeps From the start where it is: hidden at every one, it went and grew in
+    // again over and over; Peter, Dec 4 2026: "why does the start from live button keep hover actioning". Reconnecting,
+    // after STALL_MS, still takes it away)
     const going = live && isVideo && !endShown;
     const behind = $('behind');
     if (behind) behind.textContent = going && liveSeek.behind > 0 ? `${formatTime(liveSeek.behind)} behind` : '';
@@ -759,7 +762,7 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
     const shows = new Map<HTMLElement | null, boolean>([
       [$('sound'), soundCta && !endShown],
       [mute, live && isVideo && showing && !muted && !endShown],
-      [$('from-start'), going && liveSeek.canSeek && liveSeek.behind === 0 && pstatus === 'playing'],
+      [$('from-start'), going && liveSeek.canSeek && liveSeek.behind === 0 && (pstatus === 'playing' || pstatus === 'buffering')],
       [$('to-live'), going && liveSeek.behind > 0],
       [$('heart'), live && roomy && (onAir || !isVideo) && !endShown],
       ...[...root.querySelectorAll<HTMLElement>('[data-full]')].map((b) => [b, !endShown && isVideo && (kind === 'replay' || (live && roomy))] as [HTMLElement, boolean]),
