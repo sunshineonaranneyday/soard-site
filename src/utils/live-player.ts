@@ -60,7 +60,7 @@ export type PlayerStatus =
 export interface LiveSeek {
   /** The broadcast so far can be gone back through (at least SEEK_MIN_S of it before the live moment) */
   canSeek: boolean;
-  /** Whole seconds this viewer is behind the usual delay; 0 at the live moment */
+  /** Whole seconds this viewer is behind the usual delay; 0 at the live moment (and for a small lag the player is taking back by itself: DRIFT_SHOW_S) */
   behind: number;
 }
 
@@ -149,6 +149,16 @@ export const LIVE_DELAY_S = 20;
 export const REALTIME_DELAY_S = 6;
 /** Live: going back is offered once the broadcast reaches this far before the live moment */
 const SEEK_MIN_S = 30;
+/**
+ * Live: a viewer behind the live moment who didn't go back (their own signal dipped) is offered Back to live only once
+ * they're this much further behind than pace.slack, and then until they're back within slack. A small lag is the
+ * player's to take back (CATCH_UP_RATE, about 0.03 s a second), and the newest second it reads moves a whole piece (2 s)
+ * at a time, so the lag read crossed slack and back every second or two: From the start and Back to live swapped places
+ * in the rail, each growing in, for a minute or more while the picture caught up (Peter, Dec 4 2026, during Colin's
+ * reveal: "why does the start from live button keep hover actioning or whatever, its annoying and distracting"; after
+ * a 10 s dip on the real-time view they swapped 14 times in 30 s). Gone back on purpose, it's offered past slack, as ever
+ */
+const DRIFT_SHOW_S = 5;
 /** Live: at most this much faster to catch up after a dip, too gently to notice (the sound keeps its pitch) */
 const REBUILD_RATE = 0.97;
 /**
@@ -832,7 +842,9 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     let nextBehind = 0;
     if (sp && everPlayed && !holding) {
       const gap = sp.live - video.currentTime;
-      nextBehind = gap > pace.slack ? Math.round(gap) : 0;
+      // (once offered, until back within slack: the reading's own swing of a piece never takes it away and brings it back)
+      const over = behind > 0 || chosen ? pace.slack : pace.slack + DRIFT_SHOW_S;
+      nextBehind = gap > over ? Math.round(gap) : 0;
     }
     const changed = nextCan !== canSeek || (nextBehind > 0) !== (behind > 0) || (nextBehind > 0 && nextBehind !== behind);
     canSeek = nextCan;
