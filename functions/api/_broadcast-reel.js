@@ -953,7 +953,9 @@ async function momentOnYouTube(env, reel, videoId) {
     ]);
     const ytStart = Date.parse(b?.items?.[0]?.snippet?.actualStartTime || '');
     const recStart = Date.parse(s?.result?.created || '');
-    if (Number.isFinite(ytStart) && Number.isFinite(recStart) && ytStart > recStart && ytStart - recStart < 15 * 60e3) offset = (ytStart - recStart) / 1000;
+    // YouTube's recording begins about 10 s before the live's actualStartTime (Colin's, Dec 4 2026: on air at
+    // 26.4 s into Stream's recording, the door opening at 7:00 of the video and 7:16 of the recording)
+    if (Number.isFinite(ytStart) && Number.isFinite(recStart) && ytStart > recStart && ytStart - recStart < 15 * 60e3) offset = Math.max(0, (ytStart - recStart) / 1000 - 10);
     const iso = v?.items?.[0]?.contentDetails?.duration || '';
     const m = iso.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/);
     if (m) duration = (Number(m[1] || 0) * 3600) + (Number(m[2] || 0) * 60) + Number(m[3] || 0);

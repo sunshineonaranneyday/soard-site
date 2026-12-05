@@ -207,8 +207,8 @@ test("Colin's Reel dressed: the cover from the moment, his words on the video by
     assert.deepEqual(w.seen.ytThumbs.sort(), ['short1', 'ytlive1']);
     assert.equal(w.seen.ytSnippet.id, 'ytlive1');
     assert.equal(w.seen.ytSnippet.snippet.title, 'Colin’s Accessible Bathroom Reveal');
-    // 7:21 in the recording, YouTube 9 s behind it, 5 s early: 7:07
-    assert.match(w.seen.ytSnippet.snippet.description, /^0:00 Getting ready\n7:07 The reveal: Colin sees it\n7:52 Inside the new accessible bathroom$/m);
+    // 7:21 in the recording; YouTube on air 9 s in, its own recording from about 10 s before that; 5 s early: 7:16
+    assert.match(w.seen.ytSnippet.snippet.description, /^0:00 Getting ready\n7:16 The reveal: Colin sees it\n8:01 Inside the new accessible bathroom$/m);
     assert.match(w.seen.ytSnippet.snippet.description, /The moment in under a minute: https:\/\/www\.youtube\.com\/shorts\/short1/);
     assert.deepEqual(w.seen.playlistAdds, ['plBath']);
     assert.deepEqual(r.revealVideo.playlists, ['Accessible Bathroom Makeovers']);
