@@ -108,13 +108,16 @@ export async function keepPicture(env, { bytes, type = 'image/jpeg' }, id, fetch
  */
 export const jpegOf = (url) => String(url || '').replace(/\/public$/, '/format=jpeg,quality=92');
 
-/** Can the site start GitHub's runner? (its token and repository; the workflow lives on main) */
-export const runnerConfigured = (env) => !!(env?.GITHUB_TOKEN && env?.GITHUB_REPO);
+/** The site's own repository (GITHUB_REPO when set; production has only the token, Dec 2026) */
+const repoOf = (env) => env?.GITHUB_REPO || 'sunshineonaranneyday/soard-site';
+
+/** Can the site start GitHub's runner? (its token; the workflow lives on main) */
+export const runnerConfigured = (env) => !!env?.GITHUB_TOKEN;
 
 /** Start GitHub's runner on a Reel → { ok, error } (204 from GitHub is ok) */
 export async function dispatchRender(env, payload, fetchImpl = fetch) {
   try {
-    const res = await fetchImpl(`https://api.github.com/repos/${env.GITHUB_REPO}/dispatches`, {
+    const res = await fetchImpl(`https://api.github.com/repos/${repoOf(env)}/dispatches`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: 'application/vnd.github+json', 'User-Agent': 'soard-reel', 'Content-Type': 'application/json' },
       body: JSON.stringify({ event_type: RENDER_WORKFLOW, client_payload: payload }),
@@ -148,6 +151,7 @@ export async function wordsOnVideo(env, mode, spec, { launch = null, fetchImpl =
       return { ok: false, error: stream.errorMessage(up, 'Stream gave no upload address') };
     }
   }
+  if (mode === 'said') spec = { ...spec, why: spec.why || 'No GitHub token here, so the title alone (what’s said needs GitHub’s runner)' };
   if (mode === 'said' || mode === 'title') {
     const [pic] = await drawPictures(env, [{ look: 'overlay', args: { title: spec.title, label: spec.label ?? 'Reveal day' } }], { launch });
     if (!pic?.ok) return { ok: false, error: `The title couldn't be drawn: ${pic?.error || 'unknown'}` };
