@@ -34,7 +34,7 @@ jobs:
           node-version: 22
       - name: ffmpeg
         run: command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
-      - name: The renderer, on its own (only Puppeteer: the site's packages aren't needed)
+      - name: "The renderer on its own, with only Puppeteer (the site's packages aren't needed)"
         run: |
           mkdir -p /tmp/rr/scripts /tmp/rr/functions/api
           cp scripts/reel-render.mjs /tmp/rr/scripts/
