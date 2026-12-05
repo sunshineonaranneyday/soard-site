@@ -62,9 +62,12 @@ test('clipWindow: lead-up, clamping, fits, fallback', () => {
   for (const [d, m] of [[1500, 742], [1800, 1750], [1800, 10]]) { const w = reels.clipWindow(d, m); assert.ok(w.end - w.start <= 895); }
 });
 
-test('renderCaption fills the kid and falls back without one', () => {
-  assert.match(reels.renderCaption(null, { kidName: 'Remi' }), /^Remi's room reveal/);
-  assert.match(reels.renderCaption(null, { kidName: null }), /^Room reveal day/);
+test('renderCaption fills the kid and falls back without one (the Settings template, the name alone at hand)', () => {
+  assert.equal(reels.renderCaption(null, { kidName: 'Remi' }), 'Remi’s first look at the new room.\n\nWatch Remi’s whole live reveal at the link in our bio.\n\n#SunshineOnARanneyDay #DreamsBuiltHere');
+  assert.match(reels.renderCaption(null, { kidName: null }), /^The moment a child sees their new room for the first time\./);
+  // A config still holding the caption from before Dec 2026 gets the new one; staff's own template is theirs
+  assert.equal(reels.renderCaption("{kid}'s room reveal, the moment it all came together. Watch the full reveal on our website, link in bio. #SunshineOnARanneyDay #DreamsBuiltHere", { kidName: 'Remi' }), reels.renderCaption(null, { kidName: 'Remi' }));
+  assert.equal(reels.renderCaption("{kid}'s big day, {title}", { kidName: 'Remi', title: 'The reveal' }), "Remi's big day, The reveal");
 });
 
 test('whole length: 25-min recording → captions → cut → MP4 → Instagram Reel', async () => {
@@ -89,7 +92,7 @@ test('whole length: 25-min recording → captions → cut → MP4 → Instagram 
       const b = new URLSearchParams(init.body);
       assert.equal(b.get('media_type'), 'REELS');
       assert.match(b.get('video_url'), /clip1\/downloads\/default\.mp4$/);
-      assert.match(b.get('caption'), /^Remi's room reveal/);
+      assert.match(b.get('caption'), /^Remi’s first look at the new room\./);
       assert.ok(Number(b.get('thumb_offset')) > 0);
       return json({ id: 'cont1' });
     }
@@ -114,7 +117,9 @@ test('whole length: 25-min recording → captions → cut → MP4 → Instagram 
   assert.equal(state.reel.start, state.reel.momentSeconds - 240);
   assert.ok(state.reel.end - state.reel.start <= 895);
   assert.equal(state.reel.permalink, 'https://www.instagram.com/reel/ABC/');
-  assert.ok(stages.includes('clipping') && stages.includes('processing'));
+  assert.ok(stages.includes('clipping') && stages.includes('look') && stages.includes('processing'));
+  // No browser or Images token here: the look says so and the Reel goes on with the frame as its cover
+  assert.ok(state.reel.look.notes.some((n) => /No browser here/.test(n)));
 });
 
 test('whole length: a recording under 15 min posts whole, no clip', async () => {
@@ -135,6 +140,8 @@ test('whole length: a recording under 15 min posts whole, no clip', async () => 
     assert.equal(state.reel.stage, 'download');
     assert.equal(state.reel.method, 'fits');
     state = (await reels.advanceReel({ CF_ACCOUNT_ID: 'acct', CF_STREAM_TOKEN: 't' }, whole, state, { force: true })).state;
+    assert.equal(state.reel.stage, 'look');
+    for (let i = 0; i < 4 && state.reel.stage === 'look'; i++) state = (await reels.advanceReel({ CF_ACCOUNT_ID: 'acct', CF_STREAM_TOKEN: 't' }, whole, state, { force: true })).state;
     assert.equal(state.reel.stage, 'instagram');
     assert.ok(!seen.some(u => u.includes('/stream/clip')));
   } finally { globalThis.fetch = realFetch; }
@@ -280,7 +287,7 @@ test('short length (the default): Max\'s 12-minute recording becomes a 20-second
     assert.equal(m.seen.container.video_url, 'https://customer-cuav5h47lgfe96ql.cloudflarestream.com/max1/clip.mp4?time=443s&duration=20s&filename=max-reveal-reel.mp4');
     assert.deepEqual([state.reel.start, state.reel.end], [443, 463]);
     assert.equal(m.seen.container.thumb_offset, '10000');
-    assert.match(m.seen.container.caption, /^Max's room reveal/);
+    assert.match(m.seen.container.caption, /^Max’s first look at the new room\./);
     assert.equal(state.reel.permalink, 'https://www.instagram.com/reel/MAX/');
   } finally { m.restore(); }
 });
@@ -292,7 +299,8 @@ test('a start and end chosen in the admin skip the captions and post that cut, w
     const { state, stages } = await run({ reels: reels.defaultReelConfig() }, { kidName: 'Max', reel });
     assert.equal(state.reel.stage, 'done', `${stages.join(' → ')} | ${state.reel.error}`);
     assert.equal(state.reel.method, 'chosen');
-    assert.ok(!m.seen.calls.some(c => c.includes('/captions')), 'no caption reading');
+    // (what's said is read for the words on the video only: here there's no browser or runner to put them on)
+    assert.ok(!m.seen.calls.some(c => c.includes('/captions') && !c.endsWith('/captions/en/vtt')), 'no caption reading to find the moment');
     assert.equal(m.seen.clip, null);
     assert.match(m.seen.container.video_url, /\/max2\/clip\.mp4\?time=444s&duration=19s&/);
     assert.equal(m.seen.container.thumb_offset, '10000');
@@ -407,7 +415,7 @@ async function runFb(config, state, max = 12) {
 
 test('facebookDescription drops the "link in bio" sentence and keeps the rest', () => {
   assert.equal(reels.facebookDescription(MAX_CAPTION), "Max rolled into his new bathroom for the first time on Friday, and that smile says it all.\n\nThank you to Max's friends and family who crowdfunded this makeover.\n\n#SunshineOnARanneyDay #DreamsBuiltHere");
-  assert.equal(reels.facebookDescription(reels.renderCaption(null, { kidName: 'Max' })), "Max's room reveal, the moment it all came together. #SunshineOnARanneyDay #DreamsBuiltHere");
+  assert.equal(reels.facebookDescription(reels.renderCaption(null, { kidName: 'Max' })), 'Max’s first look at the new room.\n\n#SunshineOnARanneyDay #DreamsBuiltHere');
 });
 
 test("Max's posted Instagram Reel goes to the Facebook Page too: start, upload from the clip, publish, then the link as the first comment", async () => {

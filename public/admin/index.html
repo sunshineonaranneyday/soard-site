@@ -5899,11 +5899,15 @@
       instagramUrl: c.instagram?.profileUrl || '',
       orientation: c.orientation || 'portrait',
       reelsEnabled: c.reels?.enabled !== false,
-      reelsCaption: c.reels?.caption || '',
+      // The caption the site used until Dec 2026 shows as the one that replaced it (the site reads it so too)
+      reelsCaption: !c.reels?.caption || c.reels.caption === BC_OLD_REEL_CAPTION ? BC_REEL_CAPTION : c.reels.caption,
       reelsLead: c.reels?.leadSeconds ?? 240,
       reelsLength: c.reels?.length === 'whole' ? 'whole' : 'short',
       reelsFacebook: c.reels?.facebook !== false,
       reelsFeed: c.reels?.shareToFeed !== false,
+      reelsLook: c.reels?.look !== false,
+      reelsWords: ['said', 'title', 'none'].includes(c.reels?.words) ? c.reels.words : 'said',
+      reelsYoutube: c.reels?.youtube !== false,
       remEnabled: c.reminders?.enabled !== false,
       remPush: c.reminders?.push !== false,
       rem24: (c.reminders?.hoursBefore || [24, 1]).includes(24),
@@ -5920,7 +5924,7 @@
       youtube: { channelUrl: f.youtubeUrl, auto: f.youtubeAuto },
       instagram: { profileUrl: f.instagramUrl },
       orientation: f.orientation,
-      reels: { enabled: f.reelsEnabled, facebook: f.reelsFacebook, length: f.reelsLength, caption: f.reelsCaption, leadSeconds: Number(f.reelsLead), shareToFeed: f.reelsFeed },
+      reels: { enabled: f.reelsEnabled, facebook: f.reelsFacebook, length: f.reelsLength, caption: f.reelsCaption, leadSeconds: Number(f.reelsLead), shareToFeed: f.reelsFeed, look: f.reelsLook, words: f.reelsWords, youtube: f.reelsYoutube },
       reminders: { enabled: f.remEnabled, push: f.remPush, hoursBefore: [f.rem24 ? 24 : null, f.rem1 ? 1 : null].filter(Boolean) },
       replayHours: Number(f.replayHours), timezone: f.timezone,
       alerts: { emails: f.alertEmails.split(',').map((x) => x.trim()).filter(Boolean), phones: f.alertPhones.split(',').map((x) => x.trim()).filter(Boolean) },
@@ -6055,9 +6059,36 @@
       </div>`;
     }
 
-    const BC_REEL_STAGES = { none: 'Not posted', pending: 'Waiting for the recording', captions: 'Reading captions to find the reveal', window: 'Cutting the clip', clipping: 'Stream is making the clip', download: 'Preparing the MP4', instagram: 'Sending to Instagram', processing: 'Instagram is processing', done: 'Posted', failed: 'Failed', blocked: 'Needs setup', skipped: 'Skipped' };
+    // The Reel's caption in Settings (functions/api/_reel-words.js DEFAULT_CAPTION and OLD_CAPTION, word for word)
+    const BC_REEL_CAPTION = "{hook}.\n\n{story}\n\n{thanks}\n\nWatch {kid}’s whole live reveal at the link in our bio.\n\n{hashtags}";
+    const BC_OLD_REEL_CAPTION = "{kid}'s room reveal, the moment it all came together. Watch the full reveal on our website, link in bio. #SunshineOnARanneyDay #DreamsBuiltHere";
+    const BC_REEL_STAGES = { none: 'Not posted', pending: 'Waiting for the recording', captions: 'Reading captions to find the reveal', window: 'Cutting the clip', clipping: 'Stream is making the clip', download: 'Preparing the MP4', look: 'Making the cover and the words', instagram: 'Sending to Instagram', processing: 'Instagram is processing', done: 'Posted', failed: 'Failed', blocked: 'Needs setup', skipped: 'Skipped' };
     const BC_REEL_METHODS = { chosen: 'your start and end', fits: 'the whole recording (under 15 min)', override: 'your minute', captions: 'captions', 'captions+ai': 'captions, confirmed by AI', ai: 'AI', fallback: 'no reveal found, so the whole recording or its ending' };
     const BC_FB_REEL_STAGES = { start: 'Starting', upload: 'Sending the video', publish: 'Publishing', processing: 'Facebook is processing', done: 'Posted', failed: 'Failed', blocked: 'Needs setup' };
+    // The Reel dressed (functions/api/_broadcast-reel.js → advanceLook, the Short, the reveal video)
+    const BC_LOOK_STEPS = { words: 'Writing the words', cover: 'Drawing the cover', video: 'Putting the words on the video', wait: 'Stream is making the video with its words', done: 'Done' };
+    const BC_SHORT_STAGES = { upload: 'Sending to YouTube', processing: 'YouTube is processing', thumbnail: 'Setting its cover', done: 'Posted', failed: 'Failed', blocked: 'Needs setup', skipped: 'Skipped' };
+    const BC_REVEAL_VIDEO_STAGES = { find: 'Waiting for the live to end', thumbnail: 'Setting its picture', words: 'Writing its title and description', playlist: 'Adding it to its room playlist', done: 'Done', failed: 'Failed', skipped: 'No YouTube live' };
+    function BcReelLook({ r }) {
+      const l = r.look, sh = r.short, rv = r.revealVideo;
+      if (!l && !sh && !rv) return null;
+      const badge = (on, bad) => `badge ${on ? 'badge-green' : bad ? 'badge-yellow' : 'badge-gray'}`;
+      const via = l?.video?.via === 'github' ? 'the title and what\u2019s said' : l?.video?.via === 'stream' ? 'the title' : null;
+      return html`<div class="bc-inline" style="gap:1rem;align-items:flex-start;margin-top:.6rem">
+        ${l?.cover?.url ? html`<a href=${safeHref(l.cover.url)} target="_blank" rel="noopener" title="The cover, full size"><img src=${l.cover.url.replace(/\/public$/, '/w=240')} alt="The Reel's cover" style="width:96px;height:171px;object-fit:cover;border-radius:8px;display:block" /></a>` : null}
+        <div class="text-sm" style="line-height:1.7">
+          ${l ? html`<div>Cover and words <span class=${badge(l.step === 'done', !!l.error)}>${BC_LOOK_STEPS[l.step] || l.step}</span>${l.step === 'done' && via ? html` <span class="text-muted">On the video: ${via}.</span>` : null}${l.video?.mp4Url ? html` <a href=${safeHref(l.video.mp4Url)} target="_blank" rel="noopener">Watch ↗</a>` : null}</div>` : null}
+          ${l?.error && l.step !== 'done' ? html`<div class="text-muted">${l.error}</div>` : null}
+          ${(l?.notes || []).map((n) => html`<div class="text-muted">${n}</div>`)}
+          ${r.facebook?.cover ? html`<div>Facebook Reel's cover <span class=${badge(r.facebook.cover === 'set', r.facebook.cover === 'failed')}>${r.facebook.cover === 'set' ? 'Set' : 'Not set'}</span>${r.facebook.coverError ? html` <span class="text-muted">${r.facebook.coverError}</span>` : null}</div>` : null}
+          ${r.facebookLive?.cover ? html`<div>Facebook live video's picture <span class=${badge(r.facebookLive.cover === 'set', r.facebookLive.cover === 'failed')}>${r.facebookLive.cover === 'set' ? 'Set' : 'Not set'}</span>${r.facebookLive.error ? html` <span class="text-muted">${r.facebookLive.error}</span>` : null}</div>` : null}
+          ${sh ? html`<div>YouTube Short <span class=${badge(sh.stage === 'done', ['failed', 'blocked'].includes(sh.stage))}>${BC_SHORT_STAGES[sh.stage] || sh.stage}</span>${sh.url ? html` <a href=${safeHref(sh.url)} target="_blank" rel="noopener">Open on YouTube ↗</a>` : null}</div>` : null}
+          ${sh?.error && sh.stage !== 'done' ? html`<div class="text-muted">${sh.error}</div>` : null}
+          ${rv ? html`<div>The reveal's YouTube video <span class=${badge(rv.stage === 'done', rv.stage === 'failed')}>${BC_REVEAL_VIDEO_STAGES[rv.stage] || rv.stage}</span>${rv.videoId ? html` <a href=${`https://www.youtube.com/watch?v=${encodeURIComponent(rv.videoId)}`} target="_blank" rel="noopener">Open ↗</a>` : null}${rv.stage === 'done' && rv.playlists?.length ? html` <span class="text-muted">In ${rv.playlists.join(', ')}.</span>` : null}</div>` : null}
+          ${rv?.error && rv.stage !== 'done' ? html`<div class="text-muted">${rv.error}</div>` : null}
+        </div>
+      </div>`;
+    }
     function BcReel({ reel, whole, fb, busy, act, setConfirm }) {
       const r = reel || { stage: 'none' };
       const [minute, setMinute] = useState('');
@@ -6087,11 +6118,13 @@
           ${r.facebook?.error && r.facebook.stage !== 'done' ? html`<div class="text-muted">${r.facebook.error}</div>` : null}
           ${r.facebook?.commentError ? html`<div class="text-muted">The website link comment didn't post: ${r.facebook.commentError}</div>` : null}
         </div>
+        <${BcReelLook} r=${r} />
         <div class="bc-inline" style="margin-top:.75rem">
           <input class="form-input" type="number" min="0" step="0.5" placeholder="Reveal at minute" aria-label="Reveal at minute" value=${minute} onInput=${(e) => setMinute(e.target.value)} style="max-width:170px" />
           <button class="btn btn-ghost btn-sm" disabled=${!!busy} onClick=${() => setConfirm({ title: r.stage === 'done' ? 'Post another Reel?' : r.stage === 'none' ? 'Post a Reel?' : 'Re-cut the Reel?', message: `${r.stage === 'none' ? 'Finds the reveal in the recording' : 'Starts the Reel again from the recording'}${minute ? ` near minute ${minute}` : ''} and posts ${whole ? 'up to 15 minutes around it' : 'the 20 to 45 seconds around it'} to Instagram${fb ? ' and the Facebook Page' : ''}.${r.stage === 'done' ? ' The Reel already on Instagram stays up; delete it in Instagram if you only want the new one.' : ''}`, confirmLabel: r.stage === 'done' ? 'Post another' : r.stage === 'none' ? 'Post to Instagram' : 'Re-cut', fn: () => act('reelRetry', { revealAtMinute: minute }, 'Reel') })}>${minute ? (r.stage === 'none' ? 'Post, reveal near that minute' : 'Re-cut at that minute') : r.stage === 'none' ? 'Find the reveal and post' : 'Retry'}</button>
           ${!['done', 'skipped', 'failed', 'none'].includes(r.stage) ? html`<button class="btn btn-ghost btn-sm" disabled=${!!busy} onClick=${() => act('reelSkip', {}, 'Skip')}>Don't post this one</button>` : null}
           ${r.mp4Url && r.stage !== 'skipped' && r.facebook?.stage !== 'done' && ((!fb && !r.facebook) || ['failed', 'blocked'].includes(r.facebook?.stage)) ? html`<button class="btn btn-ghost btn-sm" disabled=${!!busy} onClick=${() => setConfirm({ title: 'Post on Facebook?', message: `Posts the same cut (${t(r.start)} to ${t(r.end)}) on the Facebook Page as a Reel, with the website link as its first comment.`, confirmLabel: 'Post on Facebook', fn: () => act('reelFacebook', {}, 'Facebook Reel') })}>Post on Facebook</button>` : null}
+          ${r.mp4Url && ['done', 'failed', 'blocked'].includes(r.stage) && (!r.look || r.look.step === 'done') && (!r.look?.cover || r.short?.stage !== 'done') ? html`<button class="btn btn-ghost btn-sm" disabled=${!!busy} onClick=${() => setConfirm({ title: 'Finish on YouTube and Facebook?', message: `Makes the cover and the words for this Reel, then sets the cover on the Facebook Reel, posts the cut with its words as a YouTube Short, and gives the reveal's YouTube video its picture from the moment, its title and description. Instagram's cover can't be changed by the site once a Reel is up: in the Instagram app, open the Reel → ⋯ → Edit → Edit cover.`, confirmLabel: 'Finish', fn: () => act('reelDress', {}, 'Reel') })}>Finish on YouTube and Facebook</button>` : null}
         </div>
         <details class="bc-more" style="margin-top:.75rem" open=${r.stage === 'none'}><summary>Choose the cut yourself</summary>
           <div class="form-grid" style="margin-top:.5rem">
@@ -6669,8 +6702,11 @@
             <label class="checkbox-label"><input type="checkbox" checked=${f.reelsEnabled} onChange=${(e) => { set('reelsEnabled')(e); if (e.target.checked && !igCheck?.success) checkInstagram(); }} /> Post a Reel after every reveal</label>
             <label class="checkbox-label"><input type="checkbox" checked=${f.reelsFeed} onChange=${set('reelsFeed')} /> Also show it on the main grid, not only the Reels tab</label>
             <label class="checkbox-label"><input type="checkbox" id="bc-reel-facebook" checked=${f.reelsFacebook} onChange=${set('reelsFacebook')} /> Also post it on the Facebook Page as a Reel, with the website link as its first comment</label>
+            <label class="checkbox-label"><input type="checkbox" id="bc-reel-youtube" checked=${f.reelsYoutube} onChange=${set('reelsYoutube')} /> Also post it on YouTube as a Short</label>
+            <label class="checkbox-label"><input type="checkbox" id="bc-reel-look" checked=${f.reelsLook} onChange=${set('reelsLook')} /> A designed cover (the moment, the name and the room, never over a face), and the reveal's YouTube video gets its picture, title and description after it airs</label>
+            <div class="form-group" style="margin-top:.5rem"><label class="form-label" for="bc-reel-words">On the video</label><select class="form-select" id="bc-reel-words" value=${f.reelsWords} onChange=${(e) => setTo('reelsWords', e.target.value)}><option value="said">What it is the whole way, and what’s said</option><option value="title">What it is the whole way</option><option value="none">Nothing</option></select><span class="form-hint">${f.reelsWords === 'none' ? 'The clip as it was filmed.' : f.reelsWords === 'title' ? 'Like "Colin sees his new accessible bathroom for the first time", at the top, made by Stream.' : 'The title at the top and what’s said as it’s said, made on GitHub (the title alone by Stream if GitHub is slow).'}</span></div>
             <div class="form-grid">
-              <div class="form-group span-2"><label class="form-label" for="bc-reel-caption">Caption</label><textarea class="form-textarea" id="bc-reel-caption" rows="3" maxlength="2200" value=${f.reelsCaption} onInput=${set('reelsCaption')}></textarea><span class="form-hint"><code>{kid}</code> becomes the kid's name. Links in captions aren't clickable, so point to the link in bio.</span></div>
+              <div class="form-group span-2"><label class="form-label" for="bc-reel-caption">Caption</label><textarea class="form-textarea" id="bc-reel-caption" rows="3" maxlength="2200" value=${f.reelsCaption} onInput=${set('reelsCaption')}></textarea><span class="form-hint">From the kid's page: <code>{hook}</code> "Colin sees his new accessible bathroom for the first time", <code>{story}</code> the page's summary, <code>{thanks}</code> the sponsors, <code>{hashtags}</code>, <code>{kid}</code> the name. Links in captions aren't clickable, so point to the link in bio; Facebook leaves that sentence out.</span></div>
               <div class="form-group"><label class="form-label" for="bc-reel-length">Length</label><select class="form-select" id="bc-reel-length" value=${f.reelsLength} onChange=${(e) => setTo('reelsLength', e.target.value)}><option value="short">The reveal moment, 20 to 45 seconds</option><option value="whole">The whole reveal, up to 15 minutes</option></select><span class="form-hint">${f.reelsLength === 'whole' ? 'Recordings under 15 minutes post whole.' : 'From "are you ready" through the first reactions.'}</span></div>
               ${f.reelsLength === 'whole' ? html`<div class="form-group"><label class="form-label" for="bc-reel-lead">Lead-up before the reveal moment</label><select class="form-select" id="bc-reel-lead" value=${f.reelsLead} onChange=${(e) => setTo('reelsLead', Number(e.target.value))}>${[60, 120, 180, 240, 300, 420, 600].map((n) => html`<option value=${n}>${n / 60} minute${n > 60 ? 's' : ''}</option>`)}</select><span class="form-hint">Only for recordings over 15 minutes. The rest is the reactions and the room tour.</span></div>` : null}
               <div class="form-group"><label class="form-label" for="bc-ig-url">Profile URL (linked from the live page)</label><input class="form-input" id="bc-ig-url" value=${f.instagramUrl} placeholder="https://www.instagram.com/…" onInput=${set('instagramUrl')} /></div>

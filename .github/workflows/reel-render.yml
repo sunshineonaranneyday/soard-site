@@ -1,0 +1,49 @@
+# A reveal's Reel with its words on it: the title the whole way and what's said (Peter, Dec 4 2026: "so that a
+# user has context to what they are watching").
+#
+# Started only by the site (functions/api/_reel-render.js → dispatchRender, a repository_dispatch with the repo's
+# token): never by a push, a pull request or anyone outside. It holds no keys: the payload carries the clip's
+# public address, the words, and a one-time Stream upload address for the finished video, and the site watches
+# Stream for it. If this doesn't deliver within 12 minutes the site puts the title on with Stream instead.
+name: Reel words
+
+on:
+  repository_dispatch:
+    types: [reel-render]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reel-render-${{ github.event.client_payload.uid }}
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            functions/api/_reel-look.js
+            scripts/reel-render.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: ffmpeg
+        run: command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+      - name: The renderer, on its own (only Puppeteer: the site's packages aren't needed)
+        run: |
+          mkdir -p /tmp/rr/scripts /tmp/rr/functions/api
+          cp scripts/reel-render.mjs /tmp/rr/scripts/
+          cp functions/api/_reel-look.js /tmp/rr/functions/api/
+          cd /tmp/rr && echo '{"type":"module","private":true}' > package.json && npm install --silent --no-audit --no-fund puppeteer-core@24
+      - name: Draw, lay over, send to Stream
+        env:
+          PAYLOAD: ${{ toJSON(github.event.client_payload) }}
+          CHROME_PATH: /usr/bin/google-chrome
+        run: |
+          printf '%s' "$PAYLOAD" > /tmp/spec.json
+          node /tmp/rr/scripts/reel-render.mjs --spec /tmp/spec.json --out /tmp/out --upload

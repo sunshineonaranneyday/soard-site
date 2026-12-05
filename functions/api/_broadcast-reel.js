@@ -24,6 +24,15 @@
  * Why short: Instagram shows Reels of 3 minutes or less to people who don't
  * follow the account; longer ones reach mostly existing followers.
  *
+ * Dressed (Peter, Dec 4 2026: "are you putting best in class thumbs ... so that a user has context to what
+ * they are watching???"): between the cut and Instagram, the 'look' stage writes the words from the kid's page
+ * (_reel-words.js), draws the cover from the sharpest frame of the moment with the words off the faces, and puts
+ * the title and what's said on the video (_reel-render.js, _reel-look.js). Instagram takes the cover as
+ * cover_url, Facebook as the Reel's thumbnail; the same cut goes to YouTube as a Short; the reveal's own
+ * YouTube video gets the channel's thumbnail from the moment, its title, the story, where the moment is and
+ * the Short, and its room playlist. Each of those is its own record on the reel (look, facebook.cover, short,
+ * revealVideo) and none of them stops the Reel: whatever can't be done is said in the admin and the Reel goes on.
+ *
  * The pipeline lives on state.reel and advances one step per tick (the hub
  * ticks every minute during replay), so nothing here runs long. Every step
  * is idempotent: a crashed tick just repeats the check next time.
@@ -35,6 +44,11 @@
 
 import * as stream from './_stream-live.js';
 import { viaGateway } from './_ai.js';
+import { reelWords, reelCaption, saidLines, shortSnippet, revealSnippet, DEFAULT_CAPTION } from './_reel-words.js';
+import { kidForReel, coverFrames, frameSeconds, drawPictures, keepPicture, wordsOnVideo, wordsVideoReady, runnerConfigured, jpegOf } from './_reel-render.js';
+import { oauthConfigured, ytCall } from './_youtube-auth.js';
+import { uploadVideo, videoState, setThumbnail, updateSnippet, roomPlaylists, addToPlaylist } from './_youtube-short.js';
+import { readRecord as readYouTubeRecord } from './_youtube-live.js';
 
 const FB_GRAPH = 'https://graph.facebook.com/v25.0';
 export const REEL_MAX_SECONDS = 895;        // Instagram's API ceiling is 15:00; keep a margin
@@ -64,9 +78,12 @@ export function defaultReelConfig() {
     length: 'short',           // 'short': the reveal moment, 20-45 s · 'whole': up to 15 min (leadSeconds applies)
     leadSeconds: 240,          // 'whole' only: keep this much lead-up before the reveal moment
     maxSeconds: REEL_MAX_SECONDS,
-    caption: "{kid}'s room reveal, the moment it all came together. Watch the full reveal on our website, link in bio. #SunshineOnARanneyDay #DreamsBuiltHere",
+    caption: DEFAULT_CAPTION,  // the kid's own words (_reel-words.js); a config still holding the old one gets this
     shareToFeed: true,
     facebook: true,            // also post the same cut on the Facebook Page as a Reel (Peter, Nov 21 2026)
+    look: true,                // the designed cover, and the reveal video's YouTube picture (Dec 4 2026)
+    words: 'said',             // on the video: 'said' (the title and what's said) · 'title' · 'none'
+    youtube: true,             // also post the cut as a YouTube Short
   };
 }
 
@@ -265,15 +282,9 @@ export function fitCut(cut, duration, { live = true } = {}) {
   return { start, end, coverSeconds };
 }
 
+/** A caption from a Settings template with only the kid's name at hand (the pipeline uses captionFor, with the page) */
 export function renderCaption(template, state) {
-  const kid = state.kidName || 'Today';
-  const t = String(template || defaultReelConfig().caption);
-  const text = state.kidName ? t : t.replace(/\{kid\}'s room reveal/g, 'Room reveal day');
-  return text
-    .replace(/\{kid\}/g, kid)
-    .replace(/\{title\}/g, state.title || 'Room reveal')
-    .replace(/\{link\}/g, 'sunshineonaranneyday.com')
-    .slice(0, 2200);
+  return reelCaption(template, reelWords({ name: state.kidName || '', slug: state.kidSlug || null }), state);
 }
 
 // ─── Instagram Graph ────────────────────────────────────────────────
@@ -300,9 +311,10 @@ export async function instagramAccount(env) {
   return { ok: true, id: ig.id, username: ig.username || null };
 }
 
-export async function createReelContainer(env, igUserId, { videoUrl, caption, thumbOffsetMs, shareToFeed = true }) {
+export async function createReelContainer(env, igUserId, { videoUrl, caption, thumbOffsetMs, coverUrl = null, shareToFeed = true }) {
   const params = { media_type: 'REELS', video_url: videoUrl, caption, share_to_feed: shareToFeed ? 'true' : 'false' };
-  if (Number.isFinite(thumbOffsetMs) && thumbOffsetMs > 0) params.thumb_offset = String(Math.round(thumbOffsetMs));
+  if (coverUrl) params.cover_url = coverUrl;
+  else if (Number.isFinite(thumbOffsetMs) && thumbOffsetMs > 0) params.thumb_offset = String(Math.round(thumbOffsetMs));
   return graph(env, 'POST', `${igUserId}/media`, params);
 }
 
@@ -356,12 +368,15 @@ const fallbackNote = (duration, cfg) => (duration <= cfg.maxSeconds ? 'used the 
  * Advance state.reel one step. Returns { state, events } where events is a
  * list of short strings for the tick's work log. Never throws.
  */
-export async function advanceReel(env, config, state, { force = false } = {}) {
+export async function advanceReel(env, config, state, opts = {}) {
+  const { force = false } = opts;
   const r = state.reel;
   if (!r) return { state, events: [] };
   const cfg = { ...defaultReelConfig(), ...(config.reels || {}) };
   const igOpen = !REEL_DONE.includes(r.stage);
-  if (!igOpen && !facebookOpen(env, cfg, r)) return { state, events: [] };
+  // A Reel posted before it could be dressed, dressed now (the admin's "Finish on YouTube and Facebook")
+  const redress = !igOpen && r.look?.redress && r.look.step !== 'done';
+  if (!igOpen && !redress && !facebookOpen(env, cfg, r) && !shortOpen(env, cfg, r) && !revealVideoOpen(env, cfg, r) && !facebookCoverOpen(env, r) && !facebookLiveOpen(env, cfg, state, r)) return { state, events: [] };
   if (!force && r.checkedAt && Date.now() - Date.parse(r.checkedAt) < STEP_INTERVAL_MS) return { state, events: [] };
   const reel = { ...r, checkedAt: nowIso(), attempts: (r.attempts || 0) + (igOpen ? 1 : 0) };
   const events = [];
@@ -427,7 +442,7 @@ export async function advanceReel(env, config, state, { force = false } = {}) {
         if (pick) {
           const sw = cfg.length === 'whole' ? null : shortWindow(cues, pick.seconds, reel.duration);
           set({ stage: 'window', momentSeconds: pick.seconds, method: pick.method, confidence: Math.round(pick.confidence * 100) / 100, kw: kw ? kw.seconds : null, ai: ai ? ai.seconds : null,
-            ...(sw ? { start: sw.start, end: sw.end, coverSeconds: sw.coverSeconds } : {}) });
+            ...(sw ? { start: sw.start, end: sw.end, coverSeconds: sw.coverSeconds, said: saidLines(cues, sw.start, sw.end) } : {}) });
           events.push(`reel:moment@${pick.seconds}`);
         }
         else { set({ stage: 'window', method: 'fallback', momentSeconds: null, error: `No reveal language found; ${fallbackNote(reel.duration, cfg)}` }); events.push('reel:fallback'); }
@@ -441,7 +456,7 @@ export async function advanceReel(env, config, state, { force = false } = {}) {
         if (live && w.end - w.start <= INSTANT_CLIP_MAX_SECONDS) {
           // Nothing to wait for: Instagram fetches the instant clip straight from Stream
           const url = instantClipUrl(config.customerCode, reel.sourceUid, w.start, w.end - w.start, `${state.kidName || 'live'} reveal reel`);
-          set({ stage: 'instagram', start: w.start, end: w.end, clipUid: null, mp4Url: url, error: null });
+          set({ stage: lookStage(cfg), start: w.start, end: w.end, clipUid: null, mp4Url: url, rawMp4Url: url, error: null });
           events.push('reel:instant-clip');
           break;
         }
@@ -468,7 +483,11 @@ export async function advanceReel(env, config, state, { force = false } = {}) {
         if (!def) { d = await stream.createDownload(env, uid); def = d.result?.default; }
         if (!def) { set({ error: stream.errorMessage(d, 'MP4 not available') }); if (reel.attempts > 10) fail(reel.error); break; }
         if (def.status === 'error') { fail('Stream could not make the MP4'); break; }
-        if (def.status === 'ready' && def.url) { set({ stage: 'instagram', mp4Url: def.url, error: null }); events.push('reel:mp4'); }
+        if (def.status === 'ready' && def.url) { set({ stage: lookStage(cfg), mp4Url: def.url, rawMp4Url: def.url, error: null }); events.push('reel:mp4'); }
+        break;
+      }
+      case 'look': {
+        await advanceLook(env, config, cfg, state, reel, set, events, opts);
         break;
       }
       case 'instagram': {
@@ -476,7 +495,11 @@ export async function advanceReel(env, config, state, { force = false } = {}) {
         if (!ig.ok) { isPermissionError(ig) || /No professional Instagram/.test(ig.error) ? fail(ig.error, 'blocked') : set({ error: ig.error }); break; }
         const thumb = reel.coverSeconds != null && reel.start != null ? (reel.coverSeconds - reel.start) * 1000
           : reel.momentSeconds != null && reel.start != null ? (reel.momentSeconds - reel.start + 3) * 1000 : undefined;
-        const c = await createReelContainer(env, ig.id, { videoUrl: reel.mp4Url, caption: reel.caption || renderCaption(cfg.caption, state), thumbOffsetMs: thumb, shareToFeed: cfg.shareToFeed });
+        // The designed cover when there is one (Instagram then ignores thumb_offset); else the frame. A cover
+        // Instagram turns down is left off the next try
+        const coverUrl = reel.look?.cover?.url && !reel.look.coverRefused ? jpegOf(reel.look.cover.url) : null;
+        const c = await createReelContainer(env, ig.id, { videoUrl: reel.mp4Url, caption: captionFor(cfg, state, reel), thumbOffsetMs: thumb, coverUrl, shareToFeed: cfg.shareToFeed });
+        if (!c.ok && coverUrl && !isPermissionError(c)) { reel.look = { ...reel.look, coverRefused: c.error }; set({ error: `Instagram turned down the cover (${c.error}); trying without it` }); break; }
         if (!c.ok) { isPermissionError(c) ? fail(`Instagram refused: ${c.error}. The page token needs instagram_basic and instagram_content_publish.`, 'blocked') : set({ error: c.error }); if (reel.attempts > 12 && reel.stage !== 'blocked') fail(c.error); break; }
         set({ stage: 'processing', igUserId: ig.id, igUsername: ig.username, containerId: c.data.id, error: null });
         events.push('reel:container');
@@ -501,9 +524,38 @@ export async function advanceReel(env, config, state, { force = false } = {}) {
   } catch (e) {
     set({ error: e.message || String(e) });
   }
+  if (redress) {
+    const set = (patch) => Object.assign(reel, patch, { updatedAt: nowIso() });
+    await advanceLook(env, config, cfg, state, reel, set, events, opts);
+  }
   // The same cut on the Facebook Page, once its MP4 is known (in step with Instagram, or after it)
   if (facebookOpen(env, cfg, reel)) await advanceFacebookReel(env, cfg, state, reel, events);
+  else if (facebookCoverOpen(env, reel)) await setFacebookCover(env, reel, events);
+  // ...as a YouTube Short, and the reveal's own YouTube video dressed
+  if (shortOpen(env, cfg, reel)) await advanceShort(env, cfg, state, reel, events);
+  if (facebookLiveOpen(env, cfg, state, reel)) await setFacebookLiveCover(env, state, reel, events);
+  if (revealVideoOpen(env, cfg, reel)) await advanceRevealVideo(env, config, cfg, state, reel, events, opts);
   return { state: { ...state, reel }, events };
+}
+
+/**
+ * Dress a Reel already posted (one from before the look, or after a failed look): its words, cover and words on
+ * the video made now, then the Facebook Reel's cover, the YouTube Short and the reveal video's own picture and
+ * words. Instagram's cover can't be changed once posted (only in the app: the Reel → Edit → Edit cover).
+ */
+export function redressReel(reel) {
+  if (!reel) return reel;
+  const f = reel.facebook ? { ...reel.facebook, cover: undefined, coverTries: 0, coverError: null } : reel.facebook;
+  return {
+    ...reel,
+    look: { step: 'words', redress: true, startedAt: nowIso(), attempts: 0, notes: [] },
+    short: reel.short?.stage === 'done' ? reel.short : null,
+    revealVideo: null,
+    facebookLive: null,
+    shortAsked: true,
+    facebook: f,
+    checkedAt: null,
+  };
 }
 
 // ─── Facebook Reel: the same cut on the Page ───────────────────────
@@ -575,7 +627,7 @@ async function advanceFacebookReel(env, cfg, state, reel, events) {
         break;
       }
       case 'publish': {
-        const description = facebookDescription(reel.caption || renderCaption(cfg.caption, state));
+        const description = facebookDescription(captionFor(cfg, state, reel));
         const p = await graph(env, 'POST', `${env.FB_PAGE_ID}/video_reels`, { video_id: f.videoId, upload_phase: 'finish', video_state: 'PUBLISHED', description });
         if (!p.ok) {
           if (isPermissionError(p)) { failF(`Facebook refused: ${p.error}`, 'blocked'); break; }
@@ -605,6 +657,8 @@ async function advanceFacebookReel(env, cfg, state, reel, events) {
           setF(c.ok ? { commentId: c.data?.id || null, commentError: null } : { commentError: c.error || 'unknown' });
           events.push(c.ok ? 'fb-reel:comment' : 'fb-reel:comment-failed');
         }
+        // The designed cover as the Reel's picture (its first frame otherwise: a closed door, Dec 2026)
+        await setFacebookCover(env, reel, events, f);
         break;
       }
       default:
@@ -614,4 +668,353 @@ async function advanceFacebookReel(env, cfg, state, reel, events) {
     setF({ error: e.message || String(e) });
   }
   reel.facebook = f;
+}
+
+// ─── Dressed: the words, the cover and the words on the video (the 'look' stage) ───
+
+const LOOK_TIMEOUT_MS = 25 * 60 * 1000;   // the whole look; past this the Reel goes as it is
+const RUNNER_WAIT_MS = 12 * 60 * 1000;    // GitHub's runner; past this, the title alone through Stream
+const RUNNER_SEND_MS = 6 * 60 * 1000;     // ...and nothing sent to its upload address by now: it never started
+const lookStage = (cfg) => (cfg.look !== false || (cfg.words && cfg.words !== 'none') ? 'look' : 'instagram');
+
+/** The words for a reel, from what it kept (an older Reel without them: from the kid's name alone) */
+const wordsOf = (state, reel) => reel.words || reelWords({ name: state.kidName || '', slug: state.kidSlug || null });
+
+/** The post's caption: staff's own for this Reel, else the Settings template filled from the kid's page */
+export function captionFor(cfg, state, reel) {
+  if (reel.caption) return reel.caption;
+  return reelCaption(cfg.caption, wordsOf(state, reel), state);
+}
+
+async function advanceLook(env, config, cfg, state, reel, set, events, opts = {}) {
+  const look = { step: 'words', startedAt: nowIso(), attempts: 0, notes: [], ...(reel.look || {}) };
+  look.attempts += 1;
+  const note = (n) => { look.notes = [...(look.notes || []), n].slice(-6); };
+  const next = (step) => { look.step = step; look.attempts = 0; look.error = null; };
+  const draw = opts.launch ? { launch: opts.launch } : {};
+  try {
+    if (Date.now() - Date.parse(look.startedAt) > LOOK_TIMEOUT_MS && look.step !== 'done') {
+      note('Took more than 25 minutes, so the Reel went as it was');
+      if (look.video?.watermarkUid) await stream.deleteWatermark(env, look.video.watermarkUid).catch(() => {});
+      next('done');
+    }
+    switch (look.step) {
+      case 'words': {
+        const k = env.DB ? await kidForReel(env.DB, state.kidSlug) : null;
+        reel.words = reelWords(k?.kid || { name: state.kidName || '', slug: state.kidSlug || null }, { sponsors: k?.sponsors || [] });
+        // What's said, for a cut chosen in the admin (the captions weren't read for it)
+        if (cfg.words === 'said' && !reel.said && reel.start != null && reel.end != null) {
+          const vtt = await stream.getCaptionsVtt(env, reel.sourceUid, 'en');
+          if (vtt) reel.said = saidLines(parseVtt(vtt), reel.start, reel.end);
+        }
+        events.push('reel:words');
+        next(cfg.look !== false ? 'cover' : 'video');
+        break;
+      }
+      case 'cover': {
+        if (!env.BROWSER && !opts.launch) { note('No browser here (the BROWSER binding), so no designed cover'); next('video'); break; }
+        if (!env.CF_IMAGES_TOKEN && !opts.launch) { note('No Cloudflare Images token here, so no designed cover'); next('video'); break; }
+        const w = wordsOf(state, reel);
+        const anchor = reel.coverSeconds ?? (reel.momentSeconds != null ? reel.momentSeconds + 3 : (reel.start + reel.end) / 2);
+        const frames = coverFrames(config.customerCode, reel.sourceUid, anchor, { start: reel.start ?? 0, end: reel.end ?? Infinity });
+        const [pic] = await drawPictures(env, [{ look: 'cover', args: { frames, name: w.name, room: w.room, label: 'Reveal day' } }], draw);
+        if (!pic?.ok) {
+          look.error = pic?.error || 'unknown';
+          if (look.attempts >= 3) { note(`No designed cover (${look.error}): Instagram takes the frame, Facebook its first`); next('video'); }
+          break;
+        }
+        const frame = pic.placed?.frame || frames[0];
+        const url = await keepPicture(env, pic, `reels/${state.broadcastId}-cover`);
+        look.cover = { url, frame, at: frameSeconds(frame), faces: pic.placed?.faces ?? null };
+        if (pic.note) note(`Faces not looked for (${pic.note}): the words sit low`);
+        events.push('reel:cover');
+        next('video');
+        break;
+      }
+      case 'video': {
+        const mode = look.forceTitle ? 'title' : cfg.words === 'none' ? 'none' : cfg.words === 'title' ? 'title' : 'said';
+        if (mode === 'none') { next('done'); break; }
+        if (!(mode === 'said' && runnerConfigured(env)) && !env.BROWSER && !opts.launch) { note('No browser here (the BROWSER binding), so no words on the video'); next('done'); break; }
+        const w = wordsOf(state, reel);
+        const r = await wordsOnVideo(env, mode, { clipUrl: reel.rawMp4Url || reel.mp4Url, title: w.hook, label: 'Reveal day', said: reel.said || [], name: `${state.kidName || 'Reveal'} Reel` }, draw);
+        if (!r.ok) {
+          look.error = r.error;
+          if (look.attempts >= 3) { note(`No words on the video (${r.error})`); next('done'); }
+          break;
+        }
+        look.video = { uid: r.uid, via: r.via, watermarkUid: r.watermarkUid || null, mode, startedAt: nowIso() };
+        if (r.note) note(r.note);
+        events.push(`reel:words-${r.via}`);
+        next('wait');
+        break;
+      }
+      case 'wait': {
+        const v = look.video;
+        const r = await wordsVideoReady(env, v);
+        if (r.state === 'ready') {
+          set({ mp4Url: r.mp4Url });
+          look.video = { ...v, mp4Url: r.mp4Url, readyAt: nowIso() };
+          events.push('reel:words-ready');
+          next('done');
+          break;
+        }
+        const waited = Date.now() - Date.parse(v.startedAt);
+        const neverSent = v.via === 'github' && r.notSent && waited > RUNNER_SEND_MS;
+        if (r.state === 'failed' || neverSent || (v.via === 'github' && waited > RUNNER_WAIT_MS) || waited > 2 * RUNNER_WAIT_MS) {
+          const why = r.state === 'failed' ? r.error : neverSent ? `nothing came from it in ${Math.round(waited / 60000)} minutes (are GitHub Actions on for the repository?)` : `not ready after ${Math.round(waited / 60000)} minutes`;
+          if (v.via === 'github') {
+            note(`GitHub's runner: ${why}. The title alone instead`);
+            await stream.deleteVideo(env, v.uid).catch(() => {});
+            look.forceTitle = true;
+            next('video');
+          } else {
+            note(`Stream: ${why}. Posted without words on the video`);
+            if (v.watermarkUid) await stream.deleteWatermark(env, v.watermarkUid).catch(() => {});
+            next('done');
+          }
+        }
+        break;
+      }
+      default:
+        next('done');
+    }
+  } catch (e) {
+    look.error = e.message || String(e);
+    if (look.attempts >= 4) { note(`${look.step}: ${look.error}`); next(look.step === 'words' ? 'cover' : look.step === 'cover' ? 'video' : 'done'); }
+  }
+  reel.look = look;
+  if (look.step === 'done') {
+    look.doneAt = look.doneAt || nowIso();
+    if (!look.redress) set({ stage: 'instagram' });
+    events.push('reel:dressed');
+  }
+}
+
+// ─── Facebook: the Reel's picture ───────────────────────────────────
+
+/** A posted Facebook Reel still without the designed cover (tried three times at most) */
+function facebookCoverOpen(env, reel) {
+  const f = reel?.facebook;
+  return !!(env.FB_PAGE_TOKEN && f?.stage === 'done' && f.videoId && reel.look?.cover?.url && !f.cover && (f.coverTries || 0) < 3);
+}
+
+/** POST /{video}/thumbnails source=<the cover>, is_preferred=true (Graph's custom video thumbnail). Never throws */
+async function setFacebookCover(env, reel, events, f = reel.facebook) {
+  if (!f?.videoId || !reel.look?.cover?.url || f.cover) return;
+  f.coverTries = (f.coverTries || 0) + 1;
+  try {
+    const img = await fetch(jpegOf(reel.look.cover.url), { signal: AbortSignal.timeout(20000) });
+    if (!img.ok) throw new Error(`the cover answered ${img.status}`);
+    const form = new FormData();
+    form.append('source', new Blob([await img.arrayBuffer()], { type: 'image/jpeg' }), 'cover.jpg');
+    form.append('is_preferred', 'true');
+    form.append('access_token', env.FB_PAGE_TOKEN);
+    const res = await fetch(`${FB_GRAPH}/${encodeURIComponent(f.videoId)}/thumbnails`, { method: 'POST', body: form, signal: AbortSignal.timeout(30000) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) throw new Error(data.error?.message || `Facebook answered ${res.status}`);
+    f.cover = 'set';
+    f.coverError = null;
+    events.push('fb-reel:cover');
+  } catch (e) {
+    f.coverError = e.message || String(e);
+    if (f.coverTries >= 3) { f.cover = 'failed'; events.push('fb-reel:cover-failed'); }
+  }
+  if (f === reel.facebook) reel.facebook = { ...f };
+}
+
+/** The reveal's own Facebook live (API mode) still without the cover as its video's picture */
+function facebookLiveOpen(env, cfg, state, reel) {
+  const fl = reel?.facebookLive;
+  return !!(env.FB_PAGE_TOKEN && cfg.look !== false && state.fb?.liveVideoId && reel.look?.cover?.url && (!fl || (!['set', 'failed'].includes(fl.cover) && (fl.tries || 0) < 3)));
+}
+
+/** The live's recorded video (LiveVideo → video{id}) gets the cover, the same way as the Reel's. Never throws */
+async function setFacebookLiveCover(env, state, reel, events) {
+  const fl = { tries: 0, ...(reel.facebookLive || {}) };
+  fl.tries += 1;
+  try {
+    if (!fl.videoId) {
+      const lv = await graph(env, 'GET', state.fb.liveVideoId, { fields: 'video{id},status' });
+      if (!lv.ok) throw new Error(lv.error);
+      if (lv.data?.status === 'LIVE') { fl.tries -= 1; reel.facebookLive = fl; return; } // still on air
+      fl.videoId = lv.data?.video?.id || null;
+      if (!fl.videoId) throw new Error('Facebook gave no video for the live');
+    }
+    const f = { videoId: fl.videoId };
+    await setFacebookCover(env, reel, events, f);
+    if (f.cover === 'set') { fl.cover = 'set'; fl.error = null; events.push('fb-live:cover'); } else throw new Error(f.coverError || 'not set');
+  } catch (e) {
+    fl.error = e.message || String(e);
+    if (fl.tries >= 3) fl.cover = 'failed';
+  }
+  reel.facebookLive = fl;
+}
+
+// ─── YouTube: the Short, and the reveal's own video ─────────────────
+
+const SHORT_MAX_LENGTH = 180;            // YouTube files an upright video of 3 minutes or less under Shorts
+const SHORT_DONE = ['done', 'failed', 'blocked', 'skipped'];
+const BEFORE_POSTING = ['pending', 'captions', 'window', 'clipping', 'download', 'look'];
+
+/** Is a YouTube Short wanted and not finished? (after the look, so it's the dressed clip) */
+function shortOpen(env, cfg, reel) {
+  if ((cfg.youtube === false && !reel.shortAsked) || !oauthConfigured(env) || reel.stage === 'skipped') return false;
+  if (reel.short && SHORT_DONE.includes(reel.short.stage)) return false;
+  if (!reel.mp4Url || BEFORE_POSTING.includes(reel.stage)) return false;
+  // Only the dressed clip (a Reel from before Dec 2026 waits for "Finish on YouTube and Facebook")
+  if (reel.look?.step !== 'done' && !(cfg.look === false && cfg.words === 'none')) return false;
+  return reel.start != null && reel.end != null && reel.end - reel.start <= SHORT_MAX_LENGTH;
+}
+
+/** The reveal's own live on YouTube (the first that went on air, not a framing check) → { id, status } or null */
+async function revealLive(DB, broadcastId) {
+  const rec = await readYouTubeRecord(DB).catch(() => null);
+  return (rec?.lives || []).filter((l) => l.for === broadcastId && l.aired && !l.framingCheck && l.status !== 'deleted')
+    .sort((a, b) => Date.parse(a.made || 0) - Date.parse(b.made || 0))[0] || null;
+}
+
+const nextPacificMidnight = (now = Date.now()) => {
+  // YouTube's quota resets at midnight Pacific: an hour after it, to be safe
+  const d = new Date(now);
+  const pacific = new Date(d.toLocaleString('en-US', { timeZone: 'America/Los_Angeles' }));
+  const ms = (24 - pacific.getHours()) * 3600e3 - pacific.getMinutes() * 60e3 + 3600e3;
+  return new Date(now + ms).toISOString();
+};
+
+async function advanceShort(env, cfg, state, reel, events) {
+  const sh = { stage: 'upload', startedAt: nowIso(), attempts: 0, ...(reel.short || {}) };
+  if (sh.retryAt && Date.now() < Date.parse(sh.retryAt)) return;
+  sh.attempts += 1;
+  sh.checkedAt = nowIso();
+  try {
+    switch (sh.stage) {
+      case 'upload': {
+        const res = await fetch(reel.mp4Url, { signal: AbortSignal.timeout(90000) });
+        if (!res.ok) throw new Error(`the Reel's MP4 answered ${res.status}`);
+        const bytes = await res.arrayBuffer();
+        const live = await revealLive(env.DB, state.broadcastId);
+        const snippet = shortSnippet(wordsOf(state, reel), { revealUrl: live ? `https://youtu.be/${live.id}` : '' });
+        const up = await uploadVideo(env, { bytes, snippet, status: { privacyStatus: 'public', selfDeclaredMadeForKids: false, embeddable: true, publicStatsViewable: true } });
+        Object.assign(sh, { stage: 'processing', videoId: up.id, url: `https://www.youtube.com/shorts/${up.id}`, attempts: 0, error: null, retryAt: null });
+        events.push('short:uploaded');
+        break;
+      }
+      case 'processing': {
+        const st = await videoState(env, sh.videoId);
+        if (!st) { Object.assign(sh, { stage: 'failed', error: 'YouTube has no such video any more' }); events.push('short:failed'); break; }
+        if (st.uploadStatus === 'rejected' || st.uploadStatus === 'failed') { Object.assign(sh, { stage: 'failed', error: `YouTube ${st.uploadStatus} it: ${st.rejectionReason || st.failureReason || 'no reason given'}` }); events.push('short:failed'); break; }
+        if (st.uploadStatus !== 'processed' && Date.now() - Date.parse(sh.startedAt) < 30 * 60e3) break;
+        if (st.privacyStatus !== 'public') sh.note = `YouTube shows it as ${st.privacyStatus}`;
+        Object.assign(sh, { stage: 'thumbnail', attempts: 0 });
+        break;
+      }
+      case 'thumbnail': {
+        if (reel.look?.cover?.url) {
+          try {
+            const img = await fetch(jpegOf(reel.look.cover.url), { signal: AbortSignal.timeout(20000) });
+            if (!img.ok) throw new Error(`the cover answered ${img.status}`);
+            await setThumbnail(env, sh.videoId, await img.arrayBuffer());
+            sh.thumb = 'set';
+          } catch (e) { sh.thumb = e.message || String(e); }
+        }
+        Object.assign(sh, { stage: 'done', publishedAt: nowIso(), error: null });
+        events.push('short:published');
+        break;
+      }
+      default:
+        break;
+    }
+  } catch (e) {
+    sh.error = e.message || String(e);
+    if (e.reason === 'quotaExceeded' || e.reason === 'uploadLimitExceeded' || e.reason === 'dailyLimitExceeded') { sh.retryAt = nextPacificMidnight(); sh.attempts = 0; sh.error = `YouTube's daily quota is used up; trying again after midnight Pacific (${e.reason})`; }
+    else if (e.reason === 'invalid_grant' || e.status === 401 || (e.status === 403 && /insufficient|forbidden|permission/i.test(e.message))) { sh.stage = 'blocked'; events.push('short:blocked'); }
+    else if (sh.attempts >= 6) { sh.stage = 'failed'; events.push('short:failed'); }
+  }
+  reel.short = sh;
+}
+
+/** The reveal's own YouTube video is dressed once the cover's frame is known, whether or not a Short goes up */
+function revealVideoOpen(env, cfg, reel) {
+  if (cfg.look === false || !oauthConfigured(env) || reel.stage === 'skipped') return false;
+  if (reel.revealVideo && ['done', 'failed', 'skipped'].includes(reel.revealVideo.stage)) return false;
+  return reel.look?.step === 'done';
+}
+
+/** Where the moment is in the YouTube video: the recording's second, less the time YouTube went live after it began */
+async function momentOnYouTube(env, reel, videoId) {
+  const moment = reel.momentSeconds ?? reel.coverSeconds ?? null;
+  if (moment == null) return { at: null, duration: null };
+  let offset = 8, duration = null;
+  try {
+    const [b, v, s] = await Promise.all([
+      ytCall(env, 'GET', 'liveBroadcasts', { part: 'snippet', id: videoId }).catch(() => null),
+      ytCall(env, 'GET', 'videos', { part: 'contentDetails', id: videoId }).catch(() => null),
+      stream.getVideo(env, reel.sourceUid).catch(() => null),
+    ]);
+    const ytStart = Date.parse(b?.items?.[0]?.snippet?.actualStartTime || '');
+    const recStart = Date.parse(s?.result?.created || '');
+    if (Number.isFinite(ytStart) && Number.isFinite(recStart) && ytStart > recStart && ytStart - recStart < 15 * 60e3) offset = (ytStart - recStart) / 1000;
+    const iso = v?.items?.[0]?.contentDetails?.duration || '';
+    const m = iso.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/);
+    if (m) duration = (Number(m[1] || 0) * 3600) + (Number(m[2] || 0) * 60) + Number(m[3] || 0);
+  } catch { /* the guess stands */ }
+  // A few seconds early, so the jump lands before the door opens
+  return { at: Math.max(0, Math.round(moment - offset - 5)), duration };
+}
+
+async function advanceRevealVideo(env, config, cfg, state, reel, events, opts = {}) {
+  const rv = { stage: 'find', startedAt: nowIso(), attempts: 0, ...(reel.revealVideo || {}) };
+  rv.attempts += 1;
+  rv.checkedAt = nowIso();
+  const w = wordsOf(state, reel);
+  try {
+    switch (rv.stage) {
+      case 'find': {
+        const live = await revealLive(env.DB, state.broadcastId);
+        if (!live) {
+          if (Date.now() - Date.parse(rv.startedAt) > 30 * 60e3) { Object.assign(rv, { stage: 'skipped', note: 'This reveal had no YouTube live from the site' }); }
+          break;
+        }
+        if (live.status !== 'complete') break; // still on air, or not yet ended by the site
+        Object.assign(rv, { stage: 'thumbnail', videoId: live.id, attempts: 0 });
+        break;
+      }
+      case 'thumbnail': {
+        const frame = reel.look?.cover?.frame;
+        if (frame) {
+          const [pic] = await drawPictures(env, [{ look: 'thumb', args: { photoUrl: frame, name: w.name, room: w.room, label: 'Reveal day' } }], opts.launch ? { launch: opts.launch } : {});
+          if (!pic?.ok) { rv.error = pic?.error; if (rv.attempts < 3) break; rv.thumb = pic?.error || 'not drawn'; }
+          else { await setThumbnail(env, rv.videoId, pic.bytes); rv.thumb = 'set'; events.push('youtube-reveal:thumbnail'); }
+        }
+        Object.assign(rv, { stage: 'words', attempts: 0, error: null });
+        break;
+      }
+      case 'words': {
+        // The Short first, so its link goes in (half an hour at most)
+        const sh = reel.short;
+        const waiting = shortOpen(env, cfg, reel) || (sh && !SHORT_DONE.includes(sh.stage));
+        if (waiting && Date.now() - Date.parse(rv.startedAt) < 30 * 60e3) break;
+        const { at, duration } = await momentOnYouTube(env, reel, rv.videoId);
+        const snippet = revealSnippet(w, { momentAt: at, duration, shortUrl: sh?.stage === 'done' ? sh.url : '' });
+        await updateSnippet(env, rv.videoId, snippet);
+        Object.assign(rv, { stage: 'playlist', title: snippet.title, momentAt: at, attempts: 0, error: null });
+        events.push('youtube-reveal:words');
+        break;
+      }
+      case 'playlist': {
+        const lists = await roomPlaylists(env, w.rooms || []);
+        for (const pl of lists) await addToPlaylist(env, pl.id, rv.videoId);
+        Object.assign(rv, { stage: 'done', playlists: lists.map((pl) => pl.title), doneAt: nowIso(), error: null });
+        events.push('youtube-reveal:done');
+        break;
+      }
+      default:
+        break;
+    }
+  } catch (e) {
+    rv.error = e.message || String(e);
+    if (e.reason === 'quotaExceeded') { /* tried again at the next look */ }
+    else if (rv.attempts >= 5) { rv.stage = 'failed'; events.push('youtube-reveal:failed'); }
+  }
+  reel.revealVideo = rv;
 }
