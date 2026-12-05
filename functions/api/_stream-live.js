@@ -181,6 +181,47 @@ export function getDownloads(env, uid) {
   return api(env, 'GET', `/stream/${encodeURIComponent(uid)}/downloads`);
 }
 
+// ─── A Reel's words on its video (functions/api/_reel-render.js) ───
+
+/**
+ * A watermark profile from a picture: the Reel's words as a transparent 1080×1920 PNG, laid over the whole video
+ * (scale 1 fills its width, centred, no padding). → { ok, result: { uid } }
+ */
+export async function createWatermark(env, { bytes, name = 'reel-words' }) {
+  const form = new FormData();
+  form.append('file', new Blob([bytes], { type: 'image/png' }), 'words.png');
+  form.append('name', name);
+  form.append('opacity', '1.0');
+  form.append('padding', '0');
+  form.append('scale', '1.0');
+  form.append('position', 'center');
+  try {
+    const res = await fetch(`${API}/accounts/${env.CF_ACCOUNT_ID}/stream/watermarks`, { method: 'POST', headers: { Authorization: `Bearer ${env.CF_STREAM_TOKEN}` }, body: form, signal: AbortSignal.timeout(20000) });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok && data.success !== false, status: res.status, result: data.result, errors: data.errors || [] };
+  } catch (e) {
+    return { ok: false, status: 0, errors: [{ message: e.message }] };
+  }
+}
+
+export function deleteWatermark(env, uid) {
+  return api(env, 'DELETE', `/stream/watermarks/${encodeURIComponent(uid)}`);
+}
+
+/** A new video copied from a public address (an instant clip), with a watermark profile when given → { result: { uid } } */
+export function copyFromUrl(env, { url, name, watermarkUid = null }) {
+  return api(env, 'POST', '/stream/copy', { url, ...(name ? { meta: { name } } : {}), ...(watermarkUid ? { watermark: { uid: watermarkUid } } : {}) });
+}
+
+/** A one-time upload address for a new video (GitHub's runner sends the Reel it made there) → { result: { uid, uploadURL } } */
+export function createDirectUpload(env, { name, maxDurationSeconds = 300 } = {}) {
+  return api(env, 'POST', '/stream/direct_upload', { maxDurationSeconds, ...(name ? { meta: { name } } : {}) });
+}
+
+export function deleteVideo(env, uid) {
+  return api(env, 'DELETE', `/stream/${encodeURIComponent(uid)}`);
+}
+
 /** Token health check: list one video. */
 export async function checkToken(env) {
   try {

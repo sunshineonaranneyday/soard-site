@@ -1543,9 +1543,20 @@ async function tickReel(env, config, state, work, opts) {
   if (!state.reel || !stream.streamConfigured(env)) return state;
   const before = state.reel.stage;
   const fbBefore = state.reel.facebook?.stage || null;
+  const shortBefore = state.reel.short?.stage || null;
   const r = await reels.advanceReel(env, config, state, opts);
   work.push(...r.events);
   const reel = r.state.reel;
+  const sh = reel?.short;
+  if (sh && sh.stage !== shortBefore) {
+    if (sh.stage === 'done') {
+      await recordEvent(env.DB, state.broadcastId, 'youtube_short_published', { url: sh.url, start: reel.start, end: reel.end });
+      await logAudit(env.DB, { userEmail: 'live-broadcast', action: 'published', entityType: 'youtube-short', entitySlug: sh.videoId, entityName: `YouTube Short: ${state.title || state.broadcastId}`, gitStatus: 'ok' });
+      await notify.alertAdmins(env, config, { level: 'info', kind: 'news', icon: '▶️', title: `YouTube Short posted: ${state.title || 'reveal'}`, detail: `The same cut as the Reels, with its words on it and the designed cover.${sh.note ? ` ${sh.note}.` : ''}`, url: sh.url || undefined });
+    } else if (sh.stage === 'failed' || sh.stage === 'blocked') {
+      await notify.alertAdmins(env, config, { level: 'warn', title: `YouTube Short ${sh.stage === 'blocked' ? 'needs setup' : 'failed'}: ${state.title || 'reveal'}`, detail: sh.error || 'unknown error', url: `${SITE_ORIGIN}/admin/` });
+    }
+  }
   const f = reel?.facebook;
   if (f && f.stage !== fbBefore) {
     if (f.stage === 'done') {
@@ -2914,6 +2925,16 @@ async function runAdminAction(env, action, body, userEmail) {
       state = { ...state, reel: { ...state.reel, facebook: null, facebookAsked: true, checkedAt: null, updatedAt: nowIso() }, updatedBy: userEmail };
       await writeState(DB, state); await upsertBroadcastRow(DB, state);
       await logAudit(DB, { userEmail, action: 'updated', entityType: 'facebook-reel', entitySlug: state.broadcastId, entityName: 'Facebook Reel asked for', gitStatus: 'ok' });
+      break;
+    }
+    case 'reelDress': {
+      // A Reel posted before it could be dressed: its cover and words made now, then the Facebook Reel's cover,
+      // the YouTube Short and the reveal video's YouTube picture and words (_broadcast-reel.js → redressReel)
+      if (!state.reel?.mp4Url) return fail('The Reel has no video yet');
+      if (!['done', 'failed', 'blocked'].includes(state.reel.stage)) return fail('The Reel is still on its way: it is dressed as it goes');
+      state = { ...state, reel: { ...reels.redressReel(state.reel), updatedAt: nowIso() }, updatedBy: userEmail };
+      await writeState(DB, state); await upsertBroadcastRow(DB, state);
+      await logAudit(DB, { userEmail, action: 'updated', entityType: 'instagram-reel', entitySlug: state.broadcastId, entityName: 'Reel dressed for Facebook and YouTube', gitStatus: 'ok' });
       break;
     }
     case 'reelSkip': {

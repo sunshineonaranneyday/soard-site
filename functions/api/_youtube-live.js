@@ -10,7 +10,8 @@
  *
  *   - when JobTread's reveal is on the countdown: a scheduled live with the
  *     kid's name, the time, the kid's story with the website and donate links,
- *     the kid's "Live reveal" card as its thumbnail (padded to 16:9), public,
+ *     the channel's own thumbnail (the kid's photo, "Live · Fri, Dec 4 · 2 PM", the name and the room, drawn
+ *     by ./_reel-look.js; Dec 4 2026, it was the website's link card, words too small to read), public,
  *     not made for kids, Nonprofits & Activism, tied to the site's key, with
  *     Auto-start. It shows on the channel as Upcoming, with "Notify me".
  *   - a new time or title in JobTread or the admin: the same live, changed. A
@@ -41,6 +42,8 @@
 import { oauthConfigured, ytCall } from './_youtube-auth.js';
 import { uploadImage, deleteImage, CF_HASH } from './_cf-images.js';
 import { whenParts } from './_broadcast-notify.js';
+import { kidForReel, drawPictures } from './_reel-render.js';
+import { reelWords } from './_reel-words.js';
 
 export const RECORD_KEY = 'youtube-live';
 const SITE = 'https://sunshineonaranneyday.com';
@@ -154,7 +157,35 @@ function nextLook(want, cur, { now, error }) {
   return now + 3 * 3600e3;
 }
 
-// ─── The card as a 16:9 thumbnail ───────────────────────────────────
+// ─── The thumbnail: the channel's own look, else the card as a 16:9 picture ───
+
+/** "Live · Fri, Dec 4 · 2 PM" */
+export function liveLabel(iso, tz = 'America/New_York') {
+  if (!iso) return 'Live reveal';
+  const d = new Date(iso);
+  const day = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: tz }).format(d);
+  const t = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone: tz }).format(d).replace(':00', '');
+  return `Live · ${day} · ${t}`;
+}
+
+/**
+ * The upcoming live's thumbnail in the channel's look (docs/youtube-api.md → Thumbnails): the kid's page photo,
+ * cropped in on the face, the label with the day and time, the name, the room → { key, bytes } or null
+ */
+async function lookThumbnail(env, state, config, launch) {
+  const k = await kidForReel(env.DB, state.kidSlug);
+  const photo = k?.kid?.heroImage;
+  if (!photo) return null;
+  const w = reelWords(k.kid, { sponsors: k.sponsors });
+  const label = liveLabel(state.scheduledAt, config?.timezone);
+  const photoUrl = String(photo).replace(/\/public$/, '/w=1600');
+  const key = `look:${state.kidSlug}:${photoUrl}:${label}:${w.name}:${w.room}`;
+  return { key, draw: async () => {
+    const [pic] = await drawPictures(env, [{ look: 'thumb', args: { photoUrl, name: w.name, room: w.room, label } }], launch ? { launch } : {});
+    if (!pic?.ok) throw new Error(pic?.error || 'not drawn');
+    return { bytes: pic.bytes, type: 'image/jpeg' };
+  } };
+}
 
 let cards = null; // { at, list }
 async function cardFor(env, slug, fetchImpl) {
@@ -332,14 +363,20 @@ export async function syncYouTubeLive(env, config, state, work = [], { now = Dat
         work.push('youtube-live-bound');
       }
 
-      const card = await cardFor(env, state.kidSlug, fetchImpl);
-      if (card && cur.card !== card.url) {
+      // The thumbnail: the channel's look while it can be drawn (once per kid, photo, day and time), the
+      // website's card otherwise. A live already on air keeps what it has
+      const look = !ON_AIR.has(cur.status) && env.BROWSER && cur.lookFailed !== state.scheduledAt ? await lookThumbnail(env, state, config, null).catch(() => null) : null;
+      const card = look ? null : await cardFor(env, state.kidSlug, fetchImpl);
+      const wantCard = look?.key || card?.url || null;
+      if (wantCard && cur.card !== wantCard) {
         try {
-          const img = await thumbnailBytes(env, state.kidSlug, card, fetchImpl);
+          const img = look ? await look.draw() : await thumbnailBytes(env, state.kidSlug, card, fetchImpl);
           await api('POST', 'thumbnails/set', { videoId: cur.id }, null, { upload: img });
-          cur.card = card.url;
-          work.push('youtube-thumbnail');
+          cur.card = wantCard;
+          work.push(look ? 'youtube-thumbnail-look' : 'youtube-thumbnail');
         } catch (e) {
+          // Drawn next time with the card instead
+          if (look) cur.lookFailed = state.scheduledAt;
           work.push(`youtube-thumbnail-failed: ${e.reason || e.message}`);
         }
       }
