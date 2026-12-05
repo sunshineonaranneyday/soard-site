@@ -1,9 +1,11 @@
 /**
  * Staff's real-time view of the live page (Peter, Dec 4 2026: "i want the 2nd to be real time for admin only so that
  * they can share it with viewers in person … same theater and everything, just real time"): /live/…?realtime, the same
- * page with its video REALTIME_DELAY_S behind the phone's newest piece instead of 20 s.
+ * page with its video on Stream's low-latency playlist, a few seconds behind the phone, instead of 20 s behind on the
+ * DVR playlist (Peter, Dec 4 2026, during Colin's reveal: "i want it to be as real time as possible for /realtime").
  *   - everyone's pace is exactly what it was (the player's numbers before the delay became a setting)
- *   - the real-time pace: the same rules around 6 s
+ *   - the real-time view's low-latency playlist (the input's own, ?protocol=llhls; none for a feed of its own) and its
+ *     rules; and its DVR fallback's pace, the same rules around 6 s
  *   - only signed-in staff get the page: anyone else is sent through /admin/realtime to sign in, and back
  *   - a shared link never carries the mark
  * The video itself is played in Chrome by scripts/test-live-player.mjs (the real-time block).
@@ -14,7 +16,7 @@ import { buildSync } from 'esbuild';
 
 const load = (entry) => import(`data:text/javascript,${encodeURIComponent(buildSync({ entryPoints: [entry], bundle: true, format: 'esm', platform: 'node', write: false, logLevel: 'silent' }).outputFiles[0].text)}#${Math.random()}`);
 
-const { livePace, LIVE_DELAY_S, REALTIME_DELAY_S } = await load('src/utils/live-player.ts');
+const { livePace, LIVE_DELAY_S, REALTIME_DELAY_S, LOW_LATENCY, streamUrls } = await load('src/utils/live-player.ts');
 const { shareable } = await load('src/utils/live-stats.ts');
 const live = await load('functions/live/[[path]].js');
 const admin = await load('functions/admin/realtime.js');
@@ -27,7 +29,21 @@ test('everyone keeps the 20 s delay and its rules, number for number', () => {
   assert.deepEqual(livePace(), livePace(false));
 });
 
-test('the real-time view: 6 s behind the newest piece, the same rules around it, keeping up with the room', () => {
+test("the real-time view plays the input's low-latency playlist; everyone's page and the replay never do", () => {
+  const live = streamUrls({ kind: 'live', uid: 'in1', customerCode: 'abc' });
+  assert.equal(live.lowLatency, 'https://customer-abc.cloudflarestream.com/in1/manifest/video.m3u8?protocol=llhls');
+  // (everyone's address unchanged: the input's plain playlist and the recording's DVR one)
+  assert.equal(live.hls, 'https://customer-abc.cloudflarestream.com/in1/manifest/video.m3u8');
+  assert.equal(live.dvr('rec1'), 'https://customer-abc.cloudflarestream.com/rec1/manifest/video.m3u8?dvrEnabled=true');
+  assert.equal(streamUrls({ kind: 'replay', uid: 'rep1', customerCode: 'abc' }).lowLatency, null);
+  assert.equal(streamUrls({ kind: 'live', uid: 'in1', customerCode: 'abc', src: 'https://example.com/a.m3u8' }).lowLatency, null);
+  // hls.js keeps Stream's PART-HOLD-BACK there, catching up at most 10 % faster, and back to it 20 s after a stall
+  // raised it; further behind than 8 s, straight to its live point; a held frame plays on once 1.5 s have come past it
+  assert.deepEqual({ ...LOW_LATENCY }, { catchUpRate: 1.1, resume: 1.5, jumpAbove: 8, settleMs: 20_000 });
+  assert.ok(LOW_LATENCY.catchUpRate > 1 && LOW_LATENCY.resume > 0 && LOW_LATENCY.resume < LOW_LATENCY.jumpAbove);
+});
+
+test('the real-time view without the low-latency playlist: 6 s behind the newest piece, the same rules around it, keeping up with the room', () => {
   assert.equal(REALTIME_DELAY_S, 6);
   const p = livePace(true);
   assert.deepEqual(p, { delay: 6, maxBehind: 16, slack: 3, rebuildBelow: 1, rebuildTo: 5, catchUpAbove: 9, catchUpTo: 7, resume: 4, firstStart: 8, fromStart: 10 });

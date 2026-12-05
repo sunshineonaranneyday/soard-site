@@ -132,21 +132,42 @@ interface Options {
   onFeedEnd?: () => void;
   /** Live: waitingForMore changed */
   onWaitingForMore?: (waiting: boolean) => void;
-  /** Live: staff's real-time view (live-client.ts realtime): REALTIME_DELAY_S behind instead of LIVE_DELAY_S (livePace) */
+  /**
+   * Live: staff's real-time view (live-client.ts realtime): Stream's low-latency playlist, a few seconds behind the phone
+   * (LOW_LATENCY), or, if Stream's low-latency playlist can't be read, the DVR playlist REALTIME_DELAY_S behind (livePace)
+   */
   realtime?: boolean;
 }
 
 /** Live: how far behind the phone viewers watch (Peter, Nov 18 2026: "about 20 seconds") */
 export const LIVE_DELAY_S = 20;
 /**
- * Live, staff's real-time view (Peter, Dec 4 2026: "i want the 2nd to be real time for admin only so that they can share
- * it with viewers in person"): this far behind the recording's newest piece. The same recording, playlist and player as
+ * Live, staff's real-time view when Stream won't answer its low-latency playlist (LOW_LATENCY, below; Peter, Dec 4 2026:
+ * "i want the 2nd to be real time for admin only so that they can share it with viewers in person"): this far behind
+ * the recording's newest piece on its DVR playlist. The same recording, playlist and player as
  * everyone's, so it holds, ends and never repeats the same way; only the cushion is smaller. Stream's pieces are 2 s and
  * the player hears of a new one up to a playlist reload (2 s) late, so 6 s (hls.js's own default, three pieces) is the
  * least that plays through without stopping on a good connection: a drop of the phone's signal longer than a few
  * seconds shows here as Reconnecting, where viewers 20 s behind never see it
  */
 export const REALTIME_DELAY_S = 6;
+/**
+ * Live, staff's real-time view (Peter, Dec 4 2026, during Colin's reveal: "the realtime stream seems to be more delayed
+ * than i expected", then "i want it to be as real time as possible for /realtime"): Stream's low-latency playlist of
+ * the input (LL-HLS, `?protocol=llhls`) instead of the recording's DVR playlist. Measured on Colin's live feed that
+ * afternoon against the low-latency playlist's own clock (EXT-X-PROGRAM-DATE-TIME, when Stream took each moment in): the
+ * DVR playlist names a piece 4.9 to 5.8 s after Stream took in its end (the low-latency one has its half-second parts
+ * 0.6 to 0.8 s after), so the real-time view, 6 s behind the DVR playlist's newest piece, showed the room what Stream
+ * had taken in 13.0 s before (everyone's page 27.9 s); hls.js in low-latency mode on the low-latency playlist 4.1 s.
+ * hls.js keeps the picture there itself (Stream's PART-HOLD-BACK, 1.5 s, behind the newest part, a second more after
+ * each stall, up to a piece) and catches up at most catchUpRate as fast; settleMs after the last stall its target is
+ * PART-HOLD-BACK again (a viewer's connection bad for a moment doesn't leave the room 3 s further behind for the rest
+ * of the reveal); more than jumpAbove seconds behind the newest part (the viewer's own signal), it goes straight to
+ * that live point. The low-latency playlist keeps only about 20 s, so there's
+ * no going back in the real-time view; a stopped phone holds the last frame (Reconnecting) and plays on from it once
+ * `resume` seconds have come in past it.
+ */
+export const LOW_LATENCY = { catchUpRate: 1.1, resume: 1.5, jumpAbove: 8, settleMs: 20_000 } as const;
 /** Live: going back is offered once the broadcast reaches this far before the live moment */
 const SEEK_MIN_S = 30;
 /**
@@ -220,6 +241,8 @@ export function livePace(realtime = false): LivePace {
 const ENGINE_STEP_MAX_S = 3;
 /** Live, Safari's own player: how often it reads the recording's playlist for its newest second (Safari's own seekable end trails that by three pieces or more) */
 const NATIVE_EDGE_MS = 4000;
+/** Live, staff's real-time view on the low-latency playlist: how often it reads the recording's DVR playlist (watchDvr) */
+const DVR_LOOK_MS = 5000;
 /** Looks at the feed in a row Stream doesn't answer as it should before the plain live playlist is played instead */
 const LOOK_FAILS_MAX = 3;
 /** A stall this long reads as the feed dropping, not a hiccup */
@@ -274,6 +297,8 @@ export function streamUrls(p: LivePlayer) {
     input: p.kind === 'live' && !p.src ? `${host}/manifest/video.m3u8` : null,
     /** Live: a recording's whole-broadcast (DVR) playlist */
     dvr: (video: string) => `${base}/${video}/manifest/video.m3u8?dvrEnabled=true`,
+    /** Live: the input's low-latency playlist (staff's real-time view, LOW_LATENCY) */
+    lowLatency: p.kind === 'live' && !p.src ? `${host}/manifest/video.m3u8?protocol=llhls` : null,
     poster: p.kind === 'replay' && !p.src ? `${host}/thumbnails/thumbnail.jpg` : '',
     iframe: `${host}/iframe?${p.kind === 'live' ? 'autoplay=true&muted=true' : 'preload=metadata'}`,
   };
@@ -293,6 +318,15 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
   // (how far behind the newest piece, and its rules: everyone's 20 s, or staff's real-time view)
   const pace = livePace(live && !!opts.realtime);
   const urls = streamUrls(p);
+  // Live, staff's real-time view: Stream's low-latency playlist, its pace hls.js's own (LOW_LATENCY). Off for good if
+  // Stream won't answer it, back to the DVR playlist at REALTIME_DELAY_S
+  let lowLatency = live && !!opts.realtime && !!urls.lowLatency;
+  // (From the start there goes over to the recording's DVR playlist, as everyone's; Back to live comes back: detour)
+  let detour = false;
+  let switching = false; // live: changing playlists on the viewer's ask (switchEngine): loading, not Reconnecting
+  let dvrTotal: number | null = null; // live, low-latency: how far the recording reaches on its DVR playlist (canSeek)
+  let dvrTimer: ReturnType<typeof setInterval> | undefined;
+  let engineStopped = false; // live: hls.js stopped reading the playlist (a fatal error with picture still in hand)
   const video = document.createElement('video');
   video.setAttribute('playsinline', '');
   video.setAttribute('webkit-playsinline', ''); // iOS before 10
@@ -343,6 +377,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
   let nativeTimer: ReturnType<typeof setTimeout> | undefined;
   let lastTime = -1;
   let lastMove = Date.now();
+  let lastStall = 0; // live: the picture's last stall ('waiting'), for the real-time view's target (LOW_LATENCY.settleMs)
   // Live: where this viewer is. `seen` = the recording and the furthest second of it shown (at the live moment), or
   // the second on screen (gone back by choice), so a start-over goes on from exactly there; `playing` = the recording
   // the running player has.
@@ -445,7 +480,8 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     // (over a gap: from little or nothing in hand to loaded picture further on, a piece that never came)
     const overGap = t > now && ahead() < 0.5 && loadedAt(t);
     // (the plain-playlist fallback has no recording to place by: forward, any size, as its window slides)
-    if (fresh || (t >= now - 0.05 && (!playingVideo || t - now <= ENGINE_STEP_MAX_S || overGap))) { placePicture(t); return; }
+    // (staff's real-time view: forward to hls.js's live point too, LOW_LATENCY)
+    if (fresh || (t >= now - 0.05 && (!playingVideo || lowLatency || t - now <= ENGINE_STEP_MAX_S || overGap))) { placePicture(t); return; }
     health.refused++;
     // (back because it has run out where the viewer is: hold that frame. With picture still in hand it plays on, and
     // the stall, if one comes, holds it there)
@@ -473,10 +509,12 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     clearTimeout(managedTimer);
     clearInterval(nativeEdgeTimer);
     nativeEdge = null;
+    clearInterval(dvrTimer);
     ownPause = false;
     returnTo = null;
     restarting = true;
     if (hls) { try { hls.destroy(); } catch { /* already gone */ } hls = null; }
+    engineStopped = false;
     if (video.getAttribute('src')) { video.removeAttribute('src'); video.load(); }
     restarting = false;
   }
@@ -561,6 +599,27 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     const unsure = (): FeedLook => (++lookFails >= LOOK_FAILS_MAX ? play(null, -1) : { go: null, closed: false });
     const need = chosen ? RESUME_NEW_S : pace.resume;
     try {
+      // Staff's real-time view (LOW_LATENCY): which recording is on, from Stream's low-latency playlist itself (so it's
+      // known to answer), then that playlist at hls.js's own live point, a newer recording too (it keeps up with the
+      // room). Of a recording this viewer was on that is no longer the one on, only whether it has closed matters (the
+      // low-latency playlist can't go back for its last seconds, and they were never more than a few seconds behind).
+      // Stream not answering it as it should LOOK_FAILS_MAX looks in a row: the DVR playlist from then on
+      if (lowLatency) {
+        const ll = await media(urls.lowLatency!).catch(() => null);
+        const rec = ll?.ok && ll.text.trim() ? recordingIn(ll.text) : null;
+        const none = !!ll && (ll.status === 204 || ll.status === 404 || (ll.ok && !ll.text.trim()));
+        if (rec || none) {
+          lookFails = 0;
+          const mineEnded = !!seen?.video && seen.video !== rec && !!(await reach(seen.video).catch(() => null))?.ended;
+          if (!rec) return { go: null, closed: mineEnded };
+          return { go: { src: urls.lowLatency!, video: rec, startAt: -1 }, closed: false };
+        }
+        if (++lookFails < LOOK_FAILS_MAX) return { go: null, closed: false };
+        // (its places were on the low-latency playlist's own timeline: the DVR playlist starts at its live moment)
+        lowLatency = false;
+        lookFails = 0;
+        seen = null;
+      }
       // Which recording is on (null: none)
       const input = await media(urls.input);
       let rec: string | null = null;
@@ -611,8 +670,9 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     if (!live) return;
     // Where to start: where the viewer was, or the usual delay behind the newest moment (Safari picks less). Safari may
     // have no end for it yet when the playlist first loads (it reported Infinity, and the picture was put there): then
-    // it waits for one, as the picture loads
-    nativePlace = () => {
+    // it waits for one, as the picture loads. (Staff's real-time view: Safari's own low-latency player keeps its own
+    // live point, a few seconds behind, and the recording's DVR end isn't on its timeline)
+    nativePlace = lowLatency ? null : () => {
       if (video.readyState < 1) return; // (a place set before Safari has the picture's details can be dropped)
       if (startAt >= 0) { nativePlace = null; seekTo(startAt); return; }
       // (the plain playlist, no recording to place by: only before the picture is up, never back over what was shown)
@@ -641,7 +701,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
       }
       for (const k of kinds) video.addEventListener(k, keep);
     }
-    if (playingVideo) watchNativeEdge(playingVideo);
+    if (playingVideo && !lowLatency) watchNativeEdge(playingVideo);
     tryPlay();
     // Safari may neither error nor play while the camera is off; start over until a frame shows. A refused autoplay
     // (Low Power Mode) isn't the camera: wait on the tap, then start counting again
@@ -675,15 +735,53 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     nativeEdgeTimer = setInterval(readEdge, NATIVE_EDGE_MS);
   }
 
+  /**
+   * Live, staff's real-time view on the low-latency playlist: how far the recording reaches on its DVR playlist, every
+   * DVR_LOOK_MS, so From the start is offered as on everyone's page (canSeek)
+   */
+  function watchDvr(rec: string) {
+    clearInterval(dvrTimer);
+    const token = startToken;
+    const readReach = async () => {
+      const stop = new AbortController();
+      const timer = setTimeout(() => stop.abort(), FEED_CHECK_MS);
+      try {
+        const sp = await reachOf(rec, stop.signal);
+        if (sp && token === startToken && !dead) { dvrTotal = sp.total; report(true); }
+      } catch { /* the next read */ } finally { clearTimeout(timer); }
+    };
+    readReach();
+    dvrTimer = setInterval(readReach, DVR_LOOK_MS);
+  }
+
+  /** Live, staff's real-time view: over to the other playlist on the viewer's ask (From the start, Back to live) */
+  function switchEngine() {
+    unhold();
+    stopEngine();
+    switching = true;
+    set('buffering');
+    pending = true;
+    retryTimer = setTimeout(start, 0);
+  }
+  /** Live, staff's real-time view gone back through the recording: the low-latency playlist again, at its live point */
+  function backToLowLatency() {
+    detour = false;
+    lowLatency = true;
+    switchEngine();
+  }
+
   function viaHls(Hls: HlsClass, src: string, startAt: number) {
     const h = new Hls({
       enableWorker: false, // the site CSP allows workers from 'self' only
       // The plain DVR playlist (no low latency) with our own delay; hls.js never changes the speed (it would play a
       // stopped feed's last seconds faster, eating the cushion) nor jumps to its own idea of the live moment: the delay
-      // is the player's (rebuild, below), and so is every move of the live picture (engineMove)
-      lowLatencyMode: false,
-      ...(live ? { liveSyncDuration: pace.delay, liveMaxLatencyDuration: 1e9, startPosition: startAt } : {}),
-      maxLiveSyncPlaybackRate: 1,
+      // is the player's (rebuild, below), and so is every move of the live picture (engineMove). Staff's real-time view
+      // is the other way round (LOW_LATENCY): Stream's low-latency playlist, hls.js keeping it Stream's PART-HOLD-BACK
+      // behind the newest part and a touch faster to catch up (no live setting of ours: any liveSync one would take the
+      // place of PART-HOLD-BACK); the jump forward, further behind, is the player's (rebuild); never back (engineMove)
+      lowLatencyMode: lowLatency,
+      ...(live && !lowLatency ? { liveSyncDuration: pace.delay, liveMaxLatencyDuration: 1e9, startPosition: startAt } : {}),
+      maxLiveSyncPlaybackRate: lowLatency ? LOW_LATENCY.catchUpRate : 1,
       backBufferLength: 30,
       capLevelToPlayerSize: true,
       manifestLoadingMaxRetry: 1,
@@ -724,7 +822,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
       if (d.type === Hls.ErrorTypes.MEDIA_ERROR) { h.recoverMediaError(); return; }
       // Live, a playlist that can't be read any more with picture still in hand (Stream's answers change as a
       // recording closes): play out what's there; the stall or the end takes it from there
-      if (live && everPlayed && ahead() > 1) { h.stopLoad(); return; }
+      if (live && everPlayed && ahead() > 1) { h.stopLoad(); engineStopped = true; return; }
       restart();
     });
     h.loadSource(src);
@@ -771,8 +869,9 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
       if (playableAt == null) playableAt = Date.now();
       playingVideo = look.go.video;
       if (feedEnded) feedEnded = false; // a newer recording: the feed is on again
+      if (lowLatency && playingVideo) watchDvr(playingVideo);
     }
-    set(everPlayed ? 'reconnecting' : 'connecting');
+    set(everPlayed ? (switching ? 'buffering' : 'reconnecting') : 'connecting');
     if (onNative) { health.engine = 'native'; viaNative(src, startAt); return; }
     const Hls: HlsClass | null = await loading;
     if (stale()) return;
@@ -798,6 +897,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
   function setChosen(on: boolean) {
     if (chosen === on) return;
     chosen = on;
+    if (!on && detour) { backToLowLatency(); return; }
     rebuild();
   }
   /**
@@ -810,6 +910,19 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
    * Never for a viewer who went back on purpose, nor while the last frame is held
    */
   function rebuild() {
+    // (staff's real-time view: hls.js keeps its pace; further behind the newest part than LOW_LATENCY.jumpAbove, the
+    // viewer's own signal, straight to its live point: the room sees now, not everything)
+    if (lowLatency) {
+      const edge = newestSecond();
+      const to = hls?.liveSyncPosition;
+      if (!chosen && !holding && everPlayed && !fresh && edge != null && to != null && edge - video.currentTime > LOW_LATENCY.jumpAbove && to > video.currentTime) seekTo(to);
+      // (each stall raised hls.js's target a second; settleMs without one, Stream's PART-HOLD-BACK again: hls.js resets
+      // its count of stalls with it and catches up at catchUpRate at most)
+      const base = hls?.latestLevelDetails?.partHoldBack;
+      const target = hls?.targetLatency;
+      if (hls && base && target != null && target > base + 0.25 && Date.now() - lastStall > LOW_LATENCY.settleMs) hls.targetLatency = base;
+      return;
+    }
     let want = 1;
     if (live && !chosen && !holding && everPlayed && !fresh) {
       const edge = newestSecond();
@@ -829,7 +942,9 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     if (edge == null) return null;
     const s = video.seekable;
     const first = hls ? hls.latestLevelDetails?.fragmentStart ?? 0 : s.length ? s.start(0) : 0;
-    return { first, live: Math.max(first, edge - pace.delay) };
+    // (staff's real-time view: hls.js's own live point, LOW_LATENCY)
+    const target = lowLatency ? hls?.liveSyncPosition ?? null : null;
+    return { first, live: Math.max(first, target ?? edge - pace.delay) };
   }
   /** Work out canSeek and behind, and tell the page when they change (force: re-check now) */
   function report(force = false) {
@@ -838,7 +953,8 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     if (!force && now - lastReport < 1000) return;
     lastReport = now;
     const sp = span();
-    const nextCan = !!sp && sp.live - sp.first >= SEEK_MIN_S;
+    // (staff's real-time view on the low-latency playlist: the recording's DVR playlist is gone back through, seekToStart)
+    const nextCan = lowLatency ? dvrTotal != null && dvrTotal - pace.delay >= SEEK_MIN_S : !!sp && sp.live - sp.first >= SEEK_MIN_S;
     let nextBehind = 0;
     if (sp && everPlayed && !holding) {
       const gap = sp.live - video.currentTime;
@@ -887,6 +1003,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
       if (s.length && s.end(s.length - 1) >= returnTo - 0.05) { seekTo(returnTo); returnTo = null; } else { ownPause = true; video.pause(); return; }
     }
     clearTimeout(stallTimer);
+    switching = false;
     if (health.firstMs == null) { if (playableAt == null) playableAt = mountedAt; health.firstMs = waitedSoFar(); }
     if (live && fresh) {
       fresh = false;
@@ -904,6 +1021,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     if (holding && !video.paused) unhold();
   });
   video.addEventListener('waiting', () => {
+    lastStall = Date.now();
     if (status !== 'playing') return;
     set('buffering');
     clearTimeout(stallTimer);
@@ -976,6 +1094,8 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
       report(true);
       return;
     }
+    // (staff's real-time view on the low-latency playlist: hls.js's moves are forward only, engineMove)
+    if (lowLatency) return;
     if (t >= furthest - BACK_OVER_SHOWN_S) return;
     health.refused++;
     const back = furthest;
@@ -1055,7 +1175,8 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
       if (s.length && s.end(s.length - 1) >= returnTo - 0.05) { seekTo(returnTo); returnTo = null; }
     }
     const edge = newestSecond();
-    if (!fresh && returnTo == null && edge != null && edge - video.currentTime >= pace.resume) { unhold(); tryPlay(); return; }
+    const resume = lowLatency ? LOW_LATENCY.resume : pace.resume;
+    if (!fresh && returnTo == null && edge != null && edge - video.currentTime >= resume) { unhold(); tryPlay(); return; }
     const details = hls?.latestLevelDetails;
     if (details && !details.live && (edge == null || edge - video.currentTime < 1)) { endHere(); return; }
     // (closed with more past the held frame: the last seconds, which Stream's playlist leaves out until it closes the
@@ -1068,6 +1189,9 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     looking = true;
     const look = await lookAtFeed().finally(() => { looking = false; });
     if (!holding || dead || pending) return;
+    // (staff's real-time view, the same recording still on and hls.js still reading its low-latency playlist: it plays
+    // on from the held frame by itself when the phone sends more, above; a start-over would only lose the frame)
+    if (look.go && lowLatency && look.go.video === playingVideo && hls && !engineStopped) return;
     if (look.go) { unhold(); restart(0, look.go.video === playingVideo); } else if (look.closed) endHere();
   }
 
@@ -1095,8 +1219,9 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     const sp = span();
     if (!sp || !Number.isFinite(t)) return;
     if (t > pictureAt() && t >= sp.live - pace.slack) { handle.toLive(); return; }
-    unhold();
     const to = Math.max(sp.first + 0.1, t);
+    if (detour && to >= sp.live - pace.slack) { handle.toLive(); return; }
+    unhold();
     setChosen(to < sp.live - pace.slack);
     seekTo(to);
     furthest = to;
@@ -1149,6 +1274,18 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     },
     seekToStart() {
       if (!live) return;
+      // (staff's real-time view: the low-latency playlist keeps only its last 20 s or so, so From the start goes over to
+      // the recording's DVR playlist from its first second, as everyone's does; Back to live comes back, setChosen)
+      if (lowLatency) {
+        if (!playingVideo) return;
+        lowLatency = false;
+        detour = true;
+        chosen = true;
+        seen = { video: playingVideo, pos: 0.1 };
+        switchEngine();
+        report(true);
+        return;
+      }
       const sp = span();
       if (!sp) return;
       unhold();
@@ -1160,6 +1297,8 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     },
     toLive() {
       if (!live) return;
+      // (staff's real-time view gone back through the recording: the low-latency playlist again)
+      if (detour) { chosen = false; backToLowLatency(); report(true); return; }
       setChosen(false);
       // (holding the last frame: that is the live moment, and it plays on by itself)
       if (holding) { report(true); return; }
@@ -1174,6 +1313,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
       clearInterval(watchdog);
       clearInterval(holdTimer);
       clearTimeout(selfSeekTimer);
+      clearInterval(dvrTimer);
       stopEngine();
       document.removeEventListener('visibilitychange', noteWait);
       if (session) for (const a of sessionActions) { try { session.setActionHandler(a, null); } catch { /* not offered here */ } }

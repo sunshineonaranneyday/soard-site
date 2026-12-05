@@ -162,6 +162,11 @@ async function mock(page) {
         // A recording's own (/<id>/...): its DVR playlist
         const input = url.pathname.startsWith('/live1/');
         const recId = input ? feed.rec : url.pathname.split('/')[1];
+        // (the input's low-latency playlist, staff's real-time view: counted, and answered as the plain one, with no parts)
+        if (input && url.searchParams.get('protocol') === 'llhls') {
+          feed.lowLatencyReads = (feed.lowLatencyReads || 0) + 1; (feed.lowLatencyPages ||= new Set()).add(page);
+          if (feed.lowLatencyDown) return req.respond({ status: 500, headers: cors, body: '' });
+        }
         if (input && (feed.down || recordings.get(feed.rec).closed)) return req.respond({ status: 204, headers: cors, body: '' });
         if (!recordings.has(recId)) return req.respond({ status: 404, headers: cors, body: '' });
         // (dvrFails: the next DVR playlist reads fail, as a passing error at Stream would)
@@ -256,16 +261,30 @@ try {
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
   await mock(page);
 
-  console.log('\n▶ staff\'s real-time view (?realtime): the same Theater, about 6 s behind the phone, while everyone watches 20 s behind');
+  console.log('\n▶ staff\'s real-time view (?realtime): the same Theater on Stream\'s low-latency playlist, a few seconds behind the phone, while everyone watches 20 s behind');
   // Peter, Dec 4 2026: "i want the 2nd to be real time for admin only so that they can share it with viewers in person
   // … same theater and everything, just real time". (Only signed-in staff get the page: tests/live-realtime.test.mjs)
   {
     state = STATES.live; feed.shape = 'portrait'; feed.down = false;
     if (recordings.get(feed.rec).closed || feed.phone !== 'on') phoneOn();
     await page.setViewport({ width: 1424, height: 830 });
+    feed.lowLatencyReads = 0;
     await page.goto(`${BASE}/live/?realtime&visit=${++visits}`, { waitUntil: 'domcontentloaded' });
     await waitFor(page, ['playing'], 45000);
     await sleep(1500);
+    // (Stream's low-latency playlist, LOW_LATENCY in live-player.ts: hls.js keeps its own live point there, its own timeline,
+    // so the real-time page is measured from the newest piece it has heard of. The fake feed has no parts, so hls.js sits
+    // its plain three pieces behind here; on Stream's real one it's 1.5 s behind the newest half-second part)
+    const knownBehindOn = async (pg) => {
+      let most = null;
+      for (let k = 0; k < 12; k++) {
+        const b = await pg.evaluate(() => { const v = document.querySelector('.stage__player video'); const s = v?.seekable; return s && s.length ? s.end(s.length - 1) - v.currentTime : null; });
+        if (b != null && (most == null || b > most)) most = b;
+        await sleep(200);
+      }
+      return most;
+    };
+    ok(feed.lowLatencyReads > 0, `real time: plays the input's low-latency playlist (${feed.lowLatencyReads} reads)`);
     // (behind the recording's newest moment as the fake Stream has it, the largest reading over just more than a piece:
     // see trueBehind further down)
     const trueBehindOn = async (pg) => {
@@ -279,7 +298,7 @@ try {
     };
     // (the newest piece is only heard of at the next playlist reload, up to a piece later, and the first picture takes a
     // moment to come: 6 s, give or take, never the 20)
-    const rb = await trueBehindOn(page);
+    const rb = await knownBehindOn(page);
     let g = await probe(page);
     const look = await page.evaluate(() => ({ title: document.title, staff: localStorage.getItem('soard-staff') }));
     ok(g.party && g.pstatus === 'playing' && g.rail && g.status === 'Live' && g.soundCta && !g.covered, `the same Theater as everyone's: the rail beside the picture, Tap for sound, nothing on the picture (${g.pstatus})`);
@@ -294,19 +313,21 @@ try {
     await waitFor(everyone, ['playing'], 60000);
     await sleep(1500);
     const eb = await trueBehindOn(everyone);
-    ok(rb != null && rb >= 5 && rb <= 10 && eb != null && eb >= 19 && eb <= 25, `real time: about 6 s behind the phone (${rb?.toFixed(1)} s), everyone else still about 20 s (${eb?.toFixed(1)} s)`);
+    ok(rb != null && rb >= 2 && rb <= 8 && eb != null && eb >= 19 && eb <= 25, `real time: a few seconds behind the newest piece it knows (${rb?.toFixed(1)} s), everyone else still about 20 s (${eb?.toFixed(1)} s)`);
+    ok(!feed.lowLatencyPages?.has(everyone), "everyone's page never reads the low-latency playlist");
     await everyone.close();
     await page.bringToFront();
 
     // Keeps level: still about 6 s behind a while later, at normal speed
     await sleep(16000);
-    const rb2 = await trueBehindOn(page);
+    const rb2 = await knownBehindOn(page);
     const rate = await page.evaluate(() => document.querySelector('.stage__player video').playbackRate);
-    ok(rb2 != null && rb2 >= 5 && rb2 <= 10 && rate === 1, `real time: still about 6 s behind 16 s later, at normal speed (${rb2?.toFixed(1)} s, ${rate}x)`);
+    ok(rb2 != null && rb2 >= 2 && rb2 <= 8 && rate >= 1 && rate <= 1.1, `real time: still a few seconds behind 16 s later, at most a touch faster (${rb2?.toFixed(1)} s, ${rate}x)`);
 
-    // A dip in this viewer's own signal (every piece 9 s late): the picture waits a moment and plays on a few seconds
-    // further behind, which the player takes back by itself. From the start stays where it is all through it and after,
-    // and Back to live doesn't come for it. Before, From the start went at the wait and grew in again, then swapped places
+    // A dip in this viewer's own signal (every piece 9 s late): the picture waits and plays on a few seconds further
+    // behind, which the player takes back by itself. On the low-latency playlist a 9 s dip is longer than its cushion, so
+    // the wait may go on to Reconnecting, where From the start steps aside once and comes back once (live-stage.ts);
+    // otherwise it stays where it is all through it and after, and Back to live doesn't come for it. Before, From the start went at the wait and grew in again, then swapped places
     // with Back to live every second or two while the lag was taken back, 14 times in 30 s (Peter, Dec 4 2026, during
     // Colin's reveal: "why does the start from live button keep hover actioning or whatever, its annoying and distracting")
     {
@@ -327,8 +348,9 @@ try {
       const late = feed.held; feed.held = null; for (const send of late) send();
       await sleep(30000);
       const dip = await page.evaluate(() => window.__dip);
-      const lag = await trueBehindOn(page);
-      ok(offered && dip.statuses.includes('buffering') && dip.changes === 0 && dip.toLive === 0 && (await seen('from-start')),
+      const lag = await knownBehindOn(page);
+      const steps = dip.changes === 0 || (dip.changes === 2 && dip.statuses.includes('reconnecting'));
+      ok(offered && dip.statuses.includes('buffering') && steps && dip.toLive === 0 && (await seen('from-start')),
         `real time, a 9 s dip in the viewer's signal: From the start stays put through the wait and the 30 s after (${dip.changes} changes; Back to live came ${dip.toLive} times; ${dip.statuses.join(' → ') || 'no wait'}; ${lag?.toFixed(1)} s behind)`);
     }
 
@@ -354,8 +376,36 @@ try {
       for (const [gen, t] of window.__rt) { const top = best.get(gen) ?? -1; if (t < top - 0.5) n++; if (t > top) best.set(gen, t); }
       return n;
     });
-    const rb3 = await trueBehindOn(page);
-    ok(again <= 1 && rb3 != null && rb3 >= 3 && rb3 <= 9, `real time: back by itself, nothing shown twice, a few seconds behind again (${again} frames again; ${rb3?.toFixed(1)} s)`);
+    const rb3 = await knownBehindOn(page);
+    ok(again <= 1 && rb3 != null && rb3 >= 1 && rb3 <= 9, `real time: back by itself, nothing shown twice, a few seconds behind again (${again} frames again; ${rb3?.toFixed(1)} s)`);
+
+    // The reveal over: the phone stops, Stream closes the recording (the input answers 204, its low-latency playlist
+    // too), and "That's the reveal!" comes once the last frame has played, a few seconds later, not the public's 20
+    state = { ...STATES.replay, kidName: 'Axel', player: null };
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await sleep(1500);
+    phoneOff(); closeRecording();
+    const closedAt = Date.now();
+    let ended = false;
+    for (let i = 0; i < 60 && !(ended = await page.evaluate(() => !document.querySelector('[data-s="end"]').hidden)); i++) await sleep(500);
+    const endAfter = (Date.now() - closedAt) / 1000;
+    ok(ended && endAfter < 20, `real time: the recording closed, "That's the reveal!" ${endAfter.toFixed(1)} s later`);
+    phoneOn(); state = STATES.live;
+
+    // Stream not answering its low-latency playlist: the real-time view plays the DVR playlist instead, 6 s behind
+    feed.lowLatencyDown = true;
+    const fallback = await browser.newPage();
+    fallback.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+    await mock(fallback);
+    await fallback.setViewport({ width: 1424, height: 830 });
+    await fallback.goto(`${BASE}/live/?realtime&visit=${++visits}`, { waitUntil: 'domcontentloaded' });
+    const played = await waitFor(fallback, ['playing'], 60000);
+    await sleep(1500);
+    const fb = await trueBehindOn(fallback);
+    ok(!!played && fb != null && fb >= 5 && fb <= 10, `real time, Stream's low-latency playlist down: the DVR playlist instead, about 6 s behind the phone (${fb?.toFixed(1)} s)`);
+    await fallback.close();
+    feed.lowLatencyDown = false;
+    await page.bringToFront();
   }
   if (process.env.ONLY === 'realtime') throw Object.assign(new Error('only the real-time view'), { only: true });
 
