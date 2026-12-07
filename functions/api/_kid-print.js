@@ -86,13 +86,20 @@ export async function printLabels(env, labels) {
   }
 }
 
-/** The printer now → { setUp, online, seenAt, problems, waiting } */
+const iso = (t) => (t ? new Date(t).toISOString() : null);
+
+/** The printer now → { setUp, online, seenAt, problems, waiting, sockets: { main, raw }, closes: { main, raw }, rawAt, openAt } */
 export async function printerStatus(env) {
   const stub = hub(env);
   if (!stub) return { bound: false, setUp: false, online: false, problems: [] };
   try {
     const s = await (await stub.fetch('https://hub/status')).json();
-    return { bound: true, setUp: Boolean(s.seenAt), online: Boolean(s.online), seenAt: s.seenAt ? new Date(s.seenAt).toISOString() : null, printedAt: s.printedAt ? new Date(s.printedAt).toISOString() : null, problems: s.problems || [], waiting: s.waiting || 0 };
+    const closes = Object.fromEntries(Object.entries(s.closes || {}).map(([k, c]) => [k, { code: c.code ?? null, reason: c.reason || '', at: iso(c.at) }]));
+    return {
+      bound: true, setUp: Boolean(s.seenAt), online: Boolean(s.online), seenAt: iso(s.seenAt), printedAt: iso(s.printedAt), problems: s.problems || [], waiting: s.waiting || 0,
+      // What's connected (the admin's printer card): sockets on each channel, how each last closed, when the hub last asked for the raw channel
+      sockets: s.sockets || null, closes, rawAt: iso(s.rawAt), openAt: iso(s.openAt),
+    };
   } catch {
     return { bound: true, setUp: false, online: false, problems: [] };
   }

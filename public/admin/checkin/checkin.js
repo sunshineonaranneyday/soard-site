@@ -1178,6 +1178,18 @@ function shelfSheet(shelf) {
   $('back').onclick = () => shelvesSheet(shelf);
 }
 
+/** How long ago, to the second or minute (the printer card) */
+const secsAgo = (at) => { const s = Math.max(0, Math.round((Date.now() - Date.parse(at)) / 1000)); return s < 90 ? `${s} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : `${dayOf(at)}, ${new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`; };
+
+/** The printer's sockets for the printer card: main channel (alerts) and raw channel (labels), and how each last closed */
+function printerLinks(p) {
+  if (!p.sockets) return '';
+  const closed = (c) => (c ? `code ${c.code ?? '?'}${c.reason ? ` (${c.reason})` : ''}, ${secsAgo(c.at)}` : 'Not yet');
+  const c = p.closes || {};
+  return `<dt>Sockets</dt><dd>Main ${p.sockets.main}, raw ${p.sockets.raw}${!p.sockets.raw && p.openAt ? `. Asked for raw ${secsAgo(p.openAt)}` : ''}</dd>`
+    + `<dt>Main last closed</dt><dd>${esc(closed(c.main))}</dd><dt>Raw last closed</dt><dd>${esc(closed(c.raw))}</dd>`;
+}
+
 function printerSheet() {
   const p = state.printer || {};
   openSheet(`${head('Label printer', { sub: !p.setUp ? 'Once, when it’s new' : p.online ? 'Ready' : 'Off or out of reach' })}
@@ -1187,7 +1199,7 @@ function printerSheet() {
       <li>In Printer Setup Utility, open the printer, then <b>Files</b>, and send it the setup file. The printer restarts.</li>
       <li>In a minute this says Ready. Then print the shelf signs.</li>
     </ol>
-    <dl class="facts"><dt>Connects to</dt><dd>${esc(state.printerUrl || '')}</dd><dt>Seen</dt><dd>${esc(p.seenAt ? ago(p.seenAt) : 'Not yet')}</dd>${p.waiting ? `<dt>Waiting</dt><dd>${plural(p.waiting, 'label')}</dd>` : ''}</dl>
+    <dl class="facts"><dt>Connects to</dt><dd>${esc(state.printerUrl || '')}</dd><dt>Seen</dt><dd>${esc(p.seenAt ? secsAgo(p.seenAt) : 'Not yet')}</dd>${p.waiting ? `<dt>Waiting</dt><dd>${plural(p.waiting, 'label')}</dd>` : ''}${printerLinks(p)}</dl>
     <button class="btn btn-text" type="button" id="back">Shelves</button>`, { keep: true });
   $('back').onclick = () => shelvesSheet();
 }
