@@ -555,7 +555,8 @@ test('labels as Zebra prints them (checked on Labelary’s render, Nov 10 2026):
     assert.ok(text.length * Number(size) * 0.5 <= 732 + 1, `"${text}" at ${size} fits 732 dots`);
   }
   const qr = /\^FO(\d+),(\d+)\^BQN,2,(\d+)/.exec(z);
-  assert.ok(Number(qr[1]) + 45 * Number(qr[3]) <= 812 && Number(qr[2]) + 45 * Number(qr[3]) <= 1218, 'the QR, even a large one, stays on the label');
+  assert.match(z, /\^LL1198\n/, 'as long as the Office\'s labels (150 mm), never longer: a longer one leaves a blank label after it');
+  assert.ok(Number(qr[1]) + 45 * Number(qr[3]) <= 812 && Number(qr[2]) + 45 * Number(qr[3]) <= 1198, 'the QR, even a large one, stays on the label');
 });
 
 test('shipments: by the store’s emails, an order is ordered, on the way (with its day), out, delivered (the items its email names), then checked in', async () => {

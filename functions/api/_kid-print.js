@@ -65,6 +65,9 @@ export async function printerSetup(DB) {
     set('weblink.ip.conn1.location', PRINTER_URL),
     set('weblink.ip.conn1.authentication.add', `${host} ${PRINTER_USER} ${token}`),
     set('weblink.ip.conn1.retry_interval', '10'),
+    // Dark enough on the yellow direct thermal labels: darkness 20 of 30 at 4 in/s (it came at 10, at 6 in/s, and printed faded)
+    set('print.tone', '20'),
+    set('media.speed', '4'),
     `! CISDFCRC16\r\n0000\r\nWEBLINK1_CA.NRD\r\n${size}\r\n0000\r\n${pem}`,
     '\r\n! U1 do "device.reset" ""\r\n',
   ].join('');

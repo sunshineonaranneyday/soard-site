@@ -1,5 +1,5 @@
 /**
- * Kid items: the labels, in ZPL for SOARD's Zebra (4 × 6 in, 203 dpi)
+ * Kid items: the labels, in ZPL for SOARD's Zebra (100 × 150 mm labels, sold as 4 × 6 in; 203 dpi)
  * ===========================================================================
  * One label a box: the kid's name, big; what it is and its line; "Box 2 of 3";
  * the shelf, in a black band; the day it came in; and a QR for that one box
@@ -15,7 +15,10 @@ export const SITE = 'https://sunshineonaranneyday.com';
 // ribbon would be 'T'
 const MEDIA = 'D';
 const W = 812;   // 4 in at 203 dpi
-const H = 1218;  // 6 in
+// The Office's labels are 150 mm long (1198 dots, measured by the printer's own calibration on Dec 7 2026), not 6 in:
+// a label 1218 dots long ran 20 dots past each one, so the printer fed past the next to find a label's start, and every
+// other label came out blank
+const H = 1198;
 
 /** Words safe inside a ZPL field: no ^ or ~ (ZPL's own marks), no line breaks, kept to a length */
 export function zplText(s, max = 200) {
