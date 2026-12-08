@@ -99,6 +99,25 @@ export function parseAges(text) {
 }
 export const formatAges = (age) => (Array.isArray(age) ? age.join(', ') : age == null || age === '' ? '' : String(age));
 
+// ── Passed away (admin-only; never shown on the public site) ─────────
+const PASSED_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+/** Valid YYYY-MM-DD calendar date, or null */
+export function cleanPassedDate(s) {
+  const m = PASSED_DATE_RE.exec(String(s ?? '').trim());
+  if (!m) return null;
+  const [, y, mo, d] = m.map(Number);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+  return m[0];
+}
+/** "2024-03-15" → "Mar 15, 2024", else "" */
+export function formatPassedDate(s) {
+  const clean = cleanPassedDate(s);
+  if (!clean) return '';
+  const [y, mo, d] = clean.split('-').map(Number);
+  return new Date(Date.UTC(y, mo - 1, d)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+}
+
 // ── Story (mirrors src/pages/kids/[slug].astro) ──────────────────────
 export function splitBio(bio) {
   if (!bio) return [];
@@ -306,7 +325,7 @@ export function kidChecks(kid) {
 
 // ── History: what a save changed, in words ───────────────────────────
 const HISTORY_FIELDS = [
-  ['name', 'Name'], ['status', 'Status'], ['publishStatus', 'Shown on the site'], ['sponsors', 'Monetary sponsor'], ['designers', 'Designed by'], ['year', 'Year'], ['age', 'Age'],
+  ['name', 'Name'], ['status', 'Status'], ['publishStatus', 'Shown on the site'], ['passedAway', 'Passed away'], ['passedAwayDate', 'Date passed away'], ['sponsors', 'Monetary sponsor'], ['designers', 'Designed by'], ['year', 'Year'], ['age', 'Age'],
   ['childCount', 'Kids in the profile'], ['diagnosis', 'Diagnosis'], ['rooms', 'What was built'],
   ['heroSummary', 'Hero summary'], ['bio', 'Story'], ['quote', 'Pull quote'],
   ['heroImage', 'Main photo'], ['accentImage', 'Accent photo'], ['photos', 'Photos'], ['beforePhotos', 'Before photos'], ['photographer', 'Photographer'],
@@ -375,6 +394,12 @@ export function describeChanges(rawBefore, rawAfter, { partnerName = null } = {}
       if ((typeof a === 'string' || typeof b === 'string') && !Array.isArray(a) && plain(b) === plain(a) && field !== 'heroImage' && field !== 'accentImage') continue;
       if (field === 'status') detail = `${statusOf(b).label} → ${statusOf(a).label}`;
       else if (field === 'publishStatus') detail = a === 'draft' ? 'Hidden' : 'Shown';
+      else if (field === 'passedAway') detail = a ? 'Marked as passed away' : 'Cleared';
+      else if (field === 'passedAwayDate') {
+        const fb = formatPassedDate(b);
+        const fa = formatPassedDate(a);
+        detail = !fb ? `Set to ${fa}` : !fa ? 'Removed' : `${fb} → ${fa}`;
+      }
       else if (field === 'bio') detail = words(b) === words(a) ? 'Edited' : `${words(b)} → ${plural(words(a), 'word')}`;
       else if (field === 'age') detail = `${formatAges(b) || 'none'} → ${formatAges(a) || 'none'}`;
       else if (field === 'heroImage' || field === 'accentImage') detail = a ? (b ? 'Changed' : 'Added') : 'Removed';
@@ -425,11 +450,14 @@ const beforeRecord = ({ looked, offPage, offWhy, ...p }) => ({
 /** A kid exactly as Save writes it (Preview shows the same record) */
 export function kidRecord(data) {
   // (scheduledPublish: an old editor's schedule that nothing ever read)
-  const { _ages, scheduledPublish, ...d } = data;
+  const { _ages, scheduledPublish, passedAway, passedAwayDate, ...d } = data;
   const ages = _ages !== undefined ? parseAges(_ages).value : d.age;
+  const passed = Boolean(passedAway);
+  const passedDate = passed ? cleanPassedDate(passedAwayDate) : null;
   return {
     ...d,
     publishStatus: d.publishStatus === 'draft' ? 'draft' : 'published',
+    ...(passed ? { passedAway: true, ...(passedDate ? { passedAwayDate: passedDate } : {}) } : {}),
     age: Array.isArray(ages) ? (ages.length ? ages : null) : ages ?? null,
     year: d.year ? Number(d.year) : null,
     childCount: Math.max(1, Math.round(Number(d.childCount) || 1)),

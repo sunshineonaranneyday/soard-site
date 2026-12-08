@@ -303,3 +303,42 @@ test('the focal-point map written with every kids sync', async () => {
     { photos: [{ url: img('kids/a/1'), focus: { x: 0.12345, y: 0.5 } }, { url: img('kids/a/9'), focus: { x: 'no', y: 1 } }] },
   ]), { 'kids/a/1': '0.123x0.5', 'kids/b/2': '0.5x1' });
 });
+
+test('passed away: date validation, saved record, and history labels', () => {
+  assert.equal(KS.cleanPassedDate('2024-03-15'), '2024-03-15');
+  assert.equal(KS.cleanPassedDate(' 2024-02-29 '), '2024-02-29');
+  assert.equal(KS.cleanPassedDate('2023-02-29'), null);
+  assert.equal(KS.cleanPassedDate('2024-13-01'), null);
+  assert.equal(KS.cleanPassedDate('March 2024'), null);
+  assert.equal(KS.cleanPassedDate(''), null);
+  assert.equal(KS.formatPassedDate('2024-03-15'), 'Mar 15, 2024');
+  assert.equal(KS.formatPassedDate('invalid'), '');
+
+  const alive = KS.kidRecord({ ...kid(), passedAway: false, passedAwayDate: '2024-03-15' });
+  assert.ok(!('passedAway' in alive) && !('passedAwayDate' in alive));
+
+  const noDate = KS.kidRecord({ ...kid(), passedAway: true, passedAwayDate: '' });
+  assert.equal(noDate.passedAway, true);
+  assert.ok(!('passedAwayDate' in noDate));
+
+  const withDate = KS.kidRecord({ ...kid(), passedAway: true, passedAwayDate: '2024-03-15' });
+  assert.equal(withDate.passedAway, true);
+  assert.equal(withDate.passedAwayDate, '2024-03-15');
+
+  assert.deepEqual(KS.describeChanges(alive, withDate).map((c) => `${c.label}: ${c.detail}`), [
+    'Passed away: Marked as passed away',
+    'Date passed away: Set to Mar 15, 2024',
+  ]);
+  const changedDate = KS.kidRecord({ ...kid(), passedAway: true, passedAwayDate: '2024-04-02' });
+  assert.deepEqual(KS.describeChanges(withDate, changedDate).map((c) => `${c.label}: ${c.detail}`), [
+    'Date passed away: Mar 15, 2024 → Apr 2, 2024',
+  ]);
+  assert.deepEqual(KS.describeChanges(withDate, noDate).map((c) => `${c.label}: ${c.detail}`), [
+    'Date passed away: Removed',
+  ]);
+  assert.deepEqual(KS.describeChanges(withDate, alive).map((c) => `${c.label}: ${c.detail}`), [
+    'Passed away: Cleared',
+    'Date passed away: Removed',
+  ]);
+  assert.deepEqual(KS.changedLabels(['passedAway', 'passedAwayDate']), ['Passed away', 'Date passed away']);
+});

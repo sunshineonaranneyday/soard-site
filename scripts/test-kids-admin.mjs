@@ -1461,8 +1461,36 @@ try {
     const abby = api.st.kids.abby;
     ok(abby.partnerLogos.filter((l) => /real-floors-commercial|usa-insulation|eclipse-brand-builders/.test(l.url)).every((l) => /\/\d{10,}\/public$/.test(l.url) && l.name), 'the saved profile has the current logos, named');
 
-    // Tidy: logos, room counts and names (fast), then alt text, stopped after a few
+    // Passed away (admin-only): toggle, date, header tag, list tag and filter
+    ok(!(await page.$('#kd-passed-date')), 'date passed away is hidden until the switch is on');
+    await page.click('#kd-passed-away');
+    await page.waitForSelector('#kd-passed-date');
+    await page.evaluate(() => {
+      const el = document.getElementById('kd-passed-date');
+      const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setVal.call(el, '2024-03-15');
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await sleep(200);
+    ok(await page.$eval('.kd-ed-id__sub .kd-tag--passed', (e) => e.textContent.trim()) === 'Passed away · Mar 15, 2024', 'editor header shows passed away and the date');
+    await page.click('.kd-bar__save .kd-save');
+    await sleep(800);
+    ok(api.st.kids.abby.passedAway === true && api.st.kids.abby.passedAwayDate === '2024-03-15', 'passedAway and passedAwayDate save on the kid record');
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await sleep(200);
+    await shot(page, 'desk-passed-editor', { grow: false });
     await page.evaluate(() => document.querySelector('.breadcrumb button').click());
+    await page.waitForSelector('.kd-row');
+    await sleep(300);
+    ok(await page.evaluate(() => [...document.querySelectorAll('.kd-filter')].some((b) => /Passed away\s*1/.test(b.textContent))), 'the Kids list shows the Passed away filter with the count');
+    await clickText(page, '.kd-filter', 'Passed away');
+    await sleep(200);
+    ok(await page.$$eval('.kd-row', (r) => r.length === 1 && r[0].textContent.includes('Abby') && r[0].textContent.includes('Passed away · Mar 15, 2024')), 'filtering by Passed away shows Abby with the date tag');
+    await shot(page, 'desk-passed-list', { grow: false });
+    await clickText(page, '.kd-filter', 'Passed away');
+    await sleep(200);
+
+    // Tidy: logos, room counts and names (fast), then alt text, stopped after a few
     await page.waitForSelector('.kd-tidy-banner');
     await page.click('.kd-tidy-banner .btn');
     await page.waitForSelector('.kd-tidy-job');

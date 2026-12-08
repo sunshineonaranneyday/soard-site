@@ -114,6 +114,9 @@ const kids = defineCollection({
     galleryFeatured: z.array(z.string()).default([]),
     storyChapters: z.array(z.string()).default([]),
     sortOrder: z.number().nullable().optional(),
+    /** Admin-only record: whether the child has passed away and when (YYYY-MM-DD). Never shown on the public site. */
+    passedAway: z.boolean().optional(),
+    passedAwayDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   }),
 });
 

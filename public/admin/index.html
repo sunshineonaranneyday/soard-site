@@ -3381,6 +3381,12 @@
     .kd-card__note { margin-top: 0.6rem; font-size: var(--fs-xs); line-height: 1.5; color: var(--color-text-secondary); }
     .kd-card .kd-meter { margin-bottom: 0.75rem; }
     .kd-visible { margin-top: 1rem; }
+    .kd-passed { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--color-border); }
+    .kd-passed .bc-switch input:checked + .bc-switch-track { background: var(--color-text); }
+    .kd-passed__date { margin-top: 0.7rem; }
+    .kd-passed__date .form-label { margin-bottom: 0.3rem; }
+    .kd-passed__date .form-input { width: 100%; }
+    .kd-tag--passed { background: var(--tone-neutral-bg); color: var(--tone-neutral-fg); box-shadow: inset 0 0 0 1px var(--color-border); }
     .kd-status-pick { display: grid; gap: 0.35rem; }
     .kd-status-opt { display: flex; align-items: flex-start; gap: 0.6rem; width: 100%; padding: 0.55rem 0.7rem; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-bg-card); text-align: left; }
     .kd-status-opt:hover { border-color: var(--color-border-strong); background: var(--color-bg-hover); }
@@ -12028,9 +12034,10 @@
       const q = search.trim().toLowerCase();
       const shown = (r) => {
         const k = r.k;
-        if (q && ![k.name, k.diagnosis, String(k.year || ''), ...(k.roomTypes || [])].some((v) => String(v || '').toLowerCase().includes(q))) return false;
+        if (q && ![k.name, k.diagnosis, String(k.year || ''), ...(k.roomTypes || []), k.passedAway ? 'passed away' : '', k.passedAwayDate || '', KS.formatPassedDate(k.passedAwayDate)].some((v) => String(v || '').toLowerCase().includes(q))) return false;
         if (filter === 'attention' || filter === 'incomplete') return warn(r);
         if (filter === 'drafts') return k.publishStatus === 'draft';
+        if (filter === 'passed') return !!k.passedAway;
         if (filter === 'no-hero') return !k.heroImage;
         if (filter.startsWith('status:')) return k.status === filter.slice(7);
         return true;
@@ -12114,6 +12121,7 @@
       const served = listed.reduce((n, k) => n + (Number(k.childCount) || 1), 0);
       const warnCount = rows.filter(warn).length;
       const draftCount = kids.filter((k) => k.publishStatus === 'draft').length;
+      const passedCount = kids.filter((k) => k.passedAway).length;
       const altDebt = useMemo(() => kids.reduce((n, k) => n + (k.photos || []).slice(0, KS.GALLERY_MAX).filter(KS.needsAlt).length, 0), [kids]);
       const nameDebt = useMemo(() => kids.reduce((n, k) => n + (k.partnerLogos || []).filter((l) => !String(l.name || '').trim() && kdPartnerName(l.url, ix)).length, 0), [kids, ix]);
       const roomDebt = useMemo(() => kids.filter(kdRoomsOff).length, [kids]);
@@ -12149,6 +12157,7 @@
               : change === 'publishing' ? html`<span class="kd-tag kd-tag--publishing">Publishing</span>` : null}
             ${pinned ? html`<span class="kd-tag kd-tag--pin" title="Pinned to the Dashboard">${kdIcon.star} Pinned</span>` : null}
             ${firstBuilding?.slug === k.slug && section === 'in-progress' ? html`<span class="kd-tag kd-tag--home" title="The home page’s Now Building feature, unless Site Settings picks someone">Home page</span>` : null}
+            ${k.passedAway ? html`<span class="kd-tag kd-tag--passed" title="Admin only. Not shown on the site.">Passed away${k.passedAwayDate ? ` · ${KS.formatPassedDate(k.passedAwayDate)}` : ''}</span>` : null}
             <div class="kd-row__sub">${sub || html`<span class="text-muted">No details yet</span>`}${rooms ? html`<span class="kd-row__rooms"> · ${rooms}</span>` : null}${KS.isActive(k) && (k.sponsors || []).length
               ? html`<span class="kd-row__sponsor"> · Sponsor: ${k.sponsors.map((x) => partnerName.get(x) || x).join(' & ')}</span>` : null}</div>
           </div>
@@ -12179,12 +12188,12 @@
         const warns = r.issues.filter((i) => i.tone === 'warn');
         return html`<li key=${k.slug} data-slug=${k.slug} class=${`kd-wall__item${k.publishStatus === 'draft' ? ' is-draft' : ''}`}>
           <button type="button" class="kd-wall__btn" onClick=${() => onEdit(k.slug)}
-            aria-label=${`${k.name}${k.publishStatus === 'draft' ? ', draft' : ''}${warns.length ? `, needs attention: ${warns.map((i) => i.label).join(', ')}` : ''}`}>
+            aria-label=${`${k.name}${k.publishStatus === 'draft' ? ', draft' : ''}${k.passedAway ? `, passed away${k.passedAwayDate ? ` ${KS.formatPassedDate(k.passedAwayDate)}` : ''}` : ''}${warns.length ? `, needs attention: ${warns.map((i) => i.label).join(', ')}` : ''}`}>
             ${k.heroImage ? html`<img src=${kdImg(k.heroImage, 'w=320,h=400,fit=cover,gravity=face,q=72', kdHeroFocus(k))} alt="" loading="lazy" decoding="async" />`
               : html`<span class="kd-wall__empty">${kdIcon.image}</span>`}
             <span class="kd-wall__name">${k.name}</span>
             ${warns.length ? html`<span class="kd-wall__warn" title=${warns.map((i) => i.label).join(', ')}>${kdIcon.alert}</span>` : null}
-            ${k.publishStatus === 'draft' ? html`<span class="kd-wall__draft">Draft</span>` : null}
+            ${k.publishStatus === 'draft' ? html`<span class="kd-wall__draft">Draft</span>` : k.passedAway ? html`<span class="kd-wall__draft">Passed away</span>` : null}
           </button>
         </li>`;
       };
@@ -12268,6 +12277,7 @@
             <button type="button" class="pill kd-filter" aria-pressed=${filter === 'attention'} disabled=${!warnCount && filter !== 'attention'} onClick=${() => setFilter(filter === 'attention' ? 'all' : 'attention')}>
               Needs attention <span class=${`count${warnCount ? ' is-warn' : ''}`}>${warnCount}</span></button>
             ${draftCount ? html`<button type="button" class="pill kd-filter" aria-pressed=${filter === 'drafts'} onClick=${() => setFilter(filter === 'drafts' ? 'all' : 'drafts')}>Drafts <span class="count">${draftCount}</span></button>` : null}
+            ${passedCount ? html`<button type="button" class="pill kd-filter" aria-pressed=${filter === 'passed'} onClick=${() => setFilter(filter === 'passed' ? 'all' : 'passed')}>Passed away <span class="count">${passedCount}</span></button>` : null}
             ${filterLabel ? html`<button type="button" class="pill kd-filter" aria-pressed="true" onClick=${() => setFilter('all')} title="From the Dashboard. Click to show everyone">
               ${filterLabel} <span class="count">${rows.filter(shown).length}</span> ${kdIcon.x}</button>` : null}
           </div>
@@ -12853,6 +12863,8 @@
         slug: raw.slug || slug || '',
         status: raw.status || 'completed',
         publishStatus: raw.publishStatus === 'draft' ? 'draft' : 'published',
+        passedAway: Boolean(raw.passedAway),
+        passedAwayDate: raw.passedAway ? (KS.cleanPassedDate(raw.passedAwayDate) || '') : '',
         _ages: KS.formatAges(raw.age),
         photos: kdKeyed(raw.photos),
         beforePhotos: kdKeyed(raw.beforePhotos),
@@ -14834,7 +14846,10 @@
           } else addToast(`Couldn’t save: ${res.error}`, 'error');
           return;
         }
-        const newLogos = (out.partnerLogos || []).filter((l) => addedHere.current.has(l.url) && !(JSON.parse(base || '{}').partnerLogos || []).some((x) => x.url === l.url));
+        const prevSaved = JSON.parse(base || '{}');
+        const newLogos = (out.partnerLogos || []).filter((l) => addedHere.current.has(l.url) && !(prevSaved.partnerLogos || []).some((x) => x.url === l.url));
+        const changes = !wasNew ? KS.describeChanges(prevSaved, out) : [];
+        const adminOnly = changes.length > 0 && changes.every((c) => c.field === 'passedAway' || c.field === 'passedAwayDate');
         addedHere.current.clear();
         setSha(res.sha);
         setBase(JSON.stringify(out));
@@ -14843,7 +14858,9 @@
         if (!wasNew) kdAddToJob(slugToSave, newLogos, addToast, () => setVendorsStamp((n) => n + 1), (r) => credit.follow(r), res.sha);
         try { localStorage.removeItem(draftKey); } catch {}
         setDraft(null);
-        addToast(out.publishStatus === 'draft' ? `${out.name} saved. Hidden from the site until you switch on “Show on Meet the Kids”.` : `${out.name} saved. The site shows it after you publish.`, 'success');
+        addToast(out.publishStatus === 'draft' ? `${out.name} saved. Hidden from the site until you switch on “Show on Meet the Kids”.`
+          : adminOnly ? `${out.name} saved. Admin only, so nothing changes on the site.`
+          : `${out.name} saved. The site shows it after you publish.`, 'success');
         if (wasNew) onSaved?.(slugToSave);
       };
       useSaveShortcut(save);
@@ -15172,6 +15189,7 @@
               <p class="kd-ed-id__sub">
                 <span class=${`kd-status kd-status--${data.status}`}>${status.label}</span>
                 ${data.year ? html`<span>${data.year}</span>` : null}
+                ${data.passedAway ? html`<span class="kd-tag kd-tag--passed" title="Admin only. Not shown on the site.">Passed away${data.passedAwayDate ? ` · ${KS.formatPassedDate(data.passedAwayDate)}` : ''}</span>` : null}
                 ${reveal ? html`<span class=${`kd-reveal${reveal.confirmed ? '' : ' is-tentative'}`}>${kdIcon.calendar} ${kdRevealLabel(reveal)}</span>` : null}
                 ${slug && KS.isListed(data) ? html`<a href=${`/kids/${slug}/`} target="_blank" rel="noopener">/kids/${slug}/ ${kdIcon.external}</a>` : null}
               </p>
@@ -15233,6 +15251,21 @@
               Show on Meet the Kids
             </label>
             <p class="kd-card__note">${jtHides ? `Hidden because JobTread says ${jtStatus}. It comes back by itself when the job moves on.` : placeNote}</p>
+            <div class="kd-passed">
+              <label class="bc-switch ppl-switch">
+                <input id="kd-passed-away" type="checkbox" role="switch" checked=${!!data.passedAway} aria-checked=${!!data.passedAway}
+                  onChange=${(e) => set(e.target.checked ? { passedAway: true } : { passedAway: false, passedAwayDate: '' })} />
+                <span class="bc-switch-track" aria-hidden="true"></span>
+                Child has passed away
+              </label>
+              ${data.passedAway ? html`<div class="kd-passed__date">
+                <label class="form-label" for="kd-passed-date">Date passed away <span class="form-optional">optional</span></label>
+                <input id="kd-passed-date" class="form-input" type="date" max=${(() => { const n = new Date(); return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`; })()}
+                  value=${data.passedAwayDate || ''}
+                  onInput=${(e) => set({ passedAwayDate: e.target.value })} />
+              </div>` : null}
+              <p class="kd-card__note">Admin only. Not shown on the site.</p>
+            </div>
           </section>
           ${credit.cards}
           <section class="kd-card kd-card--health" aria-labelledby="kd-health-h">
