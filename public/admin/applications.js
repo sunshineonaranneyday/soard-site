@@ -293,6 +293,8 @@ const ICONS = {
   clock: html`<circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" />`,
   sparkle: html`<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6.3 6.3l2.5 2.5M15.2 15.2l2.5 2.5M6.3 17.7l2.5-2.5M15.2 8.8l2.5-2.5" />`,
   play: html`<path d="M8 5.5v13l10.5-6.5z" />`,
+  mail: html`<rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" />`,
+  phone: html`<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />`,
 };
 const Icon = ({ name, size = 16 }) => html`<svg class="afe-ico" width=${size} height=${size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICONS[name]}</svg>`;
 
@@ -832,6 +834,14 @@ const CSS = `
 .afi-person b { display: block; font-size: var(--fs-sm); }
 .afi-person b.is-none { color: var(--color-text-muted); font-weight: 500; }
 .afi-person span { display: block; color: var(--color-text-muted); font-size: var(--fs-xs); line-height: 1.4; }
+/* A stopped family's contact: who, then the email and phone to reach them */
+.afi-person .afi-contact { display: flex; flex-wrap: wrap; align-items: center; gap: .1rem 1rem; margin-top: .2rem; color: var(--color-text-secondary); font-size: var(--fs-sm); line-height: 1.45; overflow-wrap: anywhere; }
+.afi-person .afi-contact > span, .afi-person .afi-contact > a { display: inline-flex; align-items: center; gap: .35rem; min-width: 0; color: inherit; font-size: inherit; }
+.afi-person .afi-contact .afe-ico { flex: none; color: var(--color-text-muted); }
+.afi-person .afi-contact a { color: var(--color-info); text-decoration: none; }
+.afi-person .afi-contact a:hover { text-decoration: underline; }
+@media (pointer: coarse) { .afi-person .afi-contact a { position: relative; } .afi-person .afi-contact a::after { content: ''; position: absolute; inset: -12px -3px; } }
+.afi-person .afi-contact.is-none { display: block; color: var(--color-text-muted); font-size: var(--fs-xs); }
 /* What a family typed, in their words: under the title for one answer, under each name for several */
 .afi-quote { margin: .1rem 0 .6rem; padding: .15rem 0 .15rem .85rem; border-left: 3px solid var(--color-border-strong); color: var(--color-text); font-size: var(--fs-sm); line-height: 1.5; overflow-wrap: anywhere; }
 .afi-said { display: block; margin: .1rem 0 .15rem; color: var(--color-text-secondary); font-size: var(--fs-sm); line-height: 1.45; overflow-wrap: anywhere; }
@@ -2738,6 +2748,22 @@ function SourcesCard({ rows, people, open, w }) {
     </section>`;
 }
 
+/**
+ * How to reach someone the form stopped: their main contact as they typed it, the email and phone ready to
+ * use. Families stopped before the form asked for one (it used to ask after the address check) say so.
+ */
+function StoppedContact({ c }) {
+  if (!c) return html`<span class="afi-contact is-none">Stopped before the form asked for a contact</span>`;
+  const who = [c.name, c.relation].filter(Boolean).join(', ');
+  // Each piece keeps its own line when they wrap (no separator left hanging at a line's end); the icons tell them apart
+  return html`
+    <span class="afi-contact">
+      ${who && html`<span>${who}</span>`}
+      ${c.email && html`<a href=${`mailto:${c.email}`}><${Icon} name="mail" size=${14} />${c.email}</a>`}
+      ${c.phone && (c.tel ? html`<a href=${`tel:${c.tel}`}><${Icon} name="phone" size=${14} />${c.phone}</a>` : html`<span><${Icon} name="phone" size=${14} />${c.phone}</span>`)}
+    </span>`;
+}
+
 /** The people behind a number */
 function PeopleSheet({ sheet, pages, near = 0, onClose }) {
   const line = (p) => {
@@ -2761,7 +2787,7 @@ function PeopleSheet({ sheet, pages, near = 0, onClose }) {
         ${sheet.list.map(p => html`
           <div class="afi-person">
             <i class="afi-person-dot" style=${`background: ${sheet.color ? sheet.color(p) : STATE_COLOR[p.state]};`} title=${sheet.color ? '' : STATE_LABEL[p.state]}></i>
-            <div><b class=${p.name ? '' : 'is-none'}>${p.name || 'No name given yet'}</b>${sheet.said && p.referral && html`<q class="afi-said">${p.referral}</q>`}<span>${[sheet.value?.(p), sheet.line ? sheet.line(p) : line(p)].filter(Boolean).join(' · ')}</span></div>
+            <div><b class=${p.name ? '' : 'is-none'}>${p.name || 'No name given yet'}</b>${sheet.said && p.referral && html`<q class="afi-said">${p.referral}</q>`}<span>${[sheet.value?.(p), sheet.line ? sheet.line(p) : line(p)].filter(Boolean).join(' · ')}</span>${p.state === 'stopped' && html`<${StoppedContact} c=${p.contact} />`}</div>
             ${p.accountId && html`<a class="btn btn-ghost btn-sm" href=${`#applications/applicants/${p.accountId}`}>Open</a>`}
           </div>`)}
       </div>

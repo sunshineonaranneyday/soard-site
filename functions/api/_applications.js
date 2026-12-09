@@ -737,6 +737,27 @@ export function applicantNameOf(answers, kind = 'family') {
   return r.nameType === 'name' ? nameText(answers?.[r.name]) : String(answers?.[r.name] || '').replace(/\s+/g, ' ').trim();
 }
 
+/**
+ * The main contact as they typed it ({ name, relation, email, phone, tel }), or null when they gave none.
+ * Insights lists it for families the form stopped: the form asks for it before any answer that can end
+ * the application, and staff hear of them nowhere else.
+ */
+export function contactOf(answers, kind = 'family') {
+  const r = rolesFor(kind);
+  const said = (v) => String(v || '').replace(/\s+/g, ' ').trim() || null;
+  const name = said(nameText(answers?.[r.contactName]));
+  const email = said(answers?.[r.email]);
+  const phone = said(answers?.[r.phone]);
+  if (!name && !email && !phone) return null;
+  return { name, relation: said(answers?.[r.title]), email, phone, tel: phone ? toE164(phone) : null };
+}
+
+/** What a stopped draft keeps once it expires: who it was for and how to reach them, nothing else */
+export function stoppedKeeps(answers, kind = 'family') {
+  const r = rolesFor(kind);
+  return Object.fromEntries([r.name, r.contactName, r.email, r.phone, r.title].filter(id => answers?.[id] != null && answers[id] !== '').map(id => [id, answers[id]]));
+}
+
 /** Is this a rehearsal? Child's first name (or the organization's name) "TEST" (any case), or an admin test */
 export function isTestAnswers(answers, kind = 'family') {
   const r = rolesFor(kind);
@@ -1815,11 +1836,13 @@ export function spanishBehindCard(paths, tries) {
  * Clear unsubmitted drafts older than DRAFT_TTL_DAYS: their answers, email,
  * photos and video go; a bare row stays (dates, furthest page, language,
  * stop screen) so the funnel still counts them. The link stops working.
+ * A draft the form stopped keeps who it was for and its main contact
+ * (stoppedKeeps), so Insights can still list how to reach them.
  */
 export async function expireDrafts(env, { now = Date.now(), fetchImpl = fetch, limit = 10 } = {}) {
   const { DB } = env;
   const cutoff = iso(now - DRAFT_TTL_DAYS * 24 * 3600 * 1000);
-  const { results } = await DB.prepare('SELECT id, files, area FROM application_drafts WHERE submitted_id IS NULL AND cleared_at IS NULL AND updated_at < ? LIMIT ?').bind(cutoff, limit).all();
+  const { results } = await DB.prepare('SELECT id, files, area, answers, stop_key, kind FROM application_drafts WHERE submitted_id IS NULL AND cleared_at IS NULL AND updated_at < ? LIMIT ?').bind(cutoff, limit).all();
   for (const r of results || []) {
     const files = parse(r.files, {});
     for (const [k, f] of Object.entries(files)) {
@@ -1831,8 +1854,9 @@ export async function expireDrafts(env, { now = Date.now(), fetchImpl = fetch, l
     // of the counts (any other connection hash goes)
     const was = parse(r.area, null);
     const kept = was?.band ? { band: was.band, ...(Number.isFinite(Number(was.miles)) ? { miles: Number(was.miles) } : {}), ...(was.reason ? { reason: was.reason } : {}) } : null;
-    await DB.prepare("UPDATE application_drafts SET answers = '{}', files = '{}', email = NULL, ip_hash = CASE WHEN ip_hash = 'admin' THEN 'admin' ELSE NULL END, area = ?, cleared_at = ? WHERE id = ? AND submitted_id IS NULL")
-      .bind(kept ? JSON.stringify(kept) : null, iso(now), r.id).run();
+    const answers = r.stop_key ? stoppedKeeps(parse(r.answers, {}), r.kind) : {};
+    await DB.prepare("UPDATE application_drafts SET answers = ?, files = '{}', email = NULL, ip_hash = CASE WHEN ip_hash = 'admin' THEN 'admin' ELSE NULL END, area = ?, cleared_at = ? WHERE id = ? AND submitted_id IS NULL")
+      .bind(JSON.stringify(answers), kept ? JSON.stringify(kept) : null, iso(now), r.id).run();
   }
   return (results || []).length;
 }
@@ -2146,11 +2170,15 @@ export async function insights(DB, { year, now = Date.now(), kind = 'family' } =
     const app = apps.find(a => a.draft_id === d.id);
     const area = parse(d.area, null);
     const placed = area && ['inside', 'near', 'far'].includes(area.band) && spot(area.lat) != null && spot(area.lng) != null;
+    const answers = parse(d.answers, {});
+    const stopped = !d.submitted_id && !!d.stop_key;
     return {
       id: d.id,
-      name: app?.child_name || applicantNameOf(parse(d.answers, {}), k) || null,
-      state: d.submitted_id ? 'submitted' : d.stop_key ? 'stopped' : working.has(d.id) ? 'working' : 'left',
+      name: app?.child_name || applicantNameOf(answers, k) || null,
+      state: d.submitted_id ? 'submitted' : stopped ? 'stopped' : working.has(d.id) ? 'working' : 'left',
       stop: d.stop_key || null,
+      // How to reach a family the form stopped (anyone else is in JobTread, or still on their way)
+      contact: stopped ? contactOf(answers, k) : null,
       page: working.has(d.id) ? onNow(d) : reachedIndex(d),
       reached: reachedIndex(d),
       at: d.updated_at,
