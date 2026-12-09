@@ -11,6 +11,8 @@
  *   - English / Español switch: everything redraws, answers and screen kept;
  *     the browser's language picks Spanish first; a resumed draft's language wins
  *   - page 1 checks (both boxes), then a draft starts on Continue
+ *   - Parents' Information next: the contact comes before anything that can stop
+ *     a family (the rented-home stop is on its last screen, the service area after)
  *   - the service area: the map drawn from the live outline, the address
  *     placed on it as it's typed (the real Census, through the server), what
  *     the check found, with its county (never asked); a home far out meets the
@@ -185,6 +187,16 @@ const reach = async (sel, p = page) => {
 const onTo = async (title, p = page) => {
   for (let i = 0; i < 8 && (await stepTitle(p)) !== title; i++) await next(p);
 };
+/** Parents' Information answered and Continue: it comes before the service area (the contact first, Dec 9 2026) */
+const fillParents = async (p = page) => {
+  await type('#af-parentName-first', 'Jordan', p);
+  await type('#af-parentName-last', 'Test', p);
+  await type('#af-parentEmail', 'jordan+apply@example.com', p);
+  await type('#af-parentPhone', '(404) 555-0123', p);
+  await type('#af-parentRelation', 'Mother', p);
+  await pick('ownership', 'Yes, at least one person living in the home is the owner.', p);
+  await next(p);
+};
 /** Start (or carry on): the hero's button puts the application on its own screen */
 const begin = async (p = page) => { await p.click('[data-hero-cta]'); await sleep(400); };
 const pick = async (field, value, p = page) => {
@@ -337,7 +349,7 @@ try {
   const tab2 = await newTab();
   await tab2.goto(`${SITE}/apply/form/`, { waitUntil: 'networkidle0' });
   await next();
-  ok((await stepTitle()) === AREA, 'on to the service area');
+  ok((await stepTitle()) === "Parents' Information", 'on to Parents’ Information: the contact comes before anything that can stop a family');
   const token = await draftToken();
   ok(/^[0-9a-f]{32}$/.test(token || ''), 'a draft started and its token is kept on this device');
   const hero2 = await tab2.$eval('[data-hero-cta]', (b) => b.textContent.trim());
@@ -345,6 +357,120 @@ try {
   await sleep(1200);
   const acksKept = await page.evaluate(() => ['ackParameters', 'ackSeason'].map((f) => document.querySelector(`[data-field="${f}"] input`)?.checked));
   ok(/continue/i.test(hero2) && acksKept.every(Boolean), `a second tab carries on with this application ("${hero2}"), and this one's ticked boxes stay ticked (${acksKept})`);
+
+  console.log('Parents’ Information: the contact comes before anything that can stop a family');
+  ok((await stepTitle()) === "Parents' Information", "Parents' Information");
+  await shot('06-parents-phone');
+  await type('#af-parentName-first', 'Jordan');
+  await type('#af-parentName-last', 'Test');
+  await type('#af-parentEmail', 'jordan@example');
+  await type('#af-parentPhone', '404555012');
+  await next();
+  const pErr = await page.$$eval('[data-field^="parent"] .af-error', (els) => els.map((e) => e.textContent).filter(Boolean));
+  ok(pErr.some((t) => /valid email/.test(t)) && pErr.some((t) => /10-digit/.test(t)), 'email and phone formats are checked');
+  // Small helps while typing: the phone number takes its shape, a likely email typo gets a one-tap fix
+  await clear('#af-parentPhone');
+  await page.type('#af-parentPhone', '4045550123');
+  ok(await page.$eval('#af-parentPhone', (e) => e.value) === '(404) 555-0123', 'a phone number reads as (404) 555-0123 as it is typed');
+  await type('#af-parentEmail', 'jordan+apply@gmial.com');
+  await page.keyboard.press('Tab');
+  await sleep(150);
+  ok(await visible('[data-field="parentEmail"] [data-mailfix-use]') && /Did you mean/.test(await page.$eval('[data-field="parentEmail"] [data-mailfix]', (e) => e.textContent)), '"gmial.com" gets "Did you mean …@gmail.com?"');
+  await tap('[data-field="parentEmail"] [data-mailfix-use]');
+  ok(await page.$eval('#af-parentEmail', (e) => e.value) === 'jordan+apply@gmail.com' && !(await visible('[data-field="parentEmail"] [data-mailfix]')), 'a tap on it fixes the address, and the note goes');
+  await type('#af-parentEmail', 'jordan+apply@example.com');
+  await type('#af-parentPhone', '(404) 555-0123');
+  await type('#af-parentRelation', 'Mother');
+  // The parent's address typed, then removed: gone whole (its line too), so Continue doesn't ask for it
+  await reach('[data-more="parentAddress"]');
+  await tap('[data-more="parentAddress"] [data-more-open]');
+  await sleep(150);
+  await page.type('#af-parentAddress-search', '45 Oak Manor Dr');
+  await sleep(500);
+  await tap('[data-more="parentAddress"] [data-more-close]');
+  await sleep(400);
+  ok(await page.$eval('#af-parentAddress-search', (e) => e.value) === '' && !(await visible('#af-parentAddress-search')), "Remove takes the parent's address line with it");
+  // A second parent waits behind a button until wanted
+  await reach('[data-more="parent2"]');
+  ok(!(await visible('#af-parent2Email')) && await visible('[data-more="parent2"] [data-more-open]'), 'the second parent is tucked behind "Add another parent or guardian"');
+  await tap('[data-more="parent2"] [data-more-open]');
+  await sleep(150);
+  ok(await visible('#af-parent2Email') && await page.evaluate(() => document.activeElement?.id === 'af-parent2Name-first'), 'the button opens it, with the cursor in the first name');
+  // Opened, nothing in it yet: a language switch keeps it open
+  await tap('[data-lang-switch] [data-lang="es"]');
+  await sleep(300);
+  ok(await visible('#af-parent2Email'), 'Español with nothing in it yet: the second parent stays open');
+  await tap('[data-lang-switch] [data-lang="en"]');
+  await sleep(300);
+  ok(await visible('#af-parent2Email'), 'and back in English');
+  await page.focus('#af-parent2Name-first');
+  await page.type('#af-parent2Name-first', 'Sam');
+  await type('#af-parent2Email', 'sam@example.com');
+  await next();
+  ok(/first and last name/.test(await errorText('parent2Name')), `a second parent with an email and half a name: their name is asked for (${await errorText('parent2Name')})`);
+  await type('#af-parent2Name-last', 'Stone');
+  await next();
+  ok(!(await visible('#af-parent2Email')), 'named, Continue goes on');
+  await page.click('[data-back]');
+  await sleep(450);
+  ok(await visible('#af-parent2Email') && await page.$eval('#af-parent2Name-last', (e) => e.value) === 'Stone', 'and Back comes to the second parent again (it stayed put, then skipped it)');
+  await tap('[data-more="parent2"] [data-more-close]');
+  await sleep(400); // Remove can slide back to the screen with its button: a press that soon after a change doesn't count
+  ok(!(await visible('#af-parent2Email')) && await page.$eval('#af-parent2Name-first', (e) => e.value) === '', 'Remove clears it and tucks it away again');
+  // Answers in it: an Undo for a moment, as a removed photo has
+  ok(await page.evaluate(() => document.activeElement?.matches('[data-more="parent2"] [data-more-undo]')), 'with an Undo that has the keys');
+  await tap('[data-more="parent2"] [data-more-undo]');
+  await sleep(450);
+  ok(await visible('#af-parent2Email') && await page.$eval('#af-parent2Name-last', (e) => e.value) === 'Stone' && await page.$eval('#af-parent2Email', (e) => e.value) === 'sam@example.com', 'Undo brings the second parent back');
+  await reach('[data-more="parent2"] [data-more-close]');
+  await tap('[data-more="parent2"] [data-more-close]');
+  await sleep(400);
+  // Scrolled down, the bar across the top stays (and Continue at the bottom)
+  await reach('[data-field="ownership"]');
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await sleep(150);
+  const bars = await page.evaluate(() => ({ top: document.querySelector('[data-top]').getBoundingClientRect().top, next: document.querySelector('[data-next]').getBoundingClientRect().bottom, h: innerHeight }));
+  ok(bars.top === 0 && bars.next <= bars.h, `scrolled down, the bar stays at the top and Continue at the bottom (${bars.top}, ${Math.round(bars.next)}/${bars.h})`);
+  await pick('ownership', 'No, the property is rented.');
+  await next();
+  ok(!(await page.$eval('[data-field="parentAddress"] .af-error', (e) => e.textContent)), "Continue doesn't ask for the parent's address that was removed");
+  ok(await visible('[data-stop]') && /must own their home/.test(await page.$eval('[data-stop]', (e) => e.textContent)), 'renters get the "must own the home" screen');
+  // A reload there (Safari reloads a tab left a while): that screen again, its way back and Back as before
+  await page.reload({ waitUntil: 'networkidle0' });
+  await sleep(900);
+  ok(await visible('[data-stop]') && /must own their home/.test(await page.$eval('[data-stop]', (e) => e.textContent)), 'a reload on it shows it again');
+  ok(await page.evaluate(() => history.state?.afAt?.stop === true), 'its place in the browser history is still the stop');
+  await page.click('[data-stop-back]');
+  await sleep(450); // its way back is the browser's Back: a moment, and the question is on screen again
+  await pick('ownership', 'Yes, at least one person living in the home is the owner.');
+  await next();
+  ok((await stepTitle()) === AREA, 'the contact given, on to the service area');
+
+  console.log('Every screen before is checked on Continue');
+  // A screen passed without its own Continue (the browser's Forward, an opened group taking them on to a
+  // screen of its own): Continue checks it, and goes back to it
+  let backs = 0;
+  while (!(await visible('#af-parentEmail')) && backs < 6) { await page.goBack(); await sleep(500); backs++; }
+  ok(await visible('#af-parentEmail'), "the browser's Back reaches the parent's email");
+  await page.reload({ waitUntil: 'networkidle0' });
+  await sleep(600);
+  ok(await visible('#af-parentEmail'), 'a reload there stays there (not the furthest screen)');
+  await clear('#af-parentEmail');
+  // (to the step's last screen, answered: its own problems would come first)
+  for (let i = 0; i < backs - 1; i++) { await page.goForward(); await sleep(500); }
+  ok(backs > 1 && (await stepTitle()) === "Parents' Information" && await visible('[data-field="ownership"]') && !(await visible('#af-parentEmail')), "Forward goes on past it, to the step's last screen");
+  await next();
+  ok((await stepTitle()) === "Parents' Information" && /answer this question/i.test(await errorText('parentEmail')), 'Continue goes back to the email left empty, and says so');
+  await type('#af-parentEmail', 'jordan+apply@example.com');
+  for (let i = 0; i < 6 && (await stepTitle()) !== AREA; i++) await next();
+  ok((await stepTitle()) === AREA, 'fixed, Continue carries on');
+  // A double click on Back counts once, as one on Continue does
+  await page.click('[data-back]', { count: 2 });
+  await sleep(700);
+  ok((await stepTitle()) === "Parents' Information" && await visible('[data-field="ownership"]'), 'a double click on Back goes back one screen');
+  await next();
+  ok((await stepTitle()) === AREA, 'and Continue comes back');
+
 
   console.log('Service area: one line finds the address, then the map with what the check found');
   const areaState = () => page.$eval('[data-area]', (e) => e.dataset.area);
@@ -449,7 +575,7 @@ try {
   await sleep(400); // a press as the screen changes doesn't count (a double tap)
   await page.click('[data-back]');
   await sleep(450);
-  ok((await stepTitle()) === 'Before You Begin', `and Back from there is the step before (${await stepTitle()})`);
+  ok((await stepTitle()) === "Parents' Information", `and Back from there is the step before (${await stepTitle()})`);
   await next();
   ok((await stepTitle()) === AREA && await visible('#af-address-line1') && await page.$eval('#af-address-city', (e) => e.value) === 'Macon', 'Continue: the address again, as it was');
 
@@ -609,9 +735,9 @@ try {
   console.log('All steps');
   let steps = await openSteps();
   ok(steps.length === 10, `ten steps listed (${steps.length})`);
-  ok(steps[0].state === 'done' && steps[1].state === 'done', 'pages done are checked');
-  ok(steps[2].now && /You are here/.test(steps[2].label), '"You are here" on this one');
-  ok(steps.slice(3).every((s) => s.disabled), 'pages not reached yet are locked');
+  ok(steps.slice(0, 3).every((st) => st.state === 'done'), 'pages done are checked');
+  ok(steps[3].now && /You are here/.test(steps[3].label), '"You are here" on this one');
+  ok(steps.slice(4).every((s) => s.disabled), 'pages not reached yet are locked');
   await page.$eval('[data-steps]', (el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
   await shot('05-steps-phone');
   await tap('[data-steps-list] [data-goto="welcome"]');
@@ -621,94 +747,9 @@ try {
   await tap('[data-steps-list] [data-goto="basic"]');
   await sleep(300);
   ok((await stepTitle()) === 'Basic Information', 'and back to where we were');
-  await onTo("Parents' Information");
-  await shot('06-parents-phone');
+  await onTo('Diagnosis');
 
-  console.log('Parents, and resume after a reload');
-  ok((await stepTitle()) === "Parents' Information", "Parents' Information");
-  await type('#af-parentName-first', 'Jordan');
-  await type('#af-parentName-last', 'Test');
-  await type('#af-parentEmail', 'jordan@example');
-  await type('#af-parentPhone', '404555012');
-  await next();
-  const pErr = await page.$$eval('[data-field^="parent"] .af-error', (els) => els.map((e) => e.textContent).filter(Boolean));
-  ok(pErr.some((t) => /valid email/.test(t)) && pErr.some((t) => /10-digit/.test(t)), 'email and phone formats are checked');
-  // Small helps while typing: the phone number takes its shape, a likely email typo gets a one-tap fix
-  await clear('#af-parentPhone');
-  await page.type('#af-parentPhone', '4045550123');
-  ok(await page.$eval('#af-parentPhone', (e) => e.value) === '(404) 555-0123', 'a phone number reads as (404) 555-0123 as it is typed');
-  await type('#af-parentEmail', 'jordan+apply@gmial.com');
-  await page.keyboard.press('Tab');
-  await sleep(150);
-  ok(await visible('[data-field="parentEmail"] [data-mailfix-use]') && /Did you mean/.test(await page.$eval('[data-field="parentEmail"] [data-mailfix]', (e) => e.textContent)), '"gmial.com" gets "Did you mean …@gmail.com?"');
-  await tap('[data-field="parentEmail"] [data-mailfix-use]');
-  ok(await page.$eval('#af-parentEmail', (e) => e.value) === 'jordan+apply@gmail.com' && !(await visible('[data-field="parentEmail"] [data-mailfix]')), 'a tap on it fixes the address, and the note goes');
-  await type('#af-parentEmail', 'jordan+apply@example.com');
-  await type('#af-parentPhone', '(404) 555-0123');
-  await type('#af-parentRelation', 'Mother');
-  // The parent's address typed, then removed: gone whole (its line too), so Continue doesn't ask for it
-  await reach('[data-more="parentAddress"]');
-  await tap('[data-more="parentAddress"] [data-more-open]');
-  await sleep(150);
-  await page.type('#af-parentAddress-search', '45 Oak Manor Dr');
-  await sleep(500);
-  await tap('[data-more="parentAddress"] [data-more-close]');
-  await sleep(400);
-  ok(await page.$eval('#af-parentAddress-search', (e) => e.value) === '' && !(await visible('#af-parentAddress-search')), "Remove takes the parent's address line with it");
-  // A second parent waits behind a button until wanted
-  await reach('[data-more="parent2"]');
-  ok(!(await visible('#af-parent2Email')) && await visible('[data-more="parent2"] [data-more-open]'), 'the second parent is tucked behind "Add another parent or guardian"');
-  await tap('[data-more="parent2"] [data-more-open]');
-  await sleep(150);
-  ok(await visible('#af-parent2Email') && await page.evaluate(() => document.activeElement?.id === 'af-parent2Name-first'), 'the button opens it, with the cursor in the first name');
-  // Opened, nothing in it yet: a language switch keeps it open
-  await tap('[data-lang-switch] [data-lang="es"]');
-  await sleep(300);
-  ok(await visible('#af-parent2Email'), 'Español with nothing in it yet: the second parent stays open');
-  await tap('[data-lang-switch] [data-lang="en"]');
-  await sleep(300);
-  ok(await visible('#af-parent2Email'), 'and back in English');
-  await page.focus('#af-parent2Name-first');
-  await page.type('#af-parent2Name-first', 'Sam');
-  await type('#af-parent2Email', 'sam@example.com');
-  await next();
-  ok(/first and last name/.test(await errorText('parent2Name')), `a second parent with an email and half a name: their name is asked for (${await errorText('parent2Name')})`);
-  await type('#af-parent2Name-last', 'Stone');
-  await next();
-  ok(!(await visible('#af-parent2Email')), 'named, Continue goes on');
-  await page.click('[data-back]');
-  await sleep(450);
-  ok(await visible('#af-parent2Email') && await page.$eval('#af-parent2Name-last', (e) => e.value) === 'Stone', 'and Back comes to the second parent again (it stayed put, then skipped it)');
-  await tap('[data-more="parent2"] [data-more-close]');
-  await sleep(400); // Remove can slide back to the screen with its button: a press that soon after a change doesn't count
-  ok(!(await visible('#af-parent2Email')) && await page.$eval('#af-parent2Name-first', (e) => e.value) === '', 'Remove clears it and tucks it away again');
-  // Answers in it: an Undo for a moment, as a removed photo has
-  ok(await page.evaluate(() => document.activeElement?.matches('[data-more="parent2"] [data-more-undo]')), 'with an Undo that has the keys');
-  await tap('[data-more="parent2"] [data-more-undo]');
-  await sleep(450);
-  ok(await visible('#af-parent2Email') && await page.$eval('#af-parent2Name-last', (e) => e.value) === 'Stone' && await page.$eval('#af-parent2Email', (e) => e.value) === 'sam@example.com', 'Undo brings the second parent back');
-  await reach('[data-more="parent2"] [data-more-close]');
-  await tap('[data-more="parent2"] [data-more-close]');
-  await sleep(400);
-  // Scrolled down, the bar across the top stays (and Continue at the bottom)
-  await reach('[data-field="ownership"]');
-  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-  await sleep(150);
-  const bars = await page.evaluate(() => ({ top: document.querySelector('[data-top]').getBoundingClientRect().top, next: document.querySelector('[data-next]').getBoundingClientRect().bottom, h: innerHeight }));
-  ok(bars.top === 0 && bars.next <= bars.h, `scrolled down, the bar stays at the top and Continue at the bottom (${bars.top}, ${Math.round(bars.next)}/${bars.h})`);
-  await pick('ownership', 'No, the property is rented.');
-  await next();
-  ok(!(await page.$eval('[data-field="parentAddress"] .af-error', (e) => e.textContent)), "Continue doesn't ask for the parent's address that was removed");
-  ok(await visible('[data-stop]') && /must own their home/.test(await page.$eval('[data-stop]', (e) => e.textContent)), 'renters get the "must own the home" screen');
-  // A reload there (Safari reloads a tab left a while): that screen again, its way back and Back as before
-  await page.reload({ waitUntil: 'networkidle0' });
-  await sleep(900);
-  ok(await visible('[data-stop]') && /must own their home/.test(await page.$eval('[data-stop]', (e) => e.textContent)), 'a reload on it shows it again');
-  ok(await page.evaluate(() => history.state?.afAt?.stop === true), 'its place in the browser history is still the stop');
-  await page.click('[data-stop-back]');
-  await sleep(450); // its way back is the browser's Back: a moment, and the question is on screen again
-  await pick('ownership', 'Yes, at least one person living in the home is the owner.');
-  await next();
+  console.log('Resume after a reload');
   ok((await stepTitle()) === 'Diagnosis', 'Diagnosis');
   // Spanish is saved with the draft: a reload comes back in Spanish even without this device's choice
   await tap('[data-lang-switch] [data-lang="es"]');
@@ -726,31 +767,6 @@ try {
   steps = await openSteps();
   ok(steps.slice(0, 5).every((s) => !s.disabled), 'how far they got comes back too');
   await page.$eval('[data-steps]', (d) => { d.open = false; });
-
-  console.log('Every screen before is checked on Continue');
-  // A screen passed without its own Continue (the browser's Forward, an opened group taking them on to a
-  // screen of its own): Continue checks it, and goes back to it
-  let backs = 0;
-  while (!(await visible('#af-parentEmail')) && backs < 6) { await page.goBack(); await sleep(500); backs++; }
-  ok(await visible('#af-parentEmail'), "the browser's Back reaches the parent's email");
-  await page.reload({ waitUntil: 'networkidle0' });
-  await sleep(600);
-  ok(await visible('#af-parentEmail'), 'a reload there stays there (not the furthest screen)');
-  await clear('#af-parentEmail');
-  // (to the step's last screen, answered: its own problems would come first)
-  for (let i = 0; i < backs - 1; i++) { await page.goForward(); await sleep(500); }
-  ok(backs > 1 && (await stepTitle()) === "Parents' Information" && await visible('[data-field="ownership"]') && !(await visible('#af-parentEmail')), "Forward goes on past it, to the step's last screen");
-  await next();
-  ok((await stepTitle()) === "Parents' Information" && /answer this question/i.test(await errorText('parentEmail')), 'Continue goes back to the email left empty, and says so');
-  await type('#af-parentEmail', 'jordan+apply@example.com');
-  for (let i = 0; i < 6 && (await stepTitle()) !== 'Diagnosis'; i++) await next();
-  ok((await stepTitle()) === 'Diagnosis', 'fixed, Continue carries on');
-  // A double click on Back counts once, as one on Continue does
-  await page.click('[data-back]', { count: 2 });
-  await sleep(700);
-  ok((await stepTitle()) === "Parents' Information" && await visible('[data-field="ownership"]'), 'a double click on Back goes back one screen');
-  await next();
-  ok((await stepTitle()) === 'Diagnosis', 'and Continue comes back');
 
   console.log('Diagnosis');
   await type('#af-diagnosisImpact', 'Bathing takes two adults.');
@@ -1225,7 +1241,7 @@ try {
   await tap('[data-field="ackSeason"] .af-choice', x);
   await x.click('[data-next]');
   await sleep(700);
-  ok((await stepTitle(x)) === AREA, 'on to the second step');
+  ok((await stepTitle(x)) === "Parents' Information", 'on to the second step');
   await x.evaluate(() => { window.__same = true; document.addEventListener('astro:before-preparation', () => { window.__same = false; }); });
   await x.click('[data-exit]');
   await sleep(500);
@@ -1244,12 +1260,12 @@ try {
   }));
   ok(!out.focus && out.header, 'Save and exit: back to the page, the site header with it');
   ok(/saved/i.test(out.title) && /1 of 10 steps done/.test(out.lead) && /Continue where you left off/.test(out.go), `the overview says what's done and offers to carry on ("${out.lead}")`);
-  ok(out.first === 'done' && out.now === AREA, 'the first step is checked and the one they were on is marked');
+  ok(out.first === 'done' && out.now === "Parents' Information", 'the first step is checked and the one they were on is marked');
   ok(/Saved/.test(out.notice) && /Continue my application/.test(out.cta) && !/^Step /.test(out.tab), `with a "Saved" note, and the hero button says Continue (${JSON.stringify({ notice: out.notice, cta: out.cta, tab: out.tab })})`);
   await shot('15-overview-saved-phone', x);
   await x.click('[data-hub-go]');
   await sleep(500);
-  ok((await stepTitle(x)) === AREA && await x.evaluate(() => document.documentElement.classList.contains('af-focus')), 'Continue where you left off goes straight back in');
+  ok((await stepTitle(x)) === "Parents' Information" && await x.evaluate(() => document.documentElement.classList.contains('af-focus')), 'Continue where you left off goes straight back in');
   // Edit on the overview, a step before where they were: its last screen's Continue goes back there
   await x.click('[data-exit]');
   await sleep(500);
@@ -1260,7 +1276,9 @@ try {
   ok(/Back to where I was/.test(await nextWords()) && (await stepTitle(x)) === 'Before You Begin', `Edit on the overview: that step's last screen offers the way back ("${await nextWords()}")`);
   await x.click('[data-next]');
   await sleep(600);
-  ok((await stepTitle(x)) === AREA, 'and takes them back to where they were');
+  ok((await stepTitle(x)) === "Parents' Information", 'and takes them back to where they were');
+  await fillParents(x);
+  ok((await stepTitle(x)) === AREA, 'the contact given, on to the service area');
   // An address the check placed inside, a reload, then one it can't place: the area question is asked afresh (the
   // check's answer for the address before isn't the family's for this one, and must never stand for it)
   await x.focus('#af-address-search');
@@ -1371,7 +1389,7 @@ try {
   await desk.click('[data-next]');
   await sleep(400);
   // The keys, Linear's way: a new screen's first box has the focus (past its words to read), and Escape is a screen back
-  ok(await desk.evaluate(() => document.activeElement?.id) === 'af-address-search', `on a computer the screen's first box takes the keys (${await desk.evaluate(() => document.activeElement?.id || document.activeElement?.tagName)})`);
+  ok(await desk.evaluate(() => document.activeElement?.id) === 'af-parentName-first', `on a computer the screen's first box takes the keys (${await desk.evaluate(() => document.activeElement?.id || document.activeElement?.tagName)})`);
   await desk.evaluate(() => document.activeElement?.blur()); // out of the box (Escape in a box is the box's)
   await desk.keyboard.press('Escape');
   await sleep(500);
@@ -1382,12 +1400,12 @@ try {
   for (const t of [60, 160, 260]) { await sleep(Math.max(0, t - (Date.now() - t0))); dim.push(await desk.$eval('[data-next]', (b) => b.getAttribute('aria-busy') === 'true' || b.disabled)); }
   ok(!dim.some(Boolean), 'Continue doesn’t dim for a screen change that takes no time (only a wait you can see does)');
   await sleep(300);
-  await desk.type('#af-address-search', '12');
+  await desk.type('#af-parentName-first', '12');
   await desk.keyboard.press('Escape');
   await desk.keyboard.press('Escape');
   await sleep(400);
-  ok((await stepTitle(desk)) === 'Service Area' && await desk.$eval('#af-address-search', (i) => i.value) === '12', 'never from a box they’re typing in (the address list closes, the step stays)');
-  await desk.$eval('#af-address-search', (i) => { i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); });
+  ok((await stepTitle(desk)) === "Parents' Information" && await desk.$eval('#af-parentName-first', (i) => i.value) === '12', 'never from a box they’re typing in (the step stays)');
+  await desk.$eval('#af-parentName-first', (i) => { i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); });
   // Its save goes through (4s after typing) before the draft is moved on below, so it can't land after and undo that
   await desk.waitForFunction(() => document.querySelector('[data-save-state]')?.dataset.kind === 'saved', { timeout: 10000 }).catch(() => {});
   ok(await desk.evaluate(() => [...document.querySelectorAll('.af-file')].every((i) => i.tabIndex === -1)), 'a photo or video box has no hidden stop for Tab (its Choose button is the way in)');
@@ -1494,6 +1512,9 @@ try {
         await tap('[data-field="ackSeason"] .af-choice', s);
         await s.click('[data-next]');
         await sleep(400);
+        await shot(`22-parents-${tag}`, s);
+        await fillParents(s);
+        await sleep(300);
         await s.focus('#af-address-search');
         await s.type('#af-address-search', '3167 Main');
         const listed = await s.waitForSelector('#af-address-suggest:not([hidden])', { timeout: 8000 }).then(() => true).catch(() => false);

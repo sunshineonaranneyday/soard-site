@@ -231,7 +231,10 @@ export const DEFAULT_DONE = {
 /** The most steps the thank-you screen lists */
 export const DONE_STEPS_MAX = 6;
 
-/** Version 0: the Jotform form as it stood for the 2027 season */
+/**
+ * Version 0: the Jotform form as it stood for the 2027 season, with Parents' Information moved above Service
+ * Area (Dec 9 2026) so the parent's contact comes before anything that can stop a family (see contactFirstProblems)
+ */
 export const DEFAULT_DEFINITION = {
   schema: 2,
   title: 'Sunshine on a Ranney Day {year} Application',
@@ -287,6 +290,28 @@ export const DEFAULT_DEFINITION = {
       ],
     },
     {
+      id: 'parents',
+      title: "Parents' Information",
+      fields: [
+        { id: 'parentName', type: 'name', required: true, label: "Parent/Legal Guardian's Full Name (main point of contact for all communication)" },
+        { id: 'parentEmail', type: 'email', required: true, label: "Parent/Legal Guardian's Email Address" },
+        { id: 'parentPhone', type: 'phone', required: true, label: "Parent/Legal Guardian's Phone Number" },
+        { id: 'parentRelation', type: 'text', required: true, label: 'Relationship to Child' },
+        { id: 'parentAddress', type: 'address', label: "Parent/Legal Guardian's Address (If different from child)" },
+        { id: 'parent2Name', type: 'name', label: 'Additional Parent/Legal Guardian' },
+        { id: 'parent2Email', type: 'email', label: "Additional Parent/Legal Guardian's Email" },
+        { id: 'parent2Phone', type: 'phone', label: 'Additional Parent/Legal Guardian Phone' },
+        { id: 'parent2Relation', type: 'text', label: 'Relationship to Child of Additional Contact' },
+        { id: 'residesWith', type: 'text', label: 'With whom does the child primarily reside?' },
+        {
+          id: 'ownership', type: 'radio', required: true,
+          label: 'Is the home where the child lives owned by at least one of the occupants (such as parents, family members, or guardians), or is it a rental property?',
+          options: ['Yes, at least one person living in the home is the owner.', 'No, the property is rented.'],
+          stops: { 'No, the property is rented.': 'rental' },
+        },
+      ],
+    },
+    {
       id: 'service-area',
       title: 'Service Area',
       fields: [
@@ -317,28 +342,6 @@ export const DEFAULT_DEFINITION = {
         { id: 'diagnosis', type: 'text', required: true, label: "What is the child's illness or diagnosis?" },
         { id: 'previouslyApplied', type: 'radio', required: true, options: YES_NO, label: 'Has the child previously been nominated or applied for a Sunshine on a Ranney Day makeover?' },
         { id: 'referredBy', type: 'text', label: 'Who referred you to Sunshine on a Ranney Day?' },
-      ],
-    },
-    {
-      id: 'parents',
-      title: "Parents' Information",
-      fields: [
-        { id: 'parentName', type: 'name', required: true, label: "Parent/Legal Guardian's Full Name (main point of contact for all communication)" },
-        { id: 'parentEmail', type: 'email', required: true, label: "Parent/Legal Guardian's Email Address" },
-        { id: 'parentPhone', type: 'phone', required: true, label: "Parent/Legal Guardian's Phone Number" },
-        { id: 'parentRelation', type: 'text', required: true, label: 'Relationship to Child' },
-        { id: 'parentAddress', type: 'address', label: "Parent/Legal Guardian's Address (If different from child)" },
-        { id: 'parent2Name', type: 'name', label: 'Additional Parent/Legal Guardian' },
-        { id: 'parent2Email', type: 'email', label: "Additional Parent/Legal Guardian's Email" },
-        { id: 'parent2Phone', type: 'phone', label: 'Additional Parent/Legal Guardian Phone' },
-        { id: 'parent2Relation', type: 'text', label: 'Relationship to Child of Additional Contact' },
-        { id: 'residesWith', type: 'text', label: 'With whom does the child primarily reside?' },
-        {
-          id: 'ownership', type: 'radio', required: true,
-          label: 'Is the home where the child lives owned by at least one of the occupants (such as parents, family members, or guardians), or is it a rental property?',
-          options: ['Yes, at least one person living in the home is the owner.', 'No, the property is rented.'],
-          stops: { 'No, the property is rented.': 'rental' },
-        },
       ],
     },
     {
@@ -946,6 +949,26 @@ function normalizeField(f) {
 }
 
 /**
+ * A family the form stops has to have left a way to reach them (Peter, Dec 9 2026: "we need to gather the parents
+ * contact before they are stopped or denied"). So on the family form, every question that can end the application
+ * comes after the parent's name, email and phone, wherever staff drag it. The service-area check counts even while
+ * Settings only warn families far out: Settings can switch it to stop at once, without the form going live again.
+ * Fields in form order; pageOf: field id → page id. Returns [{ where, message }].
+ */
+export function contactFirstProblems(def, fields, pageOf) {
+  if (isOrganizationKind(def)) return [];
+  const r = rolesFor(def);
+  const order = fields.map(f => f.id);
+  const last = Math.max(...[r.contactName, r.email, r.phone].map(id => order.indexOf(id)));
+  return fields
+    .filter((f, i) => i < last && (f.type === 'area' || Object.keys(f.stops || {}).length))
+    .map(f => ({
+      where: `${pageOf.get(f.id)}/${f.id}`,
+      message: `${f.type === 'area' ? 'The service-area check' : 'This question'} can end the application, so it has to come after the parent’s name, email and phone. That way we can still reach a family it stops.`,
+    }));
+}
+
+/**
  * Problems that would stop a definition going live: [{ where, message }].
  * `where` is a page id, "pageId/fieldId", "stops/<key>", "done", "messages/<key>",
  * "reminders", "serviceArea" or "staffEmails".
@@ -1048,6 +1071,7 @@ export function validateDefinition(def) {
     }
   }
   for (const id of Object.keys(LOCKED)) if (!seen.has(id)) err(id, `The question "${id}" feeds ${LOCKED[id].role.replace(/^JobTread: /, 'JobTread ')}; it can be reworded or moved, not removed.`);
+  for (const p of contactFirstProblems(def, [...seen.values()], pageOf)) err(p.where, p.message);
   if ([...seen.values()].some(f => f.type === 'area') && !def.stops?.outside) err('stops/outside', 'Keep the "outside" stop screen: the service-area check shows it when Settings say to stop families far outside the area.');
   for (const [k, s] of Object.entries(def.stops || {})) {
     if (!/^[a-z0-9-]{1,30}$/.test(k)) err(`stops/${k}`, 'A stop screen has an invalid id.');
