@@ -32,3 +32,27 @@ test('other fits are not touched', () => {
   assert.equal(resizeOnly('w=600,fit=contain,q=80'), 'w=600,fit=contain,q=80');
   assert.equal(cfUrl(id, { w: 600, fit: 'scale-down' }), `${CF_BASE}/${id}/w=600,fit=scale-down,q=85,metadata=none`);
 });
+
+// Since Cloudflare's Nov 18 2026 Images update, a trim it can't read fails the whole image with a 400 instead of
+// being skipped: the home page's partner logos asked for trim=20 and every one showed as a broken image (Dec 9 2026).
+test('every trim the site asks Cloudflare for is one it accepts', async () => {
+  const { readFileSync, readdirSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const files = ['src', 'functions', 'public/admin'].flatMap((dir) =>
+    readdirSync(dir, { recursive: true }).filter((f) => /\.(astro|ts|js|mjs)$/.test(f)).map((f) => join(dir, f)));
+  // border or color trims the white edges; four sides top;right;bottom;left in pixels (or 0-1, or 0p-100p); (…) the structured form
+  const side = String.raw`(?:\d+(?:\.\d+)?p?)`;
+  const accepted = new RegExp(String.raw`^(?:border|color|\(.+\)|${side};${side};${side};${side})$`);
+  const found = [];
+  for (const file of files) {
+    readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
+      if (/^\s*(\/\/|\/\*|\*|<!--|\{\/\*)/.test(line)) return; // a comment that mentions trim=
+      const code = line.replace(/\$\{[^}]*\}/g, '0'); // a crop worked out at run time counts as a number
+      for (const [, value] of code.matchAll(/(?<![\w.])trim=(\([^)]*\)|[^,'"`\s&)]+)/g)) {
+        found.push(value);
+        assert.match(value, accepted, `${file}:${i + 1} asks for trim=${value}, which Cloudflare refuses with a 400`);
+      }
+    });
+  }
+  assert.ok(found.includes('border') && found.length > 5, 'the scan found the site’s trims');
+});

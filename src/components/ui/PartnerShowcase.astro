@@ -41,9 +41,10 @@ const featured = logos;
         <div role="listitem" class="ps__item">
           <a class="ps__cell" href="/partners/" aria-label={p.name}>
             <div class="ps__logo-frame">
+              {/* trim=border cuts the white space logo files carry, like every other logo on the site */}
               <img
-                src={`${CF}/${p.id}/w=180,h=100,fit=contain,trim=20,q=80`}
-                srcset={`${CF}/${p.id}/w=180,h=100,fit=contain,trim=20,q=80 1x, ${CF}/${p.id}/w=360,h=200,fit=contain,trim=20,q=80 2x`}
+                src={`${CF}/${p.id}/w=180,h=100,fit=contain,trim=border,q=80`}
+                srcset={`${CF}/${p.id}/w=180,h=100,fit=contain,trim=border,q=80 1x, ${CF}/${p.id}/w=360,h=200,fit=contain,trim=border,q=80 2x`}
                 alt={p.name}
                 width="180"
                 height="100"
@@ -252,6 +253,8 @@ const featured = logos;
     .ps__grid {
       display: flex;
       flex-wrap: nowrap;
+      /* Start at the first logo: centered, a row wider than the phone spills past the left edge where no swipe reaches */
+      justify-content: flex-start;
       gap: 12px;
       margin-top: 40px;
       max-width: none;
