@@ -205,6 +205,10 @@ PUBLIC_ROUTES.push('/api/mercury-webhook');
 // limited there. A decision only counts from a listed approver (_bill-pay.js)
 PUBLIC_ROUTES.push('/api/spend-rules', '/api/spend-hint', '/api/spend-recode', '/api/bill-approvals');
 
+// Herdr Deck's Service Request watcher (/admin/#requests): checks X-Agent-Key
+// inside (_service-requests.js srAgentGate) and is rate limited there.
+PUBLIC_ROUTES.push('/api/service-requests-agent');
+
 // The Advisory Board application (/advisory-board/apply/): GET says whether
 // Turnstile is on; POST stores an application. Checked inside the handler
 // (honeypot, too-fast, Turnstile, a per-day limit in D1) and rate limited below
