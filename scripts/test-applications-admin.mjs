@@ -130,7 +130,7 @@ const fixtures = {};
 async function seed() {
   await ensureSchema(DB);
   const draft = (o) => DB.prepare('INSERT INTO application_drafts (id, year, answers, files, created_at, updated_at, submitted_id, max_page_id, stop_key, lang, reminders_sent, ip_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .bind(o.id, o.year || '2027', '{}', '{}', iso(o.created), iso(o.updated), o.submitted || null, o.maxPage || null, o.stop || null, o.lang || 'en', o.reminders || 0, o.ip || 'x').run();
+    .bind(o.id, o.year || '2027', JSON.stringify(o.answers || {}), '{}', iso(o.created), iso(o.updated), o.submitted || null, o.maxPage || null, o.stop || null, o.lang || 'en', o.reminders || 0, o.ip || 'x').run();
   const app = (o) => DB.prepare(`INSERT INTO applications (id, draft_id, year, child_name, parent_name, parent_email, makeover_types, answers, files, is_test, jt_account_id, jt_state, status, attempts,
       last_error, submitted_at, updated_at, form_version, lang) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`)
     .bind(o.id, o.draftId || null, o.year || '2027', o.child, o.parent || 'Pat Parent', o.email || `${o.child.split(' ')[0].toLowerCase()}@example.com`, JSON.stringify(o.types || ['Dream Bedroom']),
@@ -151,7 +151,13 @@ async function seed() {
     await app(o);
   }
   for (let i = 0; i < 4; i++) await draft({ id: `d-wip-${i}`, created: NOW - 5 * DAY, updated: NOW - 2 * DAY, maxPage: 'parents' });
-  for (const [i, stop] of ['outside', 'outside', 'rental'].entries()) await draft({ id: `d-stop-${i}`, created: NOW - 4 * DAY, updated: NOW - 3 * DAY, maxPage: 'service-area', stop });
+  // Stopped: two who gave the parent's contact first (the form asks for it before any answer that can end it), one stopped before it did
+  const STOPPED_ANSWERS = [
+    { childName: { first: 'Rory', last: 'Hale' }, parentName: { first: 'Dana', last: 'Hale' }, parentRelation: 'Mother', parentEmail: 'dana.hale@example.com', parentPhone: '(404) 555-0142' },
+    { childName: { first: 'Theo', last: 'Park' } },
+    { childName: { first: 'June', last: 'Ortiz' }, parentName: { first: 'Luis', last: 'Ortiz' }, parentEmail: 'luis.ortiz@example.com' },
+  ];
+  for (const [i, stop] of ['outside', 'outside', 'rental'].entries()) await draft({ id: `d-stop-${i}`, created: NOW - 4 * DAY, updated: NOW - 3 * DAY, maxPage: 'service-area', stop, answers: STOPPED_ANSWERS[i] });
   for (const [i, page] of ['basic', 'basic', 'basic', 'home', 'home', 'home', 'home', 'video'].entries()) await draft({ id: `d-gone-${i}`, created: NOW - 25 * DAY, updated: NOW - 20 * DAY, maxPage: page, lang: i === 0 ? 'es' : 'en' });
   // A test application, and last season's (for the season filter and paging)
   fixtures.test = appId();
@@ -1168,6 +1174,36 @@ try {
     await sleep(150); // Escape reaches a dialog a moment after it opens
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => !document.querySelector('.afi-people'), { timeout: 3000 }).catch(() => {});
+    // The families the form stopped: how to reach each one, the email and phone ready to use
+    await page.click('.afi-stand[data-stand="stopped"]');
+    await page.waitForSelector('.afi-people .afi-contact', { timeout: 5000 }).catch(() => {});
+    await sleep(150);
+    const stoppedRows = await page.$$eval('.afi-person', (els) => els.map((e) => ({ name: e.querySelector('b')?.textContent, contact: e.querySelector('.afi-contact')?.innerText.replace(/\s+/g, ' ').trim(), links: [...e.querySelectorAll('.afi-contact a')].map((a) => a.getAttribute('href')) })));
+    const dana = stoppedRows.find((r) => r.name === 'Rory Hale');
+    ok(stoppedRows.length === 3 && /^Stopped by the form \(3\)/.test(await text(page, '.afe-dialog h3')), `the stopped list holds all three (${stoppedRows.length})`);
+    ok(dana?.contact === 'Dana Hale, Mother dana.hale@example.com (404) 555-0142' && JSON.stringify(dana.links) === '["mailto:dana.hale@example.com","tel:+14045550142"]', `a stopped family's contact, the email and phone as links (${JSON.stringify(dana)})`);
+    ok(stoppedRows.find((r) => r.name === 'June Ortiz')?.contact === 'Luis Ortiz luis.ortiz@example.com', 'only what they gave: no relationship or phone made up');
+    ok(stoppedRows.find((r) => r.name === 'Theo Park')?.contact === 'Stopped before the form asked for a contact', 'stopped before the form asked: it says so');
+    const fit = await page.$$eval('.afi-contact', (els) => els.every((e) => e.scrollWidth <= e.clientWidth + 1));
+    ok(fit, 'every contact fits its row');
+    const axeStopped = await axeScan(page, '.afe-dialog');
+    ok(!axeStopped.length, `axe: the stopped families' contacts have no WCAG 2.1 AA problems (${axeText(axeStopped)})`);
+    await page.screenshot({ path: join(OUT, '13e-stopped-contacts.png') });
+    // On a phone: each contact wraps inside its row, and the dialog is no wider than the screen
+    const roomy = page.viewport();
+    await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1 });
+    await sleep(300);
+    const phone = await page.evaluate(() => ({ fit: [...document.querySelectorAll('.afi-contact')].every((e) => e.scrollWidth <= e.clientWidth + 1 && e.getBoundingClientRect().right <= document.documentElement.clientWidth), page: document.documentElement.scrollWidth <= document.documentElement.clientWidth }));
+    ok(phone.fit && phone.page, `at 390px every contact wraps inside its row (${JSON.stringify(phone)})`);
+    // Wrapped, each piece starts its own line whole: an email never split from its icon, nothing hanging at a line's end
+    const pieces = await page.$$eval('.afi-contact:not(.is-none) > *', (els) => els.map((e) => { const r = e.getClientRects(); return r.length; }));
+    ok(pieces.every((n) => n === 1), `at 390px each name, email and phone stays in one piece (${JSON.stringify(pieces)})`);
+    await page.screenshot({ path: join(OUT, '13f-stopped-contacts-phone.png') });
+    await page.setViewport(roomy);
+    await sleep(300);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('.afi-people'), { timeout: 3000 }).catch(() => {});
+    await sleep(300);
     // A person opens their page, and the list doesn't stay behind
     await sleep(300); // the last dialog finishes closing
     await page.click('.afi-stand[data-stand="submitted"]');
