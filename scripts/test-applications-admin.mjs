@@ -17,7 +17,8 @@
  *     undo/redo (keys and buttons, typing coalesced), move buttons, Alt+arrows
  *     and dragging, duplicate a question and a page, the rule builder making
  *     { any: [...] }, answer rules, the JobTread picker, the image picker,
- *     problems that block Put live, the live preview contract (postMessage)
+ *     problems that block Put live (Service Area dragged above the parent's
+ *     contact among them), the live preview contract (postMessage)
  *     and its fallback
  *   - the thank-you screen: picked under "After they submit", shown in the phone
  *     preview while picked, every part edited (heading, steps added, removed and
@@ -286,6 +287,9 @@ const waitSaved = async (page) => {
 };
 const draftDef = async () => (await getDraftForm(DB))?.definition;
 const fieldIn = (def, id) => def.pages.flatMap(p => p.fields).find(f => f.id === id);
+const pageIn = (def, id) => def.pages.find(p => p.id === id);
+/** A page's "Add to this page" picker, by the page's id (pages move) */
+const addTo = (id) => `.afe-page[data-id="${id}"] .afe-add select`;
 // Select everything in the box (a triple click only selects one line of a textarea), then type over it
 const typeInto = async (page, sel, value) => { await page.click(sel); await page.$eval(sel, (el) => el.select()); await page.keyboard.press('Backspace'); await page.type(sel, value); };
 const keyCombo = async (page, mods, key) => { for (const m of mods) await page.keyboard.down(m); await page.keyboard.press(key); for (const m of [...mods].reverse()) await page.keyboard.up(m); };
@@ -394,7 +398,7 @@ try {
 
   let petsId; let kindId;
   await section('New questions and the rule builder', async () => {
-    await page.select('#afe-add-2', 'radio');
+    await page.select(addTo('basic'), 'radio');
     await sleep(200);
     petsId = await selected(page);
     await typeInto(page, '#afe-f-label', 'Do you have pets?');
@@ -403,7 +407,7 @@ try {
     await waitSaved(page);
     const pets = fieldIn(await draftDef(), petsId);
     ok(pets && pets.label === 'Do you have pets?' && JSON.stringify(pets.options) === '["Yes","No"]', 'new choices follow their wording until live');
-    await page.select('#afe-add-2', 'text');
+    await page.select(addTo('basic'), 'text');
     await sleep(200);
     kindId = await selected(page);
     await typeInto(page, '#afe-f-label', 'What kind of pets?');
@@ -501,25 +505,25 @@ try {
 
   await section('Duplicate', async () => {
     const def0 = await draftDef();
-    const n0 = def0.pages[2].fields.length;
+    const n0 = pageIn(def0, 'basic').fields.length;
     await page.evaluate(() => { const r = [...document.querySelectorAll('.afe-row')].find(x => /Child's Gender/.test(x.textContent)); r.querySelector('button[aria-label="Duplicate"]').click(); });
     await waitSaved(page);
     const def1 = await draftDef();
-    const gi = def1.pages[2].fields.findIndex(f => f.id === 'gender');
-    const copy = def1.pages[2].fields[gi + 1];
-    ok(def1.pages[2].fields.length === n0 + 1 && copy.id !== 'gender' && /^q[0-9a-z]{6}$/.test(copy.id) && copy.label === "Child's Gender", `a copy right below with a fresh id (${copy?.id})`);
+    const gi = pageIn(def1, 'basic').fields.findIndex(f => f.id === 'gender');
+    const copy = pageIn(def1, 'basic').fields[gi + 1];
+    ok(pageIn(def1, 'basic').fields.length === n0 + 1 && copy.id !== 'gender' && /^q[0-9a-z]{6}$/.test(copy.id) && copy.label === "Child's Gender", `a copy right below with a fresh id (${copy?.id})`);
     ok(await selected(page) === copy.id, 'the copy is selected');
     ok(!/JobTread: Gender/.test(await text(page, '.afe-inspector')) && /Delete this question/.test(await text(page, '.afe-inspector')), 'the copy of a JobTread question is an ordinary one');
     ok(await clickText(page, '.afe-inspector button', /Delete this question/), 'delete the copy');
     await waitSaved(page);
-    ok((await draftDef()).pages[2].fields.length === n0, 'gone');
+    ok(pageIn(await draftDef(), 'basic').fields.length === n0, 'gone');
     // A page
     await page.evaluate(() => document.querySelector('.afe-page[data-id="basic"] button[aria-label^="Duplicate page"]').click());
     await waitSaved(page);
     const def2 = await draftDef();
-    const cp = def2.pages[3];
+    const cp = def2.pages[def2.pages.findIndex(p => p.id === 'basic') + 1];
     const ids = def2.pages.flatMap(p => p.fields.map(f => f.id));
-    ok(cp.id === 'basic-copy' && /\(copy\)$/.test(cp.title) && cp.fields.length === def2.pages[2].fields.length, `the page copy sits after it (${cp.id})`);
+    ok(cp.id === 'basic-copy' && /\(copy\)$/.test(cp.title) && cp.fields.length === pageIn(def2, 'basic').fields.length, `the page copy sits after it (${cp.id})`);
     ok(new Set(ids).size === ids.length, 'every id in the form is still unique');
     ok(!cp.fields.some(f => f.jobtread), 'copies never send to JobTread');
     ok(await clickText(page, '.afe-inspector button', /Delete this page/), 'delete the page copy');
@@ -528,9 +532,9 @@ try {
   });
 
   await section('Moving: buttons, Alt+arrows, dragging', async () => {
-    const order = async () => (await draftDef()).pages[2].fields.map(f => f.id);
+    const order = async () => pageIn(await draftDef(), 'basic').fields.map(f => f.id);
     const o0 = await order();
-    ok(o0.at(-1) === kindId && o0.at(-2) === petsId, 'pets questions at the end of page 3');
+    ok(o0.at(-1) === kindId && o0.at(-2) === petsId, 'pets questions at the end of Basic Information');
     await page.evaluate((id) => document.querySelector(`.afe-row[data-id="${id}"] button[aria-label="Move up"]`).click(), kindId);
     await waitSaved(page);
     ok((await order()).at(-2) === kindId, 'Move up');
@@ -561,8 +565,46 @@ try {
     ok((await order()).at(-2) === petsId, 'Alt+↓ repeatedly walks it down');
   });
 
+  await section('A question that can stop a family can’t go above the parent’s contact', async () => {
+    // Peter, Dec 9 2026: "Make the form refuse it". Staff can drag any page anywhere; this order just can't go live
+    // (the draft once there is one, else what families see)
+    const firstThree = async () => ((await draftDef()) || (await getLiveForm(DB, { fresh: true })).definition).pages.slice(0, 3).map(p => p.id).join(', ');
+    ok(await firstThree() === 'welcome, parents, service-area', `the built-in form asks for the parent first (${await firstThree()})`);
+    const liveBefore = (await getLiveForm(DB, { fresh: true })).version;
+    // Fold Parents' Information so Service Area's handle sits just under its title, then drag Service Area above it
+    await page.click('.afe-page[data-id="parents"] .afe-collapse');
+    await sleep(150);
+    const grip = await (await page.$('.afe-page[data-id="service-area"] .afe-page-grip')).boundingBox();
+    const over = await (await page.$('.afe-page[data-id="parents"] .afe-page-head')).boundingBox();
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    for (let i = 1; i <= 24; i++) { await page.mouse.move(grip.x + grip.width / 2, grip.y + (over.y + 4 - grip.y) * (i / 24)); await sleep(30); }
+    await sleep(120);
+    await page.mouse.up();
+    await waitSaved(page);
+    await page.click('.afe-page[data-id="parents"] .afe-collapse');
+    await sleep(150);
+    ok(await firstThree() === 'welcome, service-area, parents', `dragged: Service Area now comes first (${await firstThree()})`);
+    const box = await text(page, '.afe-problems');
+    ok(/1 thing to fix before this can go live/.test(box) && /The service-area check can end the application, so it has to come after the parent’s name, email and phone\. That way we can still reach a family it stops\./.test(box), `the draft saves and says why, in plain words (${box.slice(0, 200)})`);
+    ok(/^Is the child's home inside the service area/.test(await text(page, '.afe-problems button')), `the link names the question, not its id (${await text(page, '.afe-problems button')})`);
+    ok(await page.$eval('.afe-row[data-id="boundary"]', (e) => e.classList.contains('has-problem')), 'the question is marked in the outline');
+    ok(await page.$eval('.afe-bar .btn-primary', (b) => b.disabled), 'and Put live is off');
+    // The list of problems just under the draft bar (it stays at the top), the outline below it
+    await page.evaluate(() => { const bar = document.querySelector('.afe-bar').getBoundingClientRect().bottom; scrollBy(0, document.querySelector('.afe-problems').getBoundingClientRect().top - bar - 12); });
+    await sleep(150);
+    await page.screenshot({ path: join(OUT, '04b-stop-before-contact.png') });
+    await page.evaluate(() => document.querySelector('.afe-problems button')?.click());
+    await sleep(200);
+    ok(await selected(page) === 'boundary', 'the link opens that question');
+    ok(await clickText(page, '.afe-bar button[aria-label="Undo"]', /.*/), 'Undo puts it back');
+    await waitSaved(page);
+    ok(await firstThree() === 'welcome, parents, service-area' && !(await page.$('.afe-problems')), 'back in order: nothing to fix');
+    ok((await getLiveForm(DB, { fresh: true })).version === liveBefore, 'families never saw the other order');
+  });
+
   await section('Image picker', async () => {
-    await page.select('#afe-add-1', 'image');
+    await page.select(addTo('service-area'), 'image');
     await sleep(200);
     const imgId = await selected(page);
     const input = await page.$('.afe-inspector input[type="file"]');
@@ -749,7 +791,7 @@ try {
     ok(await clickText(page, '.afe-conflict button', /Keep mine/), 'Keep mine');
     await waitSaved(page);
     dr = await getDraftForm(DB);
-    ok(dr.updatedBy === PETER && dr.definition.pages[1].title === 'Service Area (Peter)' && dr.definition.pages[0].title !== 'Welcome (Jen)', 'mine saved over hers');
+    ok(dr.updatedBy === PETER && pageIn(dr.definition, 'service-area').title === 'Service Area (Peter)' && dr.definition.pages[0].title !== 'Welcome (Jen)', 'mine saved over hers');
     ok(!(await page.$('.afe-conflict')), 'the banner is gone');
     } finally { await jen.page.close(); await page.bringToFront(); await sleep(300); }
     // Again, and this time take theirs
@@ -763,7 +805,7 @@ try {
     await sleep(600);
     ok(/Hello from Jen/.test(await text(page, '.afe-page[data-id="welcome"] .afe-title')), 'their version is on screen');
     dr = await getDraftForm(DB);
-    ok(dr.updatedBy === JEN && dr.definition.pages[1].title === 'Service Area (Peter)', 'and in D1 theirs stands');
+    ok(dr.updatedBy === JEN && pageIn(dr.definition, 'service-area').title === 'Service Area (Peter)', 'and in D1 theirs stands');
     ok(await page.$eval('.afe-bar button[aria-label="Undo"]', (b) => !b.disabled), 'Undo can still bring mine back');
     // Tidy: page titles back
     await clickText(page, '.afe-title', /Hello from Jen/);
@@ -871,7 +913,7 @@ try {
     await sleep(150);
     ok(await count(page, '.afe-tr') === missing, 'Missing shows just those');
     const path = `field:${kindId}:label`;
-    ok(/Page 3: Basic Information/.test(await page.$eval(`.afe-tr[data-path="${path}"]`, (e) => e.closest('.afe-tr-group').querySelector('h4').textContent).catch(() => '')), 'grouped by where it lives');
+    ok(/Page 4: Basic Information/.test(await page.$eval(`.afe-tr[data-path="${path}"]`, (e) => e.closest('.afe-tr-group').querySelector('h4').textContent).catch(() => '')), 'grouped by where it lives');
     await page.type(`.afe-tr[data-path="${path}"] textarea`, '¿Qué tipo de mascotas?');
     await waitSaved(page);
     const es = (await draftDef()).i18n.es;

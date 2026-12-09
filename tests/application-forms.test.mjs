@@ -31,6 +31,7 @@ import * as applicantsApi from '../functions/api/applicants-admin.js';
 const YEAR = '2027';
 const clone = (o) => JSON.parse(JSON.stringify(o));
 const field = (def, id) => def.pages.flatMap(p => p.fields).find(f => f.id === id);
+const page = (def, id) => def.pages.find(p => p.id === id);
 const problems = (def) => validateDefinition(normalizeDefinition(def)).map(e => e.message).join(' | ');
 
 let w;
@@ -66,7 +67,7 @@ test('questions that feed JobTread can be reworded but not removed or broken', (
   assert.equal(problems(ok), '');
 
   const gone = clone(DEFAULT_DEFINITION);
-  gone.pages[2].fields = gone.pages[2].fields.filter(f => f.id !== 'birthdate');
+  page(gone, 'basic').fields = page(gone, 'basic').fields.filter(f => f.id !== 'birthdate');
   assert.match(problems(gone), /"birthdate" feeds JobTread Birthday; it can be reworded or moved, not removed/);
 
   const retyped = clone(DEFAULT_DEFINITION);
@@ -93,7 +94,7 @@ test('questions that feed JobTread can be reworded but not removed or broken', (
 
 test('rules for show-when, stop screens, ids and messages', () => {
   const later = clone(DEFAULT_DEFINITION);
-  field(later, 'referredBy').showIf = { field: 'ownership', in: ['No, the property is rented.'] };
+  field(later, 'residesWith').showIf = { field: 'previouslyApplied', in: ['Yes'] };
   assert.match(problems(later), /must point to a question earlier/);
 
   const missingStop = clone(DEFAULT_DEFINITION);
@@ -155,7 +156,7 @@ test('draft → live → history → restore', async () => {
 
 test('a draft with problems saves (nothing typed is lost) but cannot go live', async () => {
   const bad = clone(DEFAULT_DEFINITION);
-  bad.pages[2].fields = bad.pages[2].fields.filter(f => f.id !== 'gender');
+  page(bad, 'basic').fields = page(bad, 'basic').fields.filter(f => f.id !== 'gender');
   const saved = await saveDraftForm(env.DB, bad);
   assert.ok(saved.errors.length);
   const put = await putDraftLive(env.DB);

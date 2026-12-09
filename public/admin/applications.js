@@ -3250,12 +3250,12 @@ function ConflictBanner({ d }) {
     </div>`;
 }
 
-function Problems({ problems, onJump }) {
+function Problems({ problems, onJump, nameOf = (where) => where }) {
   if (!problems.length) return null;
   return html`
     <div class="afe-problems" role="alert">
       <strong>${problems.length === 1 ? '1 thing to fix' : `${problems.length} things to fix`} before this can go live</strong>
-      <ul>${problems.map(p => html`<li>${p.where && onJump ? html`<button onClick=${() => onJump(p.where)}>${p.where === 'done' ? 'Thank-you screen' : p.where}</button>: ` : ''}${p.message}</li>`)}</ul>
+      <ul>${problems.map(p => html`<li>${p.where && onJump ? html`<button onClick=${() => onJump(p.where)}>${p.where === 'done' ? 'Thank-you screen' : nameOf(p.where)}</button>: ` : ''}${p.message}</li>`)}</ul>
     </div>`;
 }
 
@@ -3325,6 +3325,14 @@ function FormEditor({ d, RichTextEditor, addToast, initialSel = null, lead = nul
   const types = meta.types || {};
   const year = d.year;
   const problemFor = (where) => d.problems.some(p => p.where === where);
+  // A problem's link names what it's about as the outline does: the question's wording, or the page's title
+  const problemName = (where) => {
+    const [pid, fid] = where.split('/');
+    const hit = fid ? findField(work, fid) : null;
+    if (hit) return short(fieldName(hit.f, year, types));
+    const pg = !fid && work.pages.find(p => p.id === pid);
+    return pg ? short(fill(pg.title, year) || 'Untitled page') : where;
+  };
 
   // The selection follows its id through moves and undo
   const pageAt = sel.kind === 'page' ? (() => { const i = sel.id ? work.pages.findIndex(p => p.id === sel.id) : -1; return i >= 0 ? i : Math.min(sel.at || 0, work.pages.length - 1); })() : -1;
@@ -3471,7 +3479,7 @@ function FormEditor({ d, RichTextEditor, addToast, initialSel = null, lead = nul
   return html`
     <div>
       <${DraftBar} d=${d} lead=${lead} onPreview=${phone ? null : togglePreview} previewOn=${showPreview} />
-      <${Problems} problems=${d.problems} onJump=${jump} />
+      <${Problems} problems=${d.problems} onJump=${jump} nameOf=${problemName} />
       <div class="afe-cols ${showPreview ? 'has-preview' : ''}">
         <div class="afe-col">
           <${SortList} class="afe-pages" listKey="pages" handle=".afe-page-grip" draggable=".afe-page" onDrop=${dropPage}>
