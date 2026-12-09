@@ -29,6 +29,7 @@ const AREA = { polygon: POLY, nearMiles: 15 };
 const PHOTOS = ['photoChild', 'photoFamily', 'photoSpace1', 'photoSpace2'];
 const clone = (o) => JSON.parse(JSON.stringify(o));
 const field = (def, id) => def.pages.flatMap(p => p.fields).find(f => f.id === id);
+const page = (def, id) => def.pages.find(p => p.id === id);
 const problems = (def) => validateDefinition(normalizeDefinition(def)).map(e => e.message).join(' | ');
 
 // Real places (the Census's own points for these addresses)
@@ -111,23 +112,23 @@ test('the built-in form asks the service area under the address, and only stops 
   assert.equal(stopFor(f, { boundary: AREA_VALUES.far }), null);
   const stopping = applicationForm({ year: YEAR, definition: { ...DEFAULT_DEFINITION, serviceArea: { ...DEFAULT_SERVICE_AREA, beyond: 'stop' } } });
   assert.equal(stopFor(stopping, { boundary: AREA_VALUES.far })?.key, 'outside');
-  assert.ok(!/\bred\b/i.test(JSON.stringify(DEFAULT_DEFINITION.pages[1]) + DEFAULT_DEFINITION.stops.outside.body), 'no "outlined in red" left anywhere');
+  assert.ok(!/\bred\b/i.test(JSON.stringify(DEFAULT_DEFINITION.pages.find(p => p.id === 'service-area')) + DEFAULT_DEFINITION.stops.outside.body), 'no "outlined in red" left anywhere');
   assert.deepEqual(Object.entries(translationStatus(DEFAULT_DEFINITION)).filter(([, v]) => v !== 'done'), [], 'all of it is in Spanish');
 });
 
 test('the editor can reword the check but not break it', () => {
   const moved = clone(DEFAULT_DEFINITION);
-  const b = moved.pages[1].fields.splice(2, 1)[0];
-  moved.pages[2].fields.push(b);
+  const b = page(moved, 'service-area').fields.splice(2, 1)[0];
+  page(moved, 'basic').fields.push(b);
   assert.match(problems(moved), /same page, below/);
 
   const above = clone(DEFAULT_DEFINITION);
-  const fs = above.pages[1].fields;
+  const fs = page(above, 'service-area').fields;
   [fs[1], fs[2]] = [fs[2], fs[1]];
   assert.match(problems(above), /same page, below/);
 
   const two = clone(DEFAULT_DEFINITION);
-  two.pages[1].fields.push({ ...clone(field(two, 'boundary')), id: 'boundary2' });
+  page(two, 'service-area').fields.push({ ...clone(field(two, 'boundary')), id: 'boundary2' });
   assert.match(problems(two), /one service-area check/);
 
   const noStop = clone(DEFAULT_DEFINITION);
@@ -135,7 +136,7 @@ test('the editor can reword the check but not break it', () => {
   assert.match(problems(noStop), /Keep the "outside" stop screen/);
 
   const gone = clone(DEFAULT_DEFINITION);
-  gone.pages[1].fields = gone.pages[1].fields.filter(f => f.id !== 'boundary');
+  page(gone, 'service-area').fields = page(gone, 'service-area').fields.filter(f => f.id !== 'boundary');
   assert.match(problems(gone), /"boundary" feeds/);
 
   const extra = clone(DEFAULT_DEFINITION);
