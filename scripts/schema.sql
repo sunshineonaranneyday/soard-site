@@ -178,3 +178,47 @@ CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(created_at);
 CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_log(user_email);
 CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_log(entity_type, entity_slug);
 CREATE INDEX IF NOT EXISTS idx_audit_action_ts ON audit_log(action, created_at);
+
+-- Service Requests (Admin → Service Requests, functions/api/_service-requests.js)
+CREATE TABLE IF NOT EXISTS service_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  details TEXT NOT NULL,
+  page_url TEXT,
+  priority TEXT NOT NULL DEFAULT 'normal',
+  status TEXT NOT NULL DEFAULT 'submitted',
+  submitted_by TEXT NOT NULL,
+  submitted_name TEXT,
+  branch TEXT,
+  worktree TEXT,
+  deck_ask_id INTEGER,
+  session_agent TEXT,
+  pr_url TEXT,
+  pr_number INTEGER,
+  summary TEXT,
+  checks TEXT,
+  claimed_at TEXT,
+  review_ready_at TEXT,
+  pr_opened_at TEXT,
+  shipped_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sr_status_created ON service_requests(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_sr_updated ON service_requests(updated_at);
+
+CREATE TABLE IF NOT EXISTS service_request_notes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  request_id INTEGER NOT NULL,
+  author TEXT NOT NULL,
+  author_kind TEXT NOT NULL DEFAULT 'staff',
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sr_notes_req ON service_request_notes(request_id, id);
+
+CREATE TABLE IF NOT EXISTS service_request_state (
+  key TEXT PRIMARY KEY,
+  data TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
