@@ -205,6 +205,10 @@ PUBLIC_ROUTES.push('/api/mercury-webhook');
 // limited there. A decision only counts from a listed approver (_bill-pay.js)
 PUBLIC_ROUTES.push('/api/spend-rules', '/api/spend-hint', '/api/spend-recode', '/api/bill-approvals');
 
+// Sunny & Ranney's admin: a store-buy receipt onto its SOARD card charge. Checks
+// X-Store-Key against STORE_RECEIPTS_KEY inside (_store-receipts.js) and is rate limited there
+PUBLIC_ROUTES.push('/api/store-receipts');
+
 // Herdr Deck's Service Request watcher (/admin/#requests): checks X-Agent-Key
 // inside (_service-requests.js srAgentGate) and is rate limited there.
 PUBLIC_ROUTES.push('/api/service-requests-agent');

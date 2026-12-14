@@ -43,7 +43,7 @@ export const SPEND_KINDS = new Set([
   'creditCardTransaction', 'debitCardTransaction', 'creditCardCredit', 'debitCardCredit',
   'outgoingPayment', 'expenseReimbursement',
 ]);
-const CARD_KINDS = new Set(['creditCardTransaction', 'debitCardTransaction', 'creditCardCredit', 'debitCardCredit']);
+export const CARD_KINDS = new Set(['creditCardTransaction', 'debitCardTransaction', 'creditCardCredit', 'debitCardCredit']);
 
 /** Statuses where money moved or is about to; cancelled, failed, blocked and reversed drop off */
 export const LIVE_STATUSES = new Set(['pending', 'sent']);
