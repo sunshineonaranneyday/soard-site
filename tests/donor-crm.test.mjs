@@ -2091,3 +2091,73 @@ test('Count it for an organization on a record Zeffy merged into someone else’
   const plain = await doIt({ act: 'link', kind: 'contact', subject: 'ct_yuri', org: 'p:pella' }).catch((e) => e);
   assert.ok(!plain.followed, 'a record that wasn’t moved names no one');
 });
+
+test('a partner replaced by another of the same name and deleted hands exact-name gifts to the live partner cleanly (and survives rename)', async () => {
+  await db.prepare(partner('barrett', 'Evelyn S. and KE Barrett Foundation')).run();
+  await add(pay({ id: 'br1', contact: 'ct_br', first: 'Evelyn', last: 'S and KE Barrett Foundation', company: 'Evelyn S and KE Barrett Foundation', corporate: true, amount: 500000 }));
+  assert.equal((await list()).find((p) => p.key === 'p:barrett')?.total, 500000);
+  // New partner card with the same name, then the old one deleted
+  await C.keepGiftsForPartnerName(db, { slug: 'barrett-2026', name: 'Evelyn S. and KE Barrett Foundation', by, now: NOW });
+  await db.prepare(partner('barrett-2026', 'Evelyn S. and KE Barrett Foundation')).run();
+  assert.equal((await list()).find((p) => p.key === 'p:barrett')?.total, 500000, 'old card keeps its gift while it is here');
+  assert.ok(!(await db.prepare("SELECT 1 FROM donor_calls WHERE kind = 'contact' AND subject = 'ct_br' AND target = 'p:barrett-2026' AND answer = 0").first()), 'no redundant “not this one” written for a contact just pinned to the old card');
+  await db.prepare("DELETE FROM partners WHERE slug = 'barrett'").run();
+  // Dead link counts for nothing: both contact and company match the live partner by exact name, Needs you is empty
+  assert.equal((await list()).find((p) => p.key === 'p:barrett-2026')?.total, 500000);
+  assert.deepEqual(await C.personView(env, 'ct_br', { now: NOW }), { org: 'p:barrett-2026' });
+  assert.equal((await C.orgView(env, 'p:barrett-2026', { now: NOW })).people[0]?.self, true);
+  assert.deepEqual(await needs(), []);
+  // Restoring the old partner gives its pinned link precedence again
+  await db.prepare(partner('barrett', 'Evelyn S. and KE Barrett Foundation')).run();
+  assert.equal((await list()).find((p) => p.key === 'p:barrett')?.total, 500000);
+  await db.prepare("DELETE FROM partners WHERE slug = 'barrett'").run();
+  // Renaming the live partner pins the contact and company (replacing the dead links) so its gift stays
+  await C.keepGiftsForPartnerName(db, { slug: 'barrett-2026', name: 'Barrett Family Foundation', by, now: NOW });
+  await db.prepare("UPDATE partners SET data = json_set(data, '$.name', 'Barrett Family Foundation') WHERE slug = 'barrett-2026'").run();
+  assert.equal((await list()).find((p) => p.key === 'p:barrett-2026')?.total, 500000, 'gift stays after rename');
+  assert.deepEqual(await C.personView(env, 'ct_br', { now: NOW }), { org: 'p:barrett-2026' });
+});
+
+test('a contact with a dead link and a legacy “no” against a live partner of the same name still clears Needs you', async () => {
+  await db.prepare(partner('barrett-2026', 'Evelyn S. and KE Barrett Foundation')).run();
+  await add(pay({ id: 'br2', contact: 'ct_br2', first: 'Evelyn', last: 'S and KE Barrett Foundation', company: 'Evelyn S and KE Barrett Foundation', corporate: true, amount: 500000 }));
+  await db.prepare("INSERT INTO donor_calls (kind, subject, target, answer, note, by, at) VALUES ('contact', 'ct_br2', 'p:barrett-old', 1, NULL, ?, ?), ('company', 'evelynskebarrettfoundation', 'p:barrett-old', 1, 'Evelyn S and KE Barrett Foundation', ?, ?), ('contact', 'ct_br2', 'p:barrett-2026', 0, NULL, ?, ?)")
+    .bind(by, new Date(NOW).toISOString(), by, new Date(NOW).toISOString(), by, new Date(NOW).toISOString()).run();
+  assert.equal((await list()).find((p) => p.key === 'p:barrett-2026')?.total, 500000);
+  assert.deepEqual(await needs(), []);
+  // Even if the company is also explicitly declined, never show an un-clearable “Keep it as an organization” card
+  await doIt({ act: 'not', kind: 'company', subject: 'Evelyn S and KE Barrett Foundation', org: 'p:barrett-2026' });
+  assert.deepEqual(await needs(), []);
+});
+
+test('two live partners with the same name ask “Is it X?” for a matching contact and never fall back to an un-clearable “named” card', async () => {
+  await db.prepare(partner('barrett-a', 'Evelyn S. and KE Barrett Foundation')).run();
+  await db.prepare(partner('barrett-b', 'Evelyn S. and KE Barrett Foundation')).run();
+  await add(pay({ id: 'br3', contact: 'ct_br3', first: 'Evelyn', last: 'S and KE Barrett Foundation', amount: 500000 }));
+  let items = await needs();
+  assert.deepEqual(items.map((i) => [i.kind, i.link, i.why]), [['near', 'contact', 'Same name']]);
+  await doIt({ act: 'not', kind: 'contact', subject: 'ct_br3', org: items[0].org, asked: true });
+  items = await needs();
+  assert.deepEqual(items.map((i) => [i.kind, i.link, i.why]), [['near', 'contact', 'Same name']]);
+  await doIt({ act: 'not', kind: 'contact', subject: 'ct_br3', org: items[0].org, asked: true });
+  assert.deepEqual(await needs(), [], 'both declined: never falls back to a “Keep it as an organization” card that would 409');
+});
+
+test('a company once linked to a deleted partner is asked about a near live partner, and “No, it’s a person” sees a live exact-name partner past a dead link', async () => {
+  await db.prepare(partner('zeta-old', 'Zeta Old')).run();
+  await add(pay({ id: 'zn1', company: 'Zeta Builders Atlanta', amount: 50000 }));
+  await doIt({ act: 'link', kind: 'company', subject: 'Zeta Builders Atlanta', org: 'p:zeta-old' });
+  await db.prepare("DELETE FROM partners WHERE slug = 'zeta-old'").run();
+  await db.prepare(partner('zeta-live', 'Zeta Builders')).run();
+  const near = (await needs()).find((i) => i.kind === 'near' && i.link === 'company');
+  assert.equal(near?.org, 'p:zeta-live', 'company with dead link is asked about near live partner');
+  // Contact with dead link: if a teammate adds an exact-name partner since the card was read, “No, it’s a person” is refused (409)
+  await db.prepare(partner('old-f', 'Old Name')).run();
+  await add(pay({ id: 'zn2', contact: 'ct_nf', first: 'North', last: 'Star Foundation', amount: 50000 }));
+  await doIt({ act: 'link', kind: 'contact', subject: 'ct_nf', org: 'p:old-f' });
+  await db.prepare("DELETE FROM partners WHERE slug = 'old-f'").run();
+  const card = (await needs()).find((i) => i.kind === 'named' && i.linkSubject === 'ct_nf');
+  assert.ok(card);
+  await db.prepare(partner('north-star', 'North Star Foundation')).run();
+  await assert.rejects(doIt({ act: 'big', subject: card.subject, also: card.also, person: true, asked: true }), (e) => e.status === 409 && /counts for North Star Foundation/.test(e.message));
+});
