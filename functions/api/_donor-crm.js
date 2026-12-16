@@ -255,7 +255,7 @@ export function makeCrm({ partners = [], orgs = [], calls = [], now = Date.now()
   const contactOrgOf = (r) => {
     if (!r.contact) return null;
     const t = yes.get(`contact\n${r.contact}`);
-    if (t) return live(t) ? t : null;
+    if (t && live(t)) return t;
     const name = givenName({ first_name: r.first, last_name: r.last });
     const e = name ? exact(name) : null;
     return e && !no.has(`contact\n${r.contact}\n${e}`) ? e : null;
@@ -267,14 +267,15 @@ export function makeCrm({ partners = [], orgs = [], calls = [], now = Date.now()
   /** The organization a Zeffy contact is, as a whole (its link, or every name of it an organization's exact name) */
   const contactIsOrg = (c) => {
     const t = yes.get(`contact\n${c}`);
-    if (t) return live(t) ? t : null;
+    if (t && live(t)) return t;
     const s = namesOf.get(String(c));
     return s && s.size === 1 ? [...s][0] || null : null;
   };
-  // Contacts that are an organization by their own name (not linked anywhere): the same everywhere it's asked
+  // Contacts that are an organization by their own name (not linked to a live organization): the same everywhere it's asked
   const byNameOf = new Map();
   for (const c of namesOf.keys()) {
-    if (yes.has(`contact\n${c}`)) continue;
+    const t = yes.get(`contact\n${c}`);
+    if (t && live(t)) continue;
     const o = contactIsOrg(c);
     if (o) byNameOf.set(o, new Set([...(byNameOf.get(o) || []), `c:${c}`]));
   }
@@ -284,7 +285,7 @@ export function makeCrm({ partners = [], orgs = [], calls = [], now = Date.now()
     const k = nameKey(r.company);
     if (!k) return null;
     const t = yes.get(`company\n${k}`);
-    if (t) return live(t) ? t : null;
+    if (t && live(t)) return t;
     const e = exact(r.company);
     return e && !no.has(`company\n${k}\n${e}`) ? e : null;
   };
@@ -1186,7 +1187,8 @@ async function keepOthersGifts(DB, crm, name, key, by, now, { linking = [], peop
     // own gifts; a contact whose own name reads as an organization's ("Ivers Foundation") is the organization's
     if (!crm.isOrg(owner) && (!people || !r.contact || ORG_WORDS.test(givenName({ first_name: r.first, last_name: r.last })))) continue;
     if (r.contact) {
-      if (!keep.has(r.contact) && !linking.includes(r.contact) && !crm.calls.yes.has(`contact\n${r.contact}`)) keep.add(r.contact);
+      const linked = crm.calls.yes.get(`contact\n${r.contact}`);
+      if (!keep.has(r.contact) && !linking.includes(r.contact) && !(linked && crm.live(linked))) keep.add(r.contact);
     } else if (!crm.calls.pay.has(String(r.id))) {
       // A gift with no Zeffy contact matches by its own name too: it's told, itself, whose it is
       pinned.push(callStmt(DB, { kind: 'payment', subject: r.id, answer: 1, note: owner }, by, now));
@@ -1208,14 +1210,18 @@ async function pinOldName(DB, crm, key, by, now, { to = key } = {}) {
   const rows = await allRows(DB);
   const place = crm.placer(rows);
   const steps = [];
+  const contacts = [];
   const seen = new Set();
   for (const r of rows) {
     if (place(r).owner !== key) continue;
     const byName = nameKey(givenName({ first_name: r.first, last_name: r.last })) === k;
     // A Zeffy contact that is the organization as a whole (every name of it this one's): linked, so it stays whole
-    const whole = byName && r.contact && !crm.calls.yes.has(`contact\n${r.contact}`) && crm.contactIsOrg(r.contact) === key;
+    const linkedContact = r.contact ? crm.calls.yes.get(`contact\n${r.contact}`) : null;
+    const whole = byName && r.contact && !(linkedContact && crm.live(linkedContact)) && crm.contactIsOrg(r.contact) === key;
     if (whole && !seen.has(`c${r.contact}`)) {
       seen.add(`c${r.contact}`);
+      contacts.push(r.contact);
+      if (linkedContact) steps.push(DB.prepare("DELETE FROM donor_calls WHERE kind = 'contact' AND subject = ? AND answer = 1 AND target <> ?").bind(r.contact, to));
       steps.push(callStmt(DB, { kind: 'contact', subject: r.contact, target: to, answer: 1 }, by, now));
     }
     // A gift given under its name by a person (their other gifts are theirs), or with no Zeffy contact: told, itself,
@@ -1224,12 +1230,14 @@ async function pinOldName(DB, crm, key, by, now, { to = key } = {}) {
       steps.push(callStmt(DB, { kind: 'payment', subject: r.id, answer: 1, note: to }, by, now));
     }
     const ck = r.corporate && clean(r.company) ? nameKey(r.company) : '';
-    if (ck === k && !seen.has(`k${ck}`) && !crm.calls.yes.has(`company\n${ck}`)) {
+    const linkedCo = ck ? crm.calls.yes.get(`company\n${ck}`) : null;
+    if (ck === k && !seen.has(`k${ck}`) && !(linkedCo && crm.live(linkedCo))) {
       seen.add(`k${ck}`);
+      if (linkedCo) steps.push(DB.prepare("DELETE FROM donor_calls WHERE kind = 'company' AND subject = ? AND answer = 1 AND target <> ?").bind(ck, to));
       steps.push(callStmt(DB, { kind: 'company', subject: ck, target: to, answer: 1, note: clean(r.company).slice(0, 200) }, by, now));
     }
   }
-  return steps;
+  return Object.assign(steps, { contacts });
 }
 
 /**
@@ -1246,9 +1254,11 @@ export async function keepGiftsForPartnerName(DB, { slug, name, by = null, now =
   const was = crm.org.get(key)?.name;
   if (was && nameKey(was) === nameKey(to)) return 0;
   const steps = [];
-  if (was) steps.push(...await pinOldName(DB, crm, key, by, now));
-  for (const o of crm.named(to, key)) steps.push(...await pinOldName(DB, crm, o, by, now));
-  steps.push(...await keepOthersGifts(DB, crm, to, key, by, now));
+  const pinnedContacts = [];
+  if (was) { const s = await pinOldName(DB, crm, key, by, now); steps.push(...s); pinnedContacts.push(...(s.contacts || [])); }
+  for (const o of crm.named(to, key)) { const s = await pinOldName(DB, crm, o, by, now); steps.push(...s); pinnedContacts.push(...(s.contacts || [])); }
+  // Contacts just pinned to another organization above already stay with it; no "not this one" needed for the new card
+  steps.push(...await keepOthersGifts(DB, crm, to, key, by, now, { linking: pinnedContacts }));
   if (steps.length) await DB.batch(steps);
   // Its name shows on To thank and the list: open tabs read again
   await markChanged(DB);
@@ -1273,7 +1283,8 @@ async function stillAsked(DB, crm, body, now) {
     // Kept as an organization, or counted for one, since the card was read (by a teammate, on its page): answered
     for (const sub of subs) {
       const [kind, id] = [sub.slice(0, sub.indexOf(':')), sub.slice(sub.indexOf(':') + 1)];
-      const t = kind === 'company' ? crm.calls.yes.get(`company\n${id}`) : kind === 'contact' ? crm.calls.yes.get(`contact\n${id}`) || crm.contactIsOrg(id) : null;
+      const yesT = kind === 'company' || kind === 'contact' ? crm.calls.yes.get(`${kind}\n${id}`) : null;
+      const t = (yesT && crm.live(yesT) ? yesT : null) || (kind === 'contact' ? crm.contactIsOrg(id) : null);
       if (t && crm.live(t)) throw bad(`It counts for ${crm.org.get(t).name} now: someone kept it as an organization, or linked it, since this was read. Nothing was changed.`, 409);
     }
     q = subs.map((sub) => ({ sql: "kind = 'big' AND subject = ?", args: [sub], live: (c) => c.note === 'person' || (c.note === 'org' ? crm.live(c.target) : !yearOn(c.at)), same: (c) => (body.person === true ? c.note === 'person' : !c.note) && !c.answer }));
@@ -1588,7 +1599,8 @@ export function needsOf(rows, crm, { now = Date.now(), unplaced = [] } = {}) {
   for (const { r, person, kept } of placed) {
     if (!r.corporate || !clean(r.company) || r.method === 'daf' || crm.companyOrgOf(r)) continue;
     const k = nameKey(r.company);
-    if (!k || crm.calls.yes.has(`company\n${k}`)) continue;
+    const linked = crm.calls.yes.get(`company\n${k}`);
+    if (!k || (linked && crm.live(linked))) continue;
     const c = companies.get(k) || { key: k, name: clean(r.company), cents: 0, cents12: 0, anonymous: false, people: new Map(), at: 0 };
     c.cents += Number(r.giving) || 0;
     if (r.method !== 'in_kind' && within(r.at, now, YEAR_MS)) c.cents12 += Number(r.giving) || 0;
@@ -1611,25 +1623,35 @@ export function needsOf(rows, crm, { now = Date.now(), unplaced = [] } = {}) {
     for (const person of c.people.keys()) askedPeople.add(crm.canon(person));
     items.push({ id: `near-company:${c.key}:${near.partner.slug}`, kind: 'near', link: 'company', subject: c.name, org: near.partner.slug, orgName: near.partner.name, why: near.why, cents: c.cents, people: [...c.people.values()].slice(0, 3) });
   }
-  // A contact whose whole name is inside an organization's ("Chris Moreno" and Chris & Dana Moreno)
+  // A contact whose whole name is inside an organization's ("Chris Moreno" and Chris & Dana Moreno), or shares an
+  // organization's exact name (its old partner deleted, or two organizations with that name)
   const contacts = new Map();
   // The name a record really has (never its email standing in for one)
   const ownName = (r) => givenName({ first_name: r.first, last_name: r.last }) || clean(r.company);
   for (const { r, person, kept, owner } of placed) {
     if (!r.contact || crm.contactOrgOf(r)) continue;
-    const c = contacts.get(r.contact) || { id: r.contact, person, name: personName(r), own: ownName(r), cents: 0, cents12: 0, anonymous: false, at: 0, forOrg: false };
+    const given = givenName({ first_name: r.first, last_name: r.last });
+    const c = contacts.get(r.contact) || { id: r.contact, person, name: personName(r), own: ownName(r), given, cents: 0, ownCents: 0, cents12: 0, anonymous: false, at: 0, forOrg: false, orgs: new Set() };
     c.cents += Number(r.giving) || 0;
+    if (!crm.isOrg(owner)) c.ownCents += Number(r.giving) || 0;
     if (r.method !== 'in_kind' && within(r.at, now, YEAR_MS)) c.cents12 += Number(r.giving) || 0;
     if (r.anonymous || kept) c.anonymous = true;
     // A gift of theirs counts for an organization already (its company is linked): keeping the contact as another
     // organization would take that gift from it
-    if (crm.isOrg(owner)) c.forOrg = true;
-    if (r.at > c.at) { c.at = r.at; c.name = personName(r); c.own = ownName(r); }
+    if (crm.isOrg(owner)) { c.forOrg = true; c.orgs.add(owner); }
+    if (r.at > c.at) { c.at = r.at; c.name = personName(r); c.own = ownName(r); c.given = given; }
     contacts.set(r.contact, c);
   }
   const orgWords = [...crm.org.values()].map((o) => ({ o, w: new Set(words(o.name)) })).filter((x) => x.w.size >= 2);
   for (const c of contacts.values()) {
-    if (!(c.cents > 0) || crm.calls.yes.has(`contact\n${c.id}`) || askedPeople.has(crm.canon(c.person))) continue;
+    const linked = crm.calls.yes.get(`contact\n${c.id}`);
+    if (!(c.cents > 0) || (linked && crm.live(linked)) || askedPeople.has(crm.canon(c.person))) continue;
+    const exactOrg = c.given && c.ownCents > 0 ? crm.named(c.given).find((k) => !crm.calls.no.has(`contact\n${c.id}\n${k}`) && ![...c.orgs].some((o) => o !== k)) : null;
+    if (exactOrg) {
+      askedPeople.add(crm.canon(c.person));
+      items.push({ id: `near-contact:${c.id}:${exactOrg}`, kind: 'near', link: 'contact', subject: c.id, name: c.name, ref: crm.canon(c.person).startsWith('c:') ? crm.canon(c.person).slice(2) : null, org: exactOrg, orgName: crm.org.get(exactOrg).name, why: 'Same name', cents: c.cents });
+      continue;
+    }
     const w = [...new Set(words(c.name))];
     if (w.length < 2) continue;
     const hit = orgWords.find(({ o, w: ow }) => ow.size > w.length && w.every((t) => ow.has(t)) && !crm.calls.no.has(`contact\n${c.id}\n${o.key}`));
@@ -1727,7 +1749,11 @@ export function needsOf(rows, crm, { now = Date.now(), unplaced = [] } = {}) {
     if (had) { had.also.push(b.subject); had.cents12 = Math.max(had.cents12, b.cents12); had.cents = Math.max(had.cents, b.cents); had.named ||= b.named; had.ref ||= b.ref; had.askKeys.push(...b.askKeys); continue; }
     bigByName.set(nk, { ...b, also: [] });
   }
+  const privateOrgKeys = new Set([...crm.org.values()].filter((o) => !o.onSite).map((o) => orgNameKey(o.name)));
   for (const b of bigByName.values()) {
+    // An organization by this name is already here: Keep it as an organization would always refuse it (409)
+    const orgName = clean(b.name).slice(0, 120);
+    if (crm.named(orgName).length || privateOrgKeys.has(orgNameKey(orgName))) continue;
     const said = [b.subject, ...b.also].map((s) => crm.calls.big.get(s)).filter(Boolean);
     // "It’s a person" is for good; Not now on a big giver holds a year; a name answered once isn't asked about again
     // until it gives Champion's amount
@@ -1948,7 +1974,7 @@ export async function personView(env, ref, { now = Date.now() } = {}) {
   const settledHere = ids.length ? ((await env.DB.prepare(`SELECT subject FROM donor_calls WHERE kind = 'moved' AND note IN (${ids.map(() => '?').join(', ')})`).bind(...ids).all()).results || []).map((r) => String(r.subject)) : [];
   const split = new Set(was.length ? ((await env.DB.prepare(`SELECT subject FROM donor_calls WHERE kind = 'moved' AND subject IN (${was.map(() => '?').join(', ')})`).bind(...was).all()).results || []).map((r) => String(r.subject)) : []);
   const formerly = [...new Set([...whole.filter((c) => !split.has(c)), ...settledHere].map((c) => `c:${c}`))];
-  const links = Object.fromEntries(ids.map((c) => [c, crm.calls.yes.get(`contact\n${c}`) || null]));
+  const links = Object.fromEntries(ids.map((c) => { const t = crm.calls.yes.get(`contact\n${c}`); return [c, t && crm.live(t) ? t : null]; }));
   return { ...v, ...(await pageExtras(env, crm, key, v, { emails })), key, ref: refOfKey(key, mine[0]?.id || ''), keepAnonymous: pa.kept(key), keptWhy: why ? { ...why, otherName } : null, companies: [...loose.values()], also, shownAs, formerly, links };
 }
 
