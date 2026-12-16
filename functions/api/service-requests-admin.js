@@ -9,6 +9,7 @@
  * GET ?id=<n>               → { ok, request, notes }
  *
  * POST { action: 'create', title, details, pageUrl?, priority? }
+ * POST { action: 'edit', id, title?, details?, pageUrl?, priority? }
  * POST { action: 'comment', id, body }
  * POST { action: 'cancel', id, reason? }
  * POST { action: 'reopen', id }
@@ -18,6 +19,7 @@
 import {
   ensureServiceRequestSchema,
   createRequest,
+  updateRequestFromStaff,
   listRequests,
   countRequests,
   getRequestDetail,
@@ -91,6 +93,20 @@ export async function onRequestPost(context) {
       return ok({ request: created, counts });
     }
 
+    if (action === 'edit') {
+      const updated = await updateRequestFromStaff(env.DB, body.id, {
+        title: body.title,
+        details: body.details,
+        pageUrl: body.pageUrl,
+        priority: body.priority,
+        by: user,
+      });
+      const detail = await getRequestDetail(env.DB, updated.id);
+      const counts = await countRequests(env.DB);
+      await audit('sr-updated', updated.id, updated.title, [{ field: 'priority', to: updated.priority }]);
+      return ok({ ...detail, counts });
+    }
+
     if (action === 'comment') {
       const note = await addNote(env.DB, body.id, { author: user, authorKind: 'staff', body: body.body });
       const detail = await getRequestDetail(env.DB, body.id);
@@ -117,7 +133,8 @@ export async function onRequestPost(context) {
     if (action === 'setup-key') {
       const info = body.rotate ? await rotateAgentKey(env) : await getOrCreateAgentKey(env);
       await audit(body.rotate ? 'sr-key-rotated' : 'sr-key-viewed', null, 'Watcher key', [{ field: 'source', to: info.source }]);
-      const command = `security add-generic-password -U -s soard-sr -a AGENT_KEY -w '${info.key}'`;
+      const safeKey = String(info.key).replace(/'/g, "'\\''");
+      const command = `security add-generic-password -U -s soard-sr -a AGENT_KEY -w '${safeKey}'`;
       return ok({ key: info.key, source: info.source, command });
     }
 

@@ -27,6 +27,7 @@ export const SR_STATUSES = Object.freeze([
 export const SR_PRIORITIES = Object.freeze(['normal', 'urgent']);
 export const SR_OPEN_STATUSES = Object.freeze(['submitted', 'in_progress', 'ready_for_review', 'pr_opened']);
 const AGENT_STATE_KEY = 'agent';
+const WATCHER_STATE_KEY = 'watcher';
 const PR_URL_RE = /^https:\/\/github\.com\/sunshineonaranneyday\/soard-site\/pull\/(\d+)(?:\/)?$/i;
 const BRANCH_RE = /^[A-Za-z0-9._/-]{1,120}$/;
 const WATCHER_CONNECTED_MS = 5 * 60 * 1000;
@@ -82,11 +83,20 @@ export async function ensureServiceRequestSchema(DB) {
 
 const cleanText = (v, max) => String(v ?? '').replace(/\r\n/g, '\n').trim().slice(0, max);
 
-/** Optional page path or sunshineonaranneyday.com URL; rejects javascript: and arbitrary hosts */
+/** Optional page path or sunshineonaranneyday.com URL; rejects javascript:, backslash redirects, and arbitrary hosts */
 export function cleanPageUrl(raw) {
   const s = cleanText(raw, 300);
   if (!s) return null;
-  if (s.startsWith('/') && !s.startsWith('//')) return s;
+  if (s.startsWith('/')) {
+    if (s.startsWith('//') || s.startsWith('/\\')) return null;
+    try {
+      const u = new URL(s, 'https://sunshineonaranneyday.com');
+      if (u.hostname === 'sunshineonaranneyday.com') return `${u.pathname}${u.search}${u.hash}`;
+    } catch {
+      // fall through
+    }
+    return null;
+  }
   try {
     const u = new URL(s.startsWith('http://') || s.startsWith('https://') ? s : `https://${s}`);
     if ((u.protocol === 'https:' || u.protocol === 'http:') && /(^|\.)sunshineonaranneyday\.com$/i.test(u.hostname)) {
@@ -198,14 +208,18 @@ export async function rotateAgentKey(env) {
 }
 
 export async function watcherStatus(env, now = Date.now()) {
-  const st = await readState(env.DB, AGENT_STATE_KEY);
-  const configured = Boolean(String(env?.SR_AGENT_KEY || '').trim() || st.key);
-  const lastPollAt = st.lastPollAt || null;
+  const [agentSt, watcherSt] = await Promise.all([
+    readState(env.DB, AGENT_STATE_KEY),
+    readState(env.DB, WATCHER_STATE_KEY),
+  ]);
+  const configured = Boolean(String(env?.SR_AGENT_KEY || '').trim() || agentSt.key);
+  const lastPollAt = watcherSt.lastPollAt || agentSt.lastPollAt || null;
+  const lastActionAt = watcherSt.lastUsedAt || agentSt.lastUsedAt || null;
   const ageMs = lastPollAt ? now - Date.parse(lastPollAt) : null;
   return {
     configured,
     lastPollAt,
-    lastActionAt: st.lastUsedAt || null,
+    lastActionAt,
     connected: Boolean(lastPollAt && Number.isFinite(ageMs) && ageMs <= WATCHER_CONNECTED_MS),
   };
 }
@@ -226,12 +240,12 @@ export async function srAgentGate(env, request) {
     return Response.json({ ok: false, error: 'Invalid or missing agent key' }, { status: 401, headers: { 'Cache-Control': 'no-store' } });
   }
   const url = new URL(request.url);
-  await writeState(env.DB, AGENT_STATE_KEY, { lastUsedAt: new Date().toISOString(), lastPath: url.pathname });
+  await writeState(env.DB, WATCHER_STATE_KEY, { lastUsedAt: new Date().toISOString(), lastPath: url.pathname });
   return null;
 }
 
 export async function recordAgentPoll(DB) {
-  await writeState(DB, AGENT_STATE_KEY, { lastPollAt: new Date().toISOString() });
+  await writeState(DB, WATCHER_STATE_KEY, { lastPollAt: new Date().toISOString() });
 }
 
 // ─── Staff Operations ───────────────────────────────────────────────
@@ -333,6 +347,52 @@ export async function addNote(DB, requestId, { author, authorKind = 'staff', bod
   return formatNoteRow(note);
 }
 
+export async function updateRequestFromStaff(DB, id, { title, details, pageUrl, priority, by }) {
+  await ensureServiceRequestSchema(DB);
+  const numId = Number(id);
+  if (!Number.isInteger(numId) || numId < 1) throw Object.assign(new Error('Which request?'), { status: 400 });
+  const row = await DB.prepare('SELECT * FROM service_requests WHERE id = ?').bind(numId).first();
+  if (!row) throw Object.assign(new Error('That request does not exist.'), { status: 404 });
+  if (row.status !== 'submitted') {
+    throw Object.assign(new Error('Only waiting requests can be edited. Add a note instead.'), { status: 400 });
+  }
+  const cleanTitle = title !== undefined ? cleanText(title, 200) : row.title;
+  const cleanDetails = details !== undefined ? cleanText(details, 10000) : row.details;
+  if (cleanTitle.length < 3) throw Object.assign(new Error('Add a short title (at least 3 characters).'), { status: 400 });
+  if (cleanDetails.length < 5) throw Object.assign(new Error('Describe what you want changed or added.'), { status: 400 });
+  let normalizedPage = row.page_url || null;
+  if (pageUrl !== undefined) {
+    const rawPage = cleanText(pageUrl, 300);
+    normalizedPage = rawPage ? cleanPageUrl(rawPage) : null;
+    if (rawPage && !normalizedPage) {
+      throw Object.assign(new Error('Page path must start with / or be a sunshineonaranneyday.com link.'), { status: 400 });
+    }
+  }
+  const cleanPriority = priority !== undefined ? (priority === 'urgent' ? 'urgent' : 'normal') : row.priority;
+  const now = new Date().toISOString();
+
+  const updated = await DB.prepare(
+    `UPDATE service_requests
+     SET title = ?, details = ?, page_url = ?, priority = ?, updated_at = ?
+     WHERE id = ? AND status = 'submitted' RETURNING *`
+  ).bind(cleanTitle, cleanDetails, normalizedPage, cleanPriority, now, numId).first();
+  if (!updated) throw Object.assign(new Error('That request was already picked up. Add a note instead.'), { status: 409 });
+
+  const changed = [];
+  if (cleanTitle !== row.title) changed.push('title');
+  if (cleanDetails !== row.details) changed.push('details');
+  if ((normalizedPage || null) !== (row.page_url || null)) changed.push('page link');
+  if (cleanPriority !== row.priority) changed.push(`priority (${cleanPriority})`);
+  if (changed.length) {
+    await addNote(DB, numId, {
+      author: by || 'staff',
+      authorKind: 'system',
+      body: `Updated ${changed.join(', ')}.`,
+    });
+  }
+  return formatRequestRow(updated);
+}
+
 export async function cancelRequest(DB, id, { by, reason = '' }) {
   await ensureServiceRequestSchema(DB);
   const numId = Number(id);
@@ -340,6 +400,7 @@ export async function cancelRequest(DB, id, { by, reason = '' }) {
   const row = await DB.prepare('SELECT * FROM service_requests WHERE id = ?').bind(numId).first();
   if (!row) throw Object.assign(new Error('That request does not exist.'), { status: 404 });
   if (row.status === 'shipped') throw Object.assign(new Error('A live request cannot be cancelled.'), { status: 400 });
+  if (row.status === 'cancelled') return formatRequestRow(row);
   const now = new Date().toISOString();
   const updated = await DB.prepare(
     `UPDATE service_requests SET status = 'cancelled', updated_at = ? WHERE id = ? RETURNING *`
@@ -363,7 +424,10 @@ export async function reopenRequest(DB, id, { by }) {
   const now = new Date().toISOString();
   const updated = await DB.prepare(
     `UPDATE service_requests
-     SET status = 'submitted', branch = NULL, worktree = NULL, claimed_at = NULL, updated_at = ?
+     SET status = 'submitted', branch = NULL, worktree = NULL, deck_ask_id = NULL,
+         session_agent = NULL, pr_url = NULL, pr_number = NULL, summary = NULL,
+         checks = NULL, claimed_at = NULL, review_ready_at = NULL, pr_opened_at = NULL,
+         updated_at = ?
      WHERE id = ? RETURNING *`
   ).bind(now, numId).first();
   await addNote(DB, numId, { author: by || 'staff', authorKind: 'system', body: 'Reopened and returned to the queue.' });
@@ -390,12 +454,20 @@ export async function listAgentQueue(DB) {
   ]);
   const pending = (pendingRes.results || []).map(formatRequestRow);
   const active = (activeRes.results || []).map(formatRequestRow);
-  // Attach staff notes for pending requests so the agent starts with full context
-  for (const r of pending) {
-    const { results } = await DB.prepare(
-      'SELECT * FROM service_request_notes WHERE request_id = ? ORDER BY id ASC'
-    ).bind(r.id).all();
-    r.notes = (results || []).map(formatNoteRow);
+  // Attach staff notes for pending requests in one query so the agent starts with full context
+  if (pending.length) {
+    const placeholders = pending.map(() => '?').join(', ');
+    const { results: noteRows } = await DB.prepare(
+      `SELECT * FROM service_request_notes WHERE request_id IN (${placeholders}) ORDER BY id ASC`
+    ).bind(...pending.map((r) => r.id)).all();
+    const byReq = new Map();
+    for (const row of noteRows || []) {
+      const note = formatNoteRow(row);
+      const list = byReq.get(note.requestId) || [];
+      list.push(note);
+      byReq.set(note.requestId, list);
+    }
+    for (const r of pending) r.notes = byReq.get(r.id) || [];
   }
   return { pending, active };
 }
@@ -496,24 +568,27 @@ export async function updateRequestFromAgent(DB, id, patch = {}) {
     branch = b;
   }
 
-  const deckAskId = patch.deckAskId != null && Number.isInteger(Number(patch.deckAskId))
-    ? Number(patch.deckAskId)
-    : row.deck_ask_id;
+  const rawAsk = patch.deckAskId != null && String(patch.deckAskId).trim() !== '' ? Number(patch.deckAskId) : NaN;
+  const deckAskId = Number.isInteger(rawAsk) && rawAsk >= 1 ? rawAsk : row.deck_ask_id;
   const summary = patch.summary !== undefined ? cleanText(patch.summary, 4000) || null : row.summary;
   const checks = patch.checks !== undefined ? cleanText(patch.checks, 2000) || null : row.checks;
 
   const now = new Date().toISOString();
+  const returningToQueue = nextStatus === 'submitted' && row.status !== 'submitted';
+  const finalBranch = returningToQueue ? null : branch;
+  const finalWorktree = returningToQueue ? null : row.worktree;
+  const finalClaimedAt = returningToQueue ? null : row.claimed_at;
   const reviewReadyAt = nextStatus === 'ready_for_review' && !row.review_ready_at ? now : row.review_ready_at;
   const prOpenedAt = nextStatus === 'pr_opened' && !row.pr_opened_at ? now : row.pr_opened_at;
   const shippedAt = nextStatus === 'shipped' && !row.shipped_at ? now : row.shipped_at;
 
   const updated = await DB.prepare(
     `UPDATE service_requests
-     SET status = ?, branch = ?, deck_ask_id = ?, pr_url = ?, pr_number = ?,
+     SET status = ?, branch = ?, worktree = ?, claimed_at = ?, deck_ask_id = ?, pr_url = ?, pr_number = ?,
          summary = ?, checks = ?, review_ready_at = ?, pr_opened_at = ?, shipped_at = ?, updated_at = ?
      WHERE id = ? RETURNING *`
   ).bind(
-    nextStatus, branch, deckAskId, prUrl, prNumber,
+    nextStatus, finalBranch, finalWorktree, finalClaimedAt, deckAskId, prUrl, prNumber,
     summary, checks, reviewReadyAt, prOpenedAt, shippedAt, now, numId
   ).first();
 

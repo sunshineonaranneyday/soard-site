@@ -75,6 +75,8 @@ const hashId = () => {
   const m = String(location.hash || '').match(/^#requests\/(\d+)\b/);
   return m ? Number(m[1]) : null;
 };
+const isSafePagePath = (p) => typeof p === 'string' && p.startsWith('/') && !p.startsWith('//') && !p.startsWith('/\\');
+const isSafePrUrl = (u) => typeof u === 'string' && /^https:\/\/github\.com\/sunshineonaranneyday\/soard-site\/pull\/\d+$/i.test(u);
 
 const STYLES = `
   .sr-root { display: grid; gap: 1rem; }
@@ -162,6 +164,9 @@ const STYLES = `
     background: var(--tone-warn-bg); color: var(--tone-warn-fg); border: 1px solid var(--tone-warn-line);
     font-size: var(--fs-sm); line-height: 1.45;
   }
+  .sr-banner--muted {
+    background: var(--color-bg-secondary); color: var(--color-text-secondary); border-color: var(--color-border);
+  }
   .sr-detail-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 1rem; align-items: start; }
   .sr-body { white-space: pre-wrap; line-height: 1.6; font-size: var(--fs-sm); margin: 0.5rem 0 0; overflow-wrap: anywhere; }
   .sr-kv { display: grid; gap: 0.55rem; margin: 0.6rem 0 0; font-size: var(--fs-sm); }
@@ -228,48 +233,69 @@ function StatusChip({ status }) {
   return html`<span class=${`sr-chip sr-chip--${meta.tone}`}>${meta.label}</span>`;
 }
 
-function NewRequestDialog({ onClose, onCreated, addToast }) {
-  const [title, setTitle] = useState('');
-  const [pageUrl, setPageUrl] = useState('');
-  const [priority, setPriority] = useState('normal');
-  const [details, setDetails] = useState('');
+function RequestFormDialog({ initial = null, onClose, onSaved, addToast }) {
+  const editing = Boolean(initial?.id);
+  const [title, setTitle] = useState(initial?.title || '');
+  const [pageUrl, setPageUrl] = useState(initial?.pageUrl || '');
+  const [priority, setPriority] = useState(initial?.priority === 'urgent' ? 'urgent' : 'normal');
+  const [details, setDetails] = useState(initial?.details || '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const dialogRef = useRef(null);
   const titleRef = useRef(null);
-  const overlayClick = useDialog(dialogRef, () => { if (!busy) onClose(); });
+  useDialog(dialogRef, onClose, busy);
 
   useEffect(() => { titleRef.current?.focus(); }, []);
 
   const submit = async (e) => {
-    e.preventDefault();
+    e?.preventDefault?.();
+    if (busy) return;
     setError('');
     if (title.trim().length < 3) { setError('Add a short title (at least 3 characters).'); return; }
     if (details.trim().length < 5) { setError('Describe what you want changed or added.'); return; }
     setBusy(true);
     try {
-      const res = await apiPost({
-        action: 'create',
-        title: title.trim(),
-        details: details.trim(),
-        pageUrl: pageUrl.trim() || undefined,
-        priority,
-      });
-      window.dispatchEvent(new Event('soard-sr-changed'));
-      addToast?.(`Service Request #${res.request.id} submitted`, 'success');
-      onCreated(res.request);
+      const payload = editing
+        ? {
+            action: 'edit',
+            id: initial.id,
+            title: title.trim(),
+            details: details.trim(),
+            pageUrl: pageUrl.trim(),
+            priority,
+          }
+        : {
+            action: 'create',
+            title: title.trim(),
+            details: details.trim(),
+            pageUrl: pageUrl.trim() || undefined,
+            priority,
+          };
+      const res = await apiPost(payload);
+      window.dispatchEvent(new CustomEvent('soard-sr-changed', { detail: Number.isFinite(res.counts?.open) ? { value: res.counts.open } : undefined }));
+      addToast?.(editing ? `Service Request #${res.request.id} updated` : `Service Request #${res.request.id} submitted`, 'success');
+      onSaved(res);
     } catch (err) {
       setError(err.message);
       setBusy(false);
     }
   };
 
-  return html`<div class="modal-overlay kd-overlay" onClick=${overlayClick}>
-    <div class="modal kd-dialog" role="dialog" aria-modal="true" aria-labelledby="sr-new-title" ref=${dialogRef}>
+  const onKeySubmit = (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      submit();
+    }
+  };
+
+  return html`<div class="modal-overlay kd-overlay" onClick=${(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
+    <div class="modal kd-dialog" role="dialog" aria-modal="true" aria-labelledby="sr-new-title" tabindex="-1" ref=${dialogRef}>
       <div class="kd-dialog__head">
         <div class="kd-dialog__titles">
-          <h2 id="sr-new-title">New Service Request</h2>
-          <p class="kd-dialog__sub">An agent picks this up on a branch and holds it for human review before opening a PR.</p>
+          <h2 id="sr-new-title">${editing ? `Edit Service Request #${initial.id}` : 'New Service Request'}</h2>
+          <p class="kd-dialog__sub">${editing
+            ? 'Update the request details before a session picks it up.'
+            : 'An agent picks this up on a branch and holds it for human review before opening a PR.'}</p>
         </div>
         <button type="button" class="kd-x" aria-label="Close" disabled=${busy} onClick=${onClose}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
@@ -284,10 +310,11 @@ function NewRequestDialog({ onClose, onCreated, addToast }) {
           </div>
           <div class="sr-two">
             <div class="sr-field">
-              <label for="sr-page">Page or area (optional)</label>
+              <label for="sr-page">Page link or path (optional)</label>
               <input id="sr-page" type="text" maxLength=${300} value=${pageUrl}
-                placeholder="/events/gala/ or /admin/#kids"
+                placeholder="/events/gala/ or https://sunshineonaranneyday.com/..."
                 onInput=${(e) => setPageUrl(e.target.value)} />
+              <small>Start with / or paste a sunshineonaranneyday.com link.</small>
             </div>
             <div class="sr-field">
               <label for="sr-priority">Priority</label>
@@ -301,24 +328,25 @@ function NewRequestDialog({ onClose, onCreated, addToast }) {
             <label for="sr-details">What needs to change?</label>
             <textarea id="sr-details" required maxLength=${10000} value=${details}
               placeholder="Explain what should change, any exact wording or links to use, and how you will know it looks right."
-              onInput=${(e) => setDetails(e.target.value)} />
+              onInput=${(e) => setDetails(e.target.value)}
+              onKeyDown=${onKeySubmit} />
           </div>
         </div>
         <footer class="kd-dialog__foot">
           <button type="button" class="btn btn-ghost" disabled=${busy} onClick=${onClose}>Cancel</button>
-          <button type="submit" class="btn btn-primary" disabled=${busy}>${busy ? 'Submitting…' : 'Submit request'}</button>
+          <button type="submit" class="btn btn-primary" disabled=${busy}>${busy ? (editing ? 'Saving…' : 'Submitting…') : (editing ? 'Save changes' : 'Submit request')}</button>
         </footer>
       </form>
     </div>
   </div>`;
 }
 
-function WatcherSetupDialog({ watcher, onClose, addToast }) {
+function WatcherSetupDialog({ watcher, onClose, onConfigured, addToast }) {
   const [setup, setSetup] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const dialogRef = useRef(null);
-  const overlayClick = useDialog(dialogRef, () => { if (!busy) onClose(); });
+  useDialog(dialogRef, onClose, busy);
 
   const loadKey = async (rotate = false) => {
     if (rotate) {
@@ -335,6 +363,7 @@ function WatcherSetupDialog({ watcher, onClose, addToast }) {
     try {
       const res = await apiPost({ action: 'setup-key', rotate });
       setSetup(res);
+      onConfigured?.();
       if (rotate) addToast?.('Watcher key rotated', 'success');
     } catch (err) {
       setError(err.message);
@@ -353,8 +382,8 @@ function WatcherSetupDialog({ watcher, onClose, addToast }) {
     }
   };
 
-  return html`<div class="modal-overlay kd-overlay" onClick=${overlayClick}>
-    <div class="modal kd-dialog" role="dialog" aria-modal="true" aria-labelledby="sr-setup-title" ref=${dialogRef}>
+  return html`<div class="modal-overlay kd-overlay" onClick=${(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
+    <div class="modal kd-dialog" role="dialog" aria-modal="true" aria-labelledby="sr-setup-title" tabindex="-1" ref=${dialogRef}>
       <div class="kd-dialog__head">
         <div class="kd-dialog__titles">
           <h2 id="sr-setup-title">Herdr Deck watcher setup</h2>
@@ -371,7 +400,7 @@ function WatcherSetupDialog({ watcher, onClose, addToast }) {
       <div class="kd-dialog__body sr-form">
         ${error ? html`<div class="alert alert-error" role="alert">${error}</div>` : null}
         <p style="margin:0;font-size:var(--fs-sm);line-height:1.5;color:var(--color-text-secondary)">
-          The watcher runs on your Mac via Herdr Deck (<code>deck sr-poll</code>). It reads the secret key from macOS Keychain, never from a file in git.
+          The watcher runs on your Mac via Herdr Deck (<code>deck sr poll</code>). It reads the secret key from macOS Keychain, never from a file in git.
         </p>
         ${setup
           ? html`
@@ -386,9 +415,9 @@ function WatcherSetupDialog({ watcher, onClose, addToast }) {
                 </div>
               </div>
               <div class="sr-field">
-                <label>2. Install or refresh the watcher</label>
-                <div class="sr-code">cd ~/Developer/personal/herdr-deck && ./install.sh</div>
-                <small>Checks for new requests every 60 seconds and launches Gemini 4 Neon in Herdr.</small>
+                <label>2. Turn on the watcher and check its status</label>
+                <div class="sr-code">deck sr on && deck sr status</div>
+                <small>Checks for new requests every 60 seconds and launches Gemini 4 Neon in Herdr. If <code>deck sr</code> is not installed yet, run <code>cd ~/Developer/personal/herdr-deck && ./install.sh</code> first.</small>
               </div>`
           : html`
               <div>
@@ -404,23 +433,25 @@ function WatcherSetupDialog({ watcher, onClose, addToast }) {
   </div>`;
 }
 
-function RequestDetail({ id, onBack, addToast, onChanged }) {
+function RequestDetail({ id, watcher, onOpenSetup, onBack, addToast, onChanged }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [comment, setComment] = useState('');
   const [posting, setPosting] = useState(false);
+  const [mutating, setMutating] = useState(false);
+  const [editing, setEditing] = useState(false);
 
   const load = useCallback(async ({ silent = false } = {}) => {
-    if (!silent) setLoading(true);
-    setError('');
+    if (!silent) { setLoading(true); setError(''); }
     try {
       const res = await apiGet(`id=${encodeURIComponent(id)}`);
       setData(res);
+      setError('');
     } catch (err) {
-      setError(err.message);
+      if (!silent) setError(err.message);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [id]);
 
@@ -448,6 +479,7 @@ function RequestDetail({ id, onBack, addToast, onChanged }) {
   };
 
   const doCancel = async () => {
+    if (mutating) return;
     const ok = await ask({
       title: `Close Service Request #${id}?`,
       text: 'This stops the request from being picked up. You can reopen it later if needed.',
@@ -455,26 +487,33 @@ function RequestDetail({ id, onBack, addToast, onChanged }) {
       danger: true,
     });
     if (!ok) return;
+    setMutating(true);
     try {
       const res = await apiPost({ action: 'cancel', id });
       setData({ request: res.request, notes: res.notes });
-      window.dispatchEvent(new Event('soard-sr-changed'));
+      window.dispatchEvent(new CustomEvent('soard-sr-changed', { detail: Number.isFinite(res.counts?.open) ? { value: res.counts.open } : undefined }));
       addToast?.(`Request #${id} closed`, 'success');
       onChanged?.();
     } catch (err) {
       addToast?.(err.message, 'error');
+    } finally {
+      setMutating(false);
     }
   };
 
   const doReopen = async () => {
+    if (mutating) return;
+    setMutating(true);
     try {
       const res = await apiPost({ action: 'reopen', id });
       setData({ request: res.request, notes: res.notes });
-      window.dispatchEvent(new Event('soard-sr-changed'));
+      window.dispatchEvent(new CustomEvent('soard-sr-changed', { detail: Number.isFinite(res.counts?.open) ? { value: res.counts.open } : undefined }));
       addToast?.(`Request #${id} reopened`, 'success');
       onChanged?.();
     } catch (err) {
       addToast?.(err.message, 'error');
+    } finally {
+      setMutating(false);
     }
   };
 
@@ -511,13 +550,16 @@ function RequestDetail({ id, onBack, addToast, onChanged }) {
           <p class="sr-sub">Submitted by ${req.submittedName || who(req.submittedBy)} · ${when(req.createdAt)}</p>
         </div>
         <div class="sr-head-actions">
-          ${req.prUrl
+          ${isSafePrUrl(req.prUrl)
             ? html`<a class="btn btn-primary btn-sm" href=${req.prUrl} target="_blank" rel="noopener">Open PR #${req.prNumber || ''}</a>`
             : null}
+          ${req.status === 'submitted'
+            ? html`<button type="button" class="btn btn-ghost btn-sm" disabled=${mutating} onClick=${() => setEditing(true)}>Edit</button>`
+            : null}
           ${req.status === 'cancelled'
-            ? html`<button type="button" class="btn btn-ghost btn-sm" onClick=${doReopen}>Reopen</button>`
+            ? html`<button type="button" class="btn btn-ghost btn-sm" disabled=${mutating} onClick=${doReopen}>${mutating ? 'Reopening…' : 'Reopen'}</button>`
             : req.status !== 'shipped'
-              ? html`<button type="button" class="btn btn-ghost btn-sm" onClick=${doCancel}>Close request</button>`
+              ? html`<button type="button" class="btn btn-ghost btn-sm" disabled=${mutating} onClick=${doCancel}>${mutating ? 'Closing…' : 'Close request'}</button>`
               : null}
         </div>
       </div>
@@ -525,8 +567,8 @@ function RequestDetail({ id, onBack, addToast, onChanged }) {
       ${req.status !== 'cancelled'
         ? html`<div class="sr-steps" aria-label="Request progress">
             ${STEPS.map((label, idx) => {
-              const done = meta.step > idx;
-              const now = meta.step === idx;
+              const done = req.status === 'shipped' ? true : meta.step > idx;
+              const now = req.status !== 'shipped' && meta.step === idx;
               return html`<div key=${label} class=${`sr-step ${done ? 'is-done' : ''} ${now ? 'is-now' : ''}`}>
                 <span class="sr-step-dot" aria-hidden="true">${done ? '✓' : idx + 1}</span>
                 <span>${label}</span>
@@ -535,6 +577,15 @@ function RequestDetail({ id, onBack, addToast, onChanged }) {
           </div>`
         : null}
     </div>
+
+    ${req.status === 'submitted' && watcher && !watcher.connected
+      ? html`<div class="sr-banner sr-banner--muted" role="status">
+          <div><strong>Waiting for the Mac watcher:</strong> ${watcher.lastPollAt
+            ? `The Herdr Deck watcher last checked ${when(watcher.lastPollAt)}. It will pick this up once it is running.`
+            : 'The Herdr Deck watcher is not connected yet. Connect it to pick up queued requests automatically.'}</div>
+          ${onOpenSetup ? html`<button type="button" class="btn btn-ghost btn-sm" onClick=${onOpenSetup}>Watcher setup</button>` : null}
+        </div>`
+      : null}
 
     ${req.status === 'ready_for_review'
       ? html`<div class="sr-banner" role="status">
@@ -580,7 +631,8 @@ function RequestDetail({ id, onBack, addToast, onChanged }) {
             <textarea id="sr-note-input" rows="3" value=${comment} maxLength=${4000}
               placeholder="Add extra context or a follow-up note…"
               style="width:100%;padding:0.55rem 0.7rem;border:1px solid var(--color-border);border-radius:var(--radius-md);font:inherit;font-size:var(--fs-sm);background:var(--color-bg-card);color:var(--color-text)"
-              onInput=${(e) => setComment(e.target.value)} />
+              onInput=${(e) => setComment(e.target.value)}
+              onKeyDown=${(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && comment.trim() && !posting) sendComment(e); }} />
             <div style="display:flex;justify-content:flex-end">
               <button type="submit" class="btn btn-primary btn-sm" disabled=${posting || !comment.trim()}>${posting ? 'Posting…' : 'Add note'}</button>
             </div>
@@ -593,9 +645,11 @@ function RequestDetail({ id, onBack, addToast, onChanged }) {
         <dl class="sr-kv">
           <div>
             <dt>Page or area</dt>
-            <dd>${req.pageUrl
+            <dd>${isSafePagePath(req.pageUrl)
               ? html`<a href=${req.pageUrl} target="_blank" rel="noopener" class="sr-path">${req.pageUrl}</a>`
-              : html`<span style="color:var(--color-text-muted)">Not specified</span>`}</dd>
+              : req.pageUrl
+                ? html`<span class="sr-path">${req.pageUrl}</span>`
+                : html`<span style="color:var(--color-text-muted)">Not specified</span>`}</dd>
           </div>
           <div>
             <dt>Submitted by</dt>
@@ -614,7 +668,7 @@ function RequestDetail({ id, onBack, addToast, onChanged }) {
             : null}
           <div>
             <dt>Pull request</dt>
-            <dd>${req.prUrl
+            <dd>${isSafePrUrl(req.prUrl)
               ? html`<a href=${req.prUrl} target="_blank" rel="noopener">PR #${req.prNumber || 'view'}</a>`
               : html`<span style="color:var(--color-text-muted)">Held until human review</span>`}</dd>
           </div>
@@ -625,6 +679,14 @@ function RequestDetail({ id, onBack, addToast, onChanged }) {
         </dl>
       </div>
     </div>
+
+    ${editing
+      ? html`<${RequestFormDialog}
+          initial=${req}
+          addToast=${addToast}
+          onClose=${() => setEditing(false)}
+          onSaved=${(res) => { setEditing(false); setData({ request: res.request, notes: res.notes }); onChanged?.(); }} />`
+      : null}
   </div>`;
 }
 
@@ -641,44 +703,68 @@ export function ServiceRequestsArea({ addToast }) {
   const [showSetup, setShowSetup] = useState(false);
 
   const load = useCallback(async ({ silent = false } = {}) => {
-    if (!silent) setLoading(true);
-    setError('');
+    if (!silent) { setLoading(true); setError(''); }
     try {
       const res = await apiGet('list=1');
       setRequests(res.requests || []);
       setCounts(res.counts || {});
       setWatcher(res.watcher || null);
+      setError('');
     } catch (err) {
-      setError(err.message);
+      if (!silent) setError(err.message);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     load();
-    const timer = setInterval(() => { if (!document.hidden) load({ silent: true }); }, 30000);
-    return () => clearInterval(timer);
   }, [load]);
 
   useEffect(() => {
-    const onHash = () => setSelectedId(hashId());
-    window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
-  }, []);
+    if (selectedId) return undefined;
+    const timer = setInterval(() => { if (!document.hidden) load({ silent: true }); }, 30000);
+    return () => clearInterval(timer);
+  }, [load, selectedId]);
+
+  useEffect(() => {
+    const onAddress = () => setSelectedId(hashId());
+    const onNav = (e) => {
+      if (e.detail === 'requests') {
+        setSelectedId(null);
+        if (location.hash !== '#requests') history.replaceState(null, '', '#requests');
+        load({ silent: true });
+      }
+    };
+    window.addEventListener('popstate', onAddress);
+    window.addEventListener('hashchange', onAddress);
+    window.addEventListener('soard-nav', onNav);
+    return () => {
+      window.removeEventListener('popstate', onAddress);
+      window.removeEventListener('hashchange', onAddress);
+      window.removeEventListener('soard-nav', onNav);
+    };
+  }, [load]);
 
   const openDetail = (id) => {
     setSelectedId(id);
-    history.pushState(null, '', `#requests/${id}`);
+    const next = `#requests/${id}`;
+    if (location.hash !== next) history.pushState(null, '', next);
+    requestAnimationFrame(() => (document.querySelector('.main') || document.scrollingElement)?.scrollTo?.({ top: 0 }));
   };
   const closeDetail = () => {
     setSelectedId(null);
-    history.pushState(null, '', '#requests');
+    if (location.hash !== '#requests') history.pushState(null, '', '#requests');
     load({ silent: true });
   };
 
   const countFor = useCallback((key) => {
-    if (key === 'all') return requests.length;
+    if (key === 'all') {
+      if (Number.isFinite(counts.open)) {
+        return Number(counts.open) + Number(counts.shipped || 0) + Number(counts.cancelled || 0);
+      }
+      return requests.length;
+    }
     if (key === 'open') return Number(counts.open ?? requests.filter((r) => !['shipped', 'cancelled'].includes(r.status)).length);
     return Number(counts[key] ?? requests.filter((r) => r.status === key).length);
   }, [counts, requests]);
@@ -695,7 +781,23 @@ export function ServiceRequestsArea({ addToast }) {
   }, [requests, filter, search]);
 
   if (selectedId) {
-    return html`<${RequestDetail} id=${selectedId} onBack=${closeDetail} addToast=${addToast} onChanged=${() => load({ silent: true })} />`;
+    return html`<div>
+      <${RequestDetail}
+        key=${selectedId}
+        id=${selectedId}
+        watcher=${watcher}
+        onOpenSetup=${() => setShowSetup(true)}
+        onBack=${closeDetail}
+        addToast=${addToast}
+        onChanged=${() => load({ silent: true })} />
+      ${showSetup
+        ? html`<${WatcherSetupDialog}
+            watcher=${watcher}
+            addToast=${addToast}
+            onConfigured=${() => load({ silent: true })}
+            onClose=${() => setShowSetup(false)} />`
+        : null}
+    </div>`;
   }
 
   return html`<div class="sr-root">
@@ -778,16 +880,17 @@ export function ServiceRequestsArea({ addToast }) {
             </div>`}
 
     ${showNew
-      ? html`<${NewRequestDialog}
+      ? html`<${RequestFormDialog}
           addToast=${addToast}
           onClose=${() => setShowNew(false)}
-          onCreated=${(req) => { setShowNew(false); load({ silent: true }); openDetail(req.id); }} />`
+          onSaved=${(res) => { setShowNew(false); load({ silent: true }); openDetail(res.request.id); }} />`
       : null}
 
     ${showSetup
       ? html`<${WatcherSetupDialog}
           watcher=${watcher}
           addToast=${addToast}
+          onConfigured=${() => load({ silent: true })}
           onClose=${() => setShowSetup(false)} />`
       : null}
   </div>`;

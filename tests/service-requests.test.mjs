@@ -47,6 +47,7 @@ test('cleanPageUrl normalizes SOARD paths and rejects unsafe or off-site links',
   assert.equal(cleanPageUrl('sunshineonaranneyday.com/apply/'), '/apply/');
   assert.equal(cleanPageUrl('javascript:alert(1)'), null);
   assert.equal(cleanPageUrl('//evil.example/x'), null);
+  assert.equal(cleanPageUrl('/\\evil.example/x'), null);
   assert.equal(cleanPageUrl('https://evil.example/donate/'), null);
   assert.equal(cleanPageUrl(''), null);
 });
@@ -89,20 +90,40 @@ test('staff CRUD: create, list, count, detail, comment, cancel, reopen', async (
   assert.equal(countRes.open, 1);
   assert.equal(countRes.submitted, 1);
 
+  // Edit while submitted works and logs a system note; bad pageUrl rejected
+  const badEdit = await adminPost(adminCtx(env, 'POST', '/api/service-requests-admin', {
+    action: 'edit', id: 1, pageUrl: 'https://evil.example/x',
+  }));
+  assert.equal(badEdit.status, 400);
+
+  const editRes = await (await adminPost(adminCtx(env, 'POST', '/api/service-requests-admin', {
+    action: 'edit', id: 1, title: 'Add 2026 Gala sponsor logo & link', pageUrl: '/events/gala/?tier=gold', priority: 'normal',
+  }))).json();
+  assert.equal(editRes.ok, true);
+  assert.equal(editRes.request.title, 'Add 2026 Gala sponsor logo & link');
+  assert.equal(editRes.request.pageUrl, '/events/gala/?tier=gold');
+  assert.equal(editRes.request.priority, 'normal');
+  assert.ok(editRes.notes.some((n) => n.authorKind === 'system' && n.body.includes('Updated')));
+
   // Comment
   const noteRes = await (await adminPost(adminCtx(env, 'POST', '/api/service-requests-admin', {
     action: 'comment', id: 1, body: 'Logo SVG is in Google Drive under Gala 2026.',
   }))).json();
   assert.equal(noteRes.ok, true);
-  assert.equal(noteRes.notes.length, 1);
-  assert.equal(noteRes.notes[0].authorKind, 'staff');
+  assert.equal(noteRes.notes.length, 2);
+  assert.equal(noteRes.notes[1].authorKind, 'staff');
 
-  // Cancel & reopen
+  // Cancel is idempotent (second cancel does not add a duplicate note)
   const cancelRes = await (await adminPost(adminCtx(env, 'POST', '/api/service-requests-admin', {
     action: 'cancel', id: 1, reason: 'Waiting on final logo',
   }))).json();
   assert.equal(cancelRes.request.status, 'cancelled');
   assert.equal(cancelRes.counts.open, 0);
+  const notesAfterFirstCancel = cancelRes.notes.length;
+  const cancelAgain = await (await adminPost(adminCtx(env, 'POST', '/api/service-requests-admin', {
+    action: 'cancel', id: 1, reason: 'Duplicate click',
+  }))).json();
+  assert.equal(cancelAgain.notes.length, notesAfterFirstCancel);
 
   const reopenRes = await (await adminPost(adminCtx(env, 'POST', '/api/service-requests-admin', {
     action: 'reopen', id: 1,
@@ -161,6 +182,12 @@ test('agent auth, atomic claim, release, review gate, PR URL check, and shipped 
   }));
   assert.equal(claim2.status, 409);
 
+  // Once claimed (in_progress), staff edit is rejected
+  const editLocked = await adminPost(adminCtx(env, 'POST', '/api/service-requests-admin', {
+    action: 'edit', id: 2, title: 'Cannot edit while in progress',
+  }));
+  assert.equal(editLocked.status, 400);
+
   // Release puts it back in queue, then re-claim works
   const rel = await (await agentPost(agentCtx(env, 'POST', keyRes.key, {
     action: 'release', id: 2, reason: 'Launch failed',
@@ -185,6 +212,12 @@ test('agent auth, atomic claim, release, review gate, PR URL check, and shipped 
   assert.equal(ready.request.deckAskId, 812);
   assert.ok(ready.request.reviewReadyAt);
 
+  // Empty string or zero deckAskId keeps the existing value
+  const keepAsk = await (await agentPost(agentCtx(env, 'POST', keyRes.key, {
+    action: 'update', id: 2, deckAskId: '', note: 'Checking mobile spacing',
+  }))).json();
+  assert.equal(keepAsk.request.deckAskId, 812);
+
   // Arbitrary PR URL rejected
   const badPr = await agentPost(agentCtx(env, 'POST', keyRes.key, {
     action: 'update', id: 2, status: 'pr_opened', prUrl: 'https://evil.example/pull/1',
@@ -205,13 +238,47 @@ test('agent auth, atomic claim, release, review gate, PR URL check, and shipped 
   assert.equal(shipRes.request.status, 'shipped');
   assert.ok(shipRes.request.shippedAt);
 
-  // Rotating key invalidates old key immediately
+  // Agent returning an in_progress request to submitted via update clears branch/claimedAt
+  await agentPost(agentCtx(env, 'POST', keyRes.key, { action: 'claim', id: 1, branch: 'sr-1-return-test' }));
+  const retRes = await (await agentPost(agentCtx(env, 'POST', keyRes.key, {
+    action: 'update', id: 1, status: 'submitted',
+  }))).json();
+  assert.equal(retRes.request.status, 'submitted');
+  assert.equal(retRes.request.branch, null);
+  assert.equal(retRes.request.claimedAt, null);
+
+  // Cancelling a pr_opened request and reopening clears stale PR/review/summary fields
+  await adminPost(adminCtx(env, 'POST', '/api/service-requests-admin', {
+    action: 'create', title: 'Reopen lifecycle check', details: 'Check reopening clears old PR metadata.',
+  }));
+  await agentPost(agentCtx(env, 'POST', keyRes.key, { action: 'claim', id: 3, branch: 'sr-3-reopen-check' }));
+  await agentPost(agentCtx(env, 'POST', keyRes.key, {
+    action: 'update', id: 3, status: 'pr_opened',
+    summary: 'Old attempt', checks: 'Old checks', deckAskId: 901,
+    prUrl: 'https://github.com/sunshineonaranneyday/soard-site/pull/99',
+  }));
+  await adminPost(adminCtx(env, 'POST', '/api/service-requests-admin', { action: 'cancel', id: 3 }));
+  const reopened3 = await (await adminPost(adminCtx(env, 'POST', '/api/service-requests-admin', { action: 'reopen', id: 3 }))).json();
+  assert.equal(reopened3.request.status, 'submitted');
+  assert.equal(reopened3.request.branch, null);
+  assert.equal(reopened3.request.prUrl, null);
+  assert.equal(reopened3.request.prNumber, null);
+  assert.equal(reopened3.request.summary, null);
+  assert.equal(reopened3.request.checks, null);
+  assert.equal(reopened3.request.deckAskId, null);
+  assert.equal(reopened3.request.sessionAgent, null);
+  assert.equal(reopened3.request.reviewReadyAt, null);
+  assert.equal(reopened3.request.prOpenedAt, null);
+
+  // Rotating key invalidates old key immediately and preserves watcher state separately
   const rotRes = await (await adminPost(adminCtx(env, 'POST', '/api/service-requests-admin', {
     action: 'setup-key', rotate: true,
   }))).json();
   assert.notEqual(rotRes.key, keyRes.key);
   assert.equal((await agentGet(agentCtx(env, 'GET', keyRes.key))).status, 401);
   assert.equal((await agentGet(agentCtx(env, 'GET', rotRes.key))).status, 200);
+  const afterRot = await (await adminGet(adminCtx(env, 'GET', '/api/service-requests-admin?list=1'))).json();
+  assert.equal(afterRot.watcher.connected, true);
 });
 
 test('middleware protects service-requests-admin and lets service-requests-agent reach its key gate', async () => {
