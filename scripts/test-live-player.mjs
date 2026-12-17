@@ -1656,8 +1656,11 @@ try {
       const box = (n) => { const r = n?.getBoundingClientRect(); return r ? { y: Math.round(r.top), b: Math.round(r.bottom), x: Math.round(r.left), r: Math.round(r.right), h: Math.round(r.height) } : null; };
       const t1 = row ? getComputedStyle(row).transform : '';
       await new Promise((res) => setTimeout(res, 600));
+      const spot = el?.hasAttribute('data-spot');
+      const spotImg = spot ? el?.querySelector('.lpb-slide[data-on] img') : null;
       return {
         chips: el?.querySelectorAll('.lpb-chip').length || 0, shown: !!el && !el.hidden && el.getBoundingClientRect().height > 0,
+        spot, spotShown: !!spotImg && spotImg.getBoundingClientRect().height > 0,
         moving: !!row && getComputedStyle(row).transform !== t1, read: el?.querySelectorAll('img[alt]:not([alt=""])').length || 0,
         band: box(el), bar: box(document.querySelector('[data-s="bar"]')), pic: box(document.querySelector('.stage__picture')), stage: box(document.querySelector('[data-stage]')), vh: innerHeight,
         col: (() => { const c = document.querySelector('.lsp'); return c && !c.hidden && c.getBoundingClientRect().height > 0 ? { ...box(c), logos: c.querySelectorAll('.lsp-card img').length, under: getComputedStyle(el.parentElement).visibility } : null; })(),
@@ -1671,7 +1674,7 @@ try {
       ok(band.col.logos > 0 && band.col.y >= 0 && band.col.b <= band.vh && band.col.under === 'hidden', `${name}: the partners in their column beside the video, on screen, the band under it put away (${band.col.logos} logos, column ${band.col.y}-${band.col.b} of ${band.vh})`);
       continue;
     }
-    ok(band.shown && band.moving, `${name}: the partners scroll under the video (${band.chips} logos in the row, ${band.read} read out)`);
+    ok(band.shown && (band.spot ? band.spotShown : band.moving), `${name}: the partners show under the video (${band.spot ? 'spotlight' : `${band.chips} logos scrolling`})`);
     ok(band.band.y >= band.bar.b && band.band.y >= band.pic.b && band.band.b <= band.vh, `${name}: under the bar, on screen with the video, never on it (band ${band.band.y}-${band.band.b}, bar to ${band.bar.b}, screen ${band.vh})`);
     ok(band.band.x >= band.stage.x - 1 && band.band.r <= band.stage.r + 1, `${name}: as wide as the video and what's beside it`);
     if (name === 'phone') ok(!!band.col && band.col.logos > 0, 'phone: full tiered sponsors card below the hero');

@@ -890,6 +890,7 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
   import { createGive } from '../../utils/live-give';
   import { createLiveDesign } from '../../utils/live-design';
   import { sponsorShow } from '../../utils/live-sponsors-show';
+  import { partnerSpotlight } from '../../utils/live-partners-spotlight';
   import { openShareSheet } from '../../utils/share-sheet';
   import { cfRaw } from '../../utils/cf-image';
   import { readUpcoming, loadSignup, inviteData, inviteLinks, scheduleOnPage, type UpcomingReveal } from '../../utils/reveals-client';
@@ -958,8 +959,10 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
     });
     const theaterWide = matchMedia('(min-width: 1200px)');
     const sponsorsEl = hero.querySelector<HTMLElement>('[data-live-sponsors]');
+    const sponsorsScrim = hero.querySelector<HTMLElement>('[data-lsp-scrim]');
     let shownKidNow = '';
-    const sponsorsShow = sponsorsEl ? sponsorShow(sponsorsEl, { onDrop: () => drawBand(shownKidNow) }) : null;
+    let spotlight: ReturnType<typeof partnerSpotlight> | null = null;
+    const sponsorsShow = sponsorsEl ? sponsorShow(sponsorsEl, { onDrop: () => { drawBand(shownKidNow); spotlight?.refresh(); } }) : null;
     function drawBand(kidSlug: string) {
       shownKidNow = kidSlug;
       const on = !!band && !!kidSlug && band.dataset.kid === kidSlug && bandHas();
@@ -969,27 +972,9 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
       const sponsorsOn = !!(sponsorsEl && kidSlug && sponsorsEl.dataset.kid === kidSlug && sponsorsEl.querySelector('.lsp-card'));
       setHidden(sponsorsEl, !sponsorsOn);
       if (sponsorsOn) sponsorsShow?.relayout();
+      spotlight?.refresh();
     }
     document.fonts?.ready.then(() => { if (alive) sponsorsShow?.relayout(); });
-
-    // Tapping "See all" or the scrolling logo strip on a phone/tablet glides straight to the full tiered sponsors card
-    // (the live video docks automatically into the corner mini-player as it scrolls out of view). Ignore horizontal drags
-    // when reduced motion lets the strip scroll by hand.
-    const jumpToSponsors = (e: Event) => {
-      if (theaterWide.matches || !sponsorsEl || sponsorsEl.hidden) return;
-      e.preventDefault();
-      const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
-      sponsorsEl.scrollIntoView({ behavior: behavior as ScrollBehavior, block: 'start' });
-    };
-    let bandDown: { x: number; y: number } | null = null;
-    band?.addEventListener('pointerdown', (e) => { bandDown = { x: e.clientX, y: e.clientY }; }, { passive: true });
-    band?.addEventListener('click', (e) => {
-      const t = e.target as Element;
-      if (t.closest?.('[data-lpb-all]')) { jumpToSponsors(e); return; }
-      if (!t.closest?.('.lpb-window')) return;
-      if (bandDown && (Math.abs(e.clientX - bandDown.x) > 10 || Math.abs(e.clientY - bandDown.y) > 10)) return;
-      jumpToSponsors(e);
-    });
 
     // ── The messages in the Theater: the newest two under the room until someone opens them ──
     // (LiveMessages: a message, "See all" or "Write to the family"; a tap on any brings the card to the right column in the
@@ -1134,10 +1119,107 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
       // During the watch party the form opens beside the video; otherwise the link goes to /donate/
       if (!give || !stage.party) { client.beacon('click_donate', { where }); return; }
       e.preventDefault();
+      closeSponsors();
       give.open(where);
     };
     q('cta-donate')?.addEventListener('click', giveFrom('hero'));
     bq('cta-donate-side')?.addEventListener('click', giveFrom('side'));
+
+    // ── Mobile/tablet vendor spotlight & pinned-video tiered sponsor sheet ──
+    // During the watch party on phones/tablets (< 1200px), tapping the spotlight card or "All N ›" lifts the
+    // tiered sponsors into a rounded bottom sheet directly below the pinned live video (never covered by the video).
+    // Before the watch party it scrolls smoothly down to the inline tiered sponsors card.
+    let sponsorsOpen = false;
+    let sponsorsPrevFocus: HTMLElement | null = null;
+    let sponsorsInerted: HTMLElement[] = [];
+    const setSponsorsInert = (on: boolean) => {
+      for (const el of sponsorsInerted) el.inert = false;
+      sponsorsInerted = [];
+      if (!on || !sponsorsEl) return;
+      const kept = [sponsorsEl, sponsorsScrim, stageEl].filter((e): e is HTMLElement => !!e);
+      const onPath = new Set<Element>();
+      for (const k of kept) for (let e: Element | null = k; e && e !== document.body; e = e.parentElement) onPath.add(e);
+      for (const e of onPath) {
+        for (const sib of e.parentElement ? [...e.parentElement.children] : []) {
+          if (onPath.has(sib) || !(sib instanceof HTMLElement) || sib.inert || sib.tagName === 'SCRIPT' || sib.tagName === 'STYLE') continue;
+          sib.inert = true;
+          sponsorsInerted.push(sib);
+        }
+      }
+    };
+    const ensureSheetBar = () => {
+      if (!sponsorsEl) return null;
+      let bar = sponsorsEl.querySelector<HTMLElement>('.lsp-bar');
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.className = 'lsp-bar';
+        bar.innerHTML = '<span class="lsp-grab" aria-hidden="true"></span><div class="lsp-bar-row"><div><h2 class="lsp-bar-title">Who built this room</h2><p class="lsp-bar-sub" data-lsp-sub></p></div><button class="lsp-close" type="button" data-lsp-close aria-label="Close sponsors"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div>';
+        bar.querySelector('[data-lsp-close]')?.addEventListener('click', () => closeSponsors());
+        sponsorsEl.prepend(bar);
+      }
+      const total = sponsorsEl.querySelectorAll('.lsp-card').length;
+      const sub = bar.querySelector<HTMLElement>('[data-lsp-sub]');
+      if (sub) sub.textContent = total === 1 ? '1 sponsor made this room possible' : `${total} sponsors and partners made this room possible`;
+      return bar;
+    };
+    function openSponsors() {
+      if (theaterWide.matches || !sponsorsEl || sponsorsEl.hidden) return;
+      if (!stage.party) {
+        const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+        sponsorsEl.scrollIntoView({ behavior: behavior as ScrollBehavior, block: 'start' });
+        return;
+      }
+      if (sponsorsOpen) return;
+      give?.close();
+      sponsorsPrevFocus = document.activeElement as HTMLElement | null;
+      const bar = ensureSheetBar();
+      sponsorsEl.scrollTop = 0;
+      sponsorsOpen = true;
+      hero.setAttribute('data-sponsors-open', '');
+      setSponsorsInert(true);
+      stage.pin(true, 'sponsors');
+      spotlight?.setPaused(true);
+      sponsorsShow?.relayout();
+      bar?.querySelector<HTMLElement>('[data-lsp-close]')?.focus({ preventScroll: true });
+    }
+    function closeSponsors() {
+      if (!sponsorsOpen) return;
+      sponsorsOpen = false;
+      hero.removeAttribute('data-sponsors-open');
+      setSponsorsInert(false);
+      stage.pin(false);
+      spotlight?.setPaused(false);
+      sponsorsPrevFocus?.focus({ preventScroll: true });
+      sponsorsPrevFocus = null;
+    }
+    sponsorsScrim?.addEventListener('click', closeSponsors);
+    const onSponsorsKey = (e: KeyboardEvent) => { if (sponsorsOpen && e.key === 'Escape') closeSponsors(); };
+    document.addEventListener('keydown', onSponsorsKey);
+    const onPinnedVideoTap = (e: Event) => {
+      if (!sponsorsOpen) return;
+      const t = e.target as Element;
+      if (!t.closest?.('.stage__picture.is-pinned')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeSponsors();
+    };
+    stageEl.addEventListener('click', onPinnedVideoTap, true);
+    const onTheaterWide = () => { if (theaterWide.matches) closeSponsors(); };
+    theaterWide.addEventListener?.('change', onTheaterWide);
+
+    if (band) spotlight = partnerSpotlight(band, sponsorsEl, { onOpen: openSponsors });
+    // Tablet / non-spotlight strip click (mobile spotlight handles its own tap & swipe inside partnerSpotlight)
+    let bandDown: { x: number; y: number } | null = null;
+    band?.addEventListener('pointerdown', (e) => { bandDown = { x: e.clientX, y: e.clientY }; }, { passive: true });
+    band?.addEventListener('click', (e) => {
+      if (band.hasAttribute('data-spot')) return;
+      const t = e.target as Element;
+      if (t.closest?.('[data-lpb-all]')) { e.preventDefault(); openSponsors(); return; }
+      if (!t.closest?.('.lpb-window')) return;
+      if (bandDown && (Math.abs(e.clientX - bandDown.x) > 10 || Math.abs(e.clientY - bandDown.y) > 10)) return;
+      e.preventDefault();
+      openSponsors();
+    });
 
     // ── Two hero buttons at most (HERO_CTAS) ────────────────────────
     // Each button still says on its own whether it applies (hidden); this picks the first two that do for the moment
@@ -1523,7 +1605,7 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
         waiting: waiting ? watchWords({ view: 'upcoming', scheduledAt: s.scheduledAt || null, pageKid, upcoming }) : null,
       });
       messages?.update({ active: forThisKid && !!s.id && view !== 'idle', broadcastId: s.id, kidName: s.kidName, party, archive });
-      if (!party) give?.close();
+      if (!party) { give?.close(); closeSponsors(); }
 
       // The reminder block, by the rules the server drew it with (remindParts, remindWords: live-hero-text.ts)
       const parts = remindParts({
@@ -1922,6 +2004,11 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
       ctaWatch?.disconnect();
       actWatch.disconnect();
       clearTimeout(spotTimer);
+      closeSponsors();
+      spotlight?.destroy();
+      document.removeEventListener('keydown', onSponsorsKey);
+      stageEl.removeEventListener('click', onPinnedVideoTap, true);
+      theaterWide.removeEventListener?.('change', onTheaterWide);
       sponsorsShow?.destroy();
       design?.destroy();
       for (const i of scopeInputs) i.removeEventListener('change', onScope);

@@ -42,5 +42,5 @@ export function partnersBandInner(partners: PartnerLogo[]): string {
   const chip = (p: PartnerLogo, read: boolean) =>
     `<li class="lpb-chip"${read ? '' : ' aria-hidden="true"'}><img src="${esc(cfRaw(p.url, LOGO_ASK))}" alt="${read ? esc(p.name) : ''}" loading="eager" fetchpriority="low" decoding="async" data-lpb-logo /></li>`;
   const chips = [...row, ...row].map((p, i) => chip(p, i < partners.length)).join('');
-  return `<div class="lpb-head"><p class="lpb-label"><span>Built with</span> <span>help from</span></p><a class="lpb-all" href="#live-sponsors" data-lpb-all>See all${CHEVRON}</a></div><div class="lpb-window"><ul class="lpb-row" style="--lpb-n:${row.length}" aria-label="Partners who built this room">${chips}</ul></div>`;
+  return `<div class="lpb-head"><p class="lpb-label"><span>Built with</span> <span>help from</span></p><a class="lpb-all" href="#live-sponsors" data-lpb-all><span data-lpb-all-text>See all</span>${CHEVRON}</a></div><div class="lpb-window"><ul class="lpb-row" style="--lpb-n:${row.length}" aria-label="Partners who built this room">${chips}</ul></div>`;
 }
