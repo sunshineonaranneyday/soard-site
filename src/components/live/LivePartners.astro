@@ -22,19 +22,41 @@ const { kid, inner } = Astro.props;
   .hero { --lpb-h: 60px; }
   .lpb { display: flex; align-items: center; gap: 14px; height: var(--lpb-h); min-width: 0; text-align: left; }
   .lpb[hidden] { display: none; }
-  /* Two lines, "Built with" / "help from", each whole: as wide as its words in any browser's font (a fixed width broke it
-     into four in Safari on an iPad), and left-aligned where the page around it is centred (phones, tablets) */
+  /* Two lines on tablets and laptops ("Built with" / "help from"), one top bar with "See all" on phones (below) */
+  .lpb-head { display: contents; }
   .lpb-label {
-    flex: none; margin: 0; font-size: 10.5px; font-weight: 800; letter-spacing: 0.12em; line-height: 1.35;
+    order: 1; flex: none; margin: 0; font-size: 10.5px; font-weight: 800; letter-spacing: 0.12em; line-height: 1.35;
     text-transform: uppercase; color: var(--c-text-muted);
   }
   .lpb-label span { display: block; white-space: nowrap; }
+  /* "All N ›" pill: opens the pinned-video tiered sponsor sheet during watch party, or scrolls to #live-sponsors
+     before the reveal (hidden on desktop Theater and whenever the build has no tiered sponsor card) */
+  .lpb-all {
+    display: none; order: 3; flex: none; position: relative; align-items: center; gap: 2px; min-height: 0;
+    padding: 4px 8px 4px 10px; border-radius: 999px; background: #F4F1E8;
+    font-size: 11.5px; font-weight: 700; line-height: 1; color: var(--c-dark); text-decoration: none; white-space: nowrap;
+    transition: background-color var(--m-quick) var(--m-fade);
+  }
+  .lpb-all::before { content: ''; position: absolute; inset: -10px -6px; }
+  .lpb-all svg { width: 12px; height: 12px; transition: transform var(--m-quick) var(--m-move); }
+  .lpb-all:focus-visible { outline: 2px solid var(--c-dark); outline-offset: 2px; }
+  @media (hover: hover) {
+    .lpb-all:hover { background: #EAE5D8; }
+    .lpb-all:hover svg { transform: translateX(2px); }
+  }
+  /* Spotlight-only parts stay hidden on tablets and desktops */
+  .lpb-tier, .lpb-prog, .lpb-spot { display: none; }
+  .lpb-right { display: contents; }
+  @media (max-width: 1199px) {
+    .hero:has(.lsp:not([hidden])) .lpb-all { display: inline-flex; }
+    .hero:has(.lsp:not([hidden])) .lpb-window { cursor: pointer; }
+  }
   /* Width 0, grown into the room left: the long row inside never widens the band, the frame or the column it sits in.
      The window is the one white strip, and the logos slide in and out under its clean edges, as a ticker's do (a card
      of their own each, they were sliced through at both ends, which read as broken) */
   .lpb-window {
-    flex: 1 1 0; width: 0; min-width: 0; height: 46px; overflow: hidden; display: flex; align-items: center;
-    background: #fff; border: 1px solid var(--c-border); border-radius: 12px; padding: 0 4px;
+    order: 2; flex: 1 1 0; width: 0; min-width: 0; height: calc(var(--lpb-h) - 6px); overflow: hidden; display: flex; align-items: center;
+    background: #fff; border: 1px solid var(--c-border); border-radius: 12px; padding: 0 4px; box-sizing: border-box;
   }
   .lpb-row {
     --lpb-gap: 4px;
@@ -45,35 +67,100 @@ const { kid, inner } = Astro.props;
   @keyframes lpb-scroll { to { transform: translateX(calc(-50% - var(--lpb-gap) / 2)); } }
   .lpb:hover .lpb-row, .lpb:focus-within .lpb-row { animation-play-state: paused; }
   .lpb-chip {
-    --logo-h: 30px;
-    flex: none; height: 100%; min-width: 84px; padding: 6px 16px; box-sizing: border-box;
+    --logo-h: calc(var(--lpb-h) - 22px);
+    flex: none; height: 100%; min-width: 84px; padding: 8px 18px; box-sizing: border-box;
     display: flex; align-items: center; justify-content: center;
   }
-  .lpb-chip img { display: block; max-height: var(--logo-h); max-width: 150px; width: auto; height: auto; object-fit: contain; }
-  /* Every logo the same area, whatever its shape (as the starting-soon screen sized them): at one height for all, a
-     5-wide-to-1-tall logo was seven times the size of a 0.6-to-1 one. --r (width ÷ height) is set once it loads */
-  .lpb-chip img[style*='--r'] { height: min(var(--logo-h), calc(var(--logo-h) * 1.118 / sqrt(var(--r)))); }
-  /* A tablet, or a computer outside the Theater (Peter, Nov 20 2026: "how can we better display and showcase these logos
-     on larger ipad and desktop? they are still too small to actually see"): the same band at the same height, so the
-     video's size doesn't change (LiveStage's --under), its strip all of it but a sliver, and every logo as big as the
-     strip allows, its own shape kept, as the Theater's column has them (LiveSponsors). Evened out by area, a long
-     wordmark was 11px tall here. Phones keep theirs (below) */
-  @media (min-width: 769px) {
-    .lpb-window { height: calc(var(--lpb-h) - 6px); }
-    .lpb-chip { --logo-h: calc(var(--lpb-h) - 22px); padding: 8px 18px; }
-    .lpb-chip img { max-width: 230px; }
-    .lpb-chip img[style*='--r'] { height: min(var(--logo-h), calc(var(--logo-h) * 1.06 / pow(var(--r), 0.12))); }
-  }
+  .lpb-chip img { display: block; max-height: var(--logo-h); max-width: 230px; width: auto; height: auto; object-fit: contain; }
+  /* Every logo as big as the strip allows, its own shape kept (as the Theater's column has them, LiveSponsors):
+     evened out by area (1 / sqrt(r)), wide wordmarks shrank to 11-15px tall on phones and tablets alike. --r is
+     width ÷ height, set once it loads */
+  .lpb-chip img[style*='--r'] { height: min(var(--logo-h), calc(var(--logo-h) * 1.06 / pow(var(--r), 0.12))); }
+
+  /* Phones: unified 88px showcase card matching the latest-message card's craft (16px radius, white surface).
+     When tiered sponsors are present (data-spot), displays whole, unclipped 42-44px logos with their active tier
+     badge, filling progress bar, and "All N ›" pill to open the pinned-video bottom sheet. Falls back cleanly to
+     a full-width scrolling strip before JS runs or when a build has only raw partnerLogos. */
   @media (max-width: 768px) {
-    .hero { --lpb-h: 52px; }
-    .lpb { gap: 10px; }
-    .lpb-label { font-size: 9.5px; letter-spacing: 0.1em; }
-    .lpb-window { height: 40px; border-radius: 10px; }
-    .lpb-chip { --logo-h: 26px; min-width: 72px; padding: 5px 12px; }
-    .lpb-chip img { max-width: 120px; }
+    .hero { --lpb-h: 88px; }
+    .lpb {
+      flex-direction: column; align-items: stretch; gap: 0; box-sizing: border-box;
+      background: #fff; border: 1px solid var(--c-border); border-radius: 16px; overflow: hidden;
+      box-shadow: 0 2px 10px rgba(30, 31, 37, 0.04);
+    }
+    .lpb-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none;
+      height: 27px; padding: 0 7px 0 12px; box-sizing: border-box;
+      border-bottom: 1px solid rgba(223, 218, 205, 0.65);
+    }
+    .lpb-label { display: flex; gap: 0.35em; font-size: 10px; letter-spacing: 0.11em; line-height: 1; }
+    .lpb-label span { display: inline; }
+    .lpb-right { display: flex; align-items: center; gap: 8px; flex: none; }
+    .lpb-all { padding: 3px 7px 3px 9px; font-size: 11px; }
+    .lpb-all::before { inset: -8px -6px -14px -8px; }
+    .lpb-window {
+      width: 100%; height: 59px; flex: 1 1 0; border: 0; border-radius: 0; background: transparent; padding: 0 4px;
+    }
+    .lpb-chip { --logo-h: 40px; min-width: 84px; padding: 6px 16px; }
+    .lpb-chip img { max-width: 210px; }
+
+    /* Active tiered spotlight card (data-spot set by live-partners-spotlight.ts) */
+    .lpb[data-spot] { cursor: pointer; touch-action: pan-y; }
+    .lpb[data-spot] .lpb-label,
+    .lpb[data-spot] .lpb-window { display: none; }
+    .lpb[data-spot] .lpb-tier {
+      display: inline-flex; align-items: center; gap: 6px; margin: 0; min-width: 0;
+      font-size: 10px; font-weight: 800; letter-spacing: 0.11em; line-height: 1; text-transform: uppercase;
+      color: var(--c-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .lpb[data-spot] .lpb-tier[data-tier='room'] { color: var(--c-dark); }
+    .lpb[data-spot] .lpb-tier-dot { display: none; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--c-yellow); box-shadow: 0 0 0 2px rgba(255, 218, 36, 0.35); }
+    .lpb[data-spot] .lpb-tier[data-tier='room'] .lpb-tier-dot { display: inline-block; }
+    .lpb[data-spot] .lpb-prog {
+      display: block; position: relative; width: 26px; height: 3px; border-radius: 3px; background: #E5E0D4; overflow: hidden;
+    }
+    .lpb[data-spot] .lpb-prog[hidden] { display: none; }
+    .lpb[data-spot] .lpb-prog > i {
+      display: block; width: 100%; height: 100%; border-radius: inherit; background: var(--c-dark);
+      transform: scaleX(0); transform-origin: left center;
+    }
+    .lpb[data-spot] .lpb-prog > i[data-run] { animation: lpbFill var(--spot-ms, 4200ms) linear forwards; }
+    .lpb[data-spot]:is(:has(:focus-visible), [data-spot-paused]) .lpb-prog > i[data-run] { animation-play-state: paused; }
+    @media (hover: hover) { .lpb[data-spot]:hover .lpb-prog > i[data-run] { animation-play-state: paused; } }
+    @keyframes lpbFill { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+
+    .lpb[data-spot] .lpb-spot {
+      display: block; position: relative; flex: 1 1 0; min-height: 0; width: 100%;
+      overflow: hidden; box-sizing: border-box;
+    }
+    .lpb-slide {
+      position: absolute; inset: 5px 8px; display: grid; gap: 6px; align-items: stretch;
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .lpb-slide[data-n='2'] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .lpb-slide:not([data-on]):not([data-out]) { opacity: 0; pointer-events: none; }
+    .lpb-slide[data-on]:not([data-calm]) { animation: lpbSlideIn 360ms var(--m-move) 130ms both; }
+    .lpb-slide[data-out] { pointer-events: none; animation: lpbSlideOut 170ms var(--m-move) both; }
+    @keyframes lpbSlideIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+    @keyframes lpbSlideOut { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-7px); } }
+
+    .lpb-cell {
+      --logo-h: 42px;
+      display: flex; align-items: center; justify-content: center; min-width: 0; height: 100%;
+      padding: 4px 12px; box-sizing: border-box; border-radius: 10px; background: #F8F7F2;
+    }
+    .lpb-slide[data-n='1'] .lpb-cell { padding-inline: 18px; }
+    .lpb-cell img {
+      display: block; max-width: 100%; max-height: var(--logo-h); width: auto; height: auto;
+      object-fit: contain; mix-blend-mode: multiply;
+    }
+    .lpb-cell img[style*='--r'] { height: min(var(--logo-h), calc(var(--logo-h) * 1.06 / pow(var(--r), 0.12))); }
   }
   @media (prefers-reduced-motion: reduce) {
     .lpb-row { animation: none; }
+    .lpb-all svg { transition: none; }
+    .lpb-slide { animation: none !important; }
+    .lpb-prog { display: none !important; }
     .lpb-chip[aria-hidden] { display: none; }
     .lpb-window { overflow-x: auto; scrollbar-width: none; }
     .lpb-window::-webkit-scrollbar { display: none; }

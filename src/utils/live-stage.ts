@@ -68,7 +68,7 @@ export interface Stage {
    */
   /** The rail's way into the room's design: its face (a picture's address), or '' for none */
   setDesign(face: string): void;
-  pin(on: boolean, where?: 'give' | 'design'): void;
+  pin(on: boolean, where?: 'give' | 'design' | 'sponsors'): void;
   /** Stop everything: the page is being swapped out by a client-side navigation */
   destroy(): void;
 }
@@ -1514,7 +1514,7 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
       if (img && face && img.getAttribute('src') !== face) img.src = face;
       paint();
     },
-    pin(on: boolean, where: 'give' | 'design' = 'give') {
+    pin(on: boolean, where: 'give' | 'design' | 'sponsors' = 'give') {
       pinned = on;
       if (on) root.dataset.pin = where; else delete root.dataset.pin;
       updateDock();

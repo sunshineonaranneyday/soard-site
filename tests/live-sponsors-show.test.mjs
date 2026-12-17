@@ -7,6 +7,8 @@ import { buildSync } from 'esbuild';
 const load = (entry) => import(`data:text/javascript,${encodeURIComponent(buildSync({ entryPoints: [entry], bundle: true, format: 'esm', platform: 'node', write: false, logLevel: 'silent', packages: 'external' }).outputFiles[0].text)}`);
 const { rowsOf, cellSizes, paginate, layoutFor, isWide, GAP } = await load('src/utils/live-sponsors-show.ts');
 const { sponsorsInner } = await load('src/utils/live-sponsors-html.ts');
+const { partnersBandInner } = await load('src/utils/live-partners-html.ts');
+const { buildSpotlightSlides, ROOM_HOLD_MS, PARTNER_HOLD_MS } = await load('src/utils/live-partners-spotlight.ts');
 
 const W = true, N = false;
 // Max's partners as they were on Nov 20 2026 (wide = too wide to read at half a row, at 1440x900's cells)
@@ -136,4 +138,50 @@ test('markup: the room sponsors stand alone, the partners\' tiers go in the show
   assert.doesNotMatch(sponsorsInner([{ tier: 'builder', list: [{ name: 'X', url: 'https://imagedelivery.net/x/y/public' }] }]), /lsp-tier--room/);
   assert.doesNotMatch(sponsorsInner([{ tier: 'room', list: [{ name: 'X', url: 'https://imagedelivery.net/x/y/public' }] }]), /lsp-show/);
   assert.equal(sponsorsInner([]), '');
+});
+
+test('mobile/tablet card: wide wordmarks span full width on phones, stay single-column until extra-wide on tablets', () => {
+  // Phone 2-column card (inner width 322, h 76, gap 8, padX 12): square/compact logos share rows, wide wordmarks span
+  assert.equal(isWide(1.0, 76, 322, { cols: 2, gap: 8, padX: 12 }), false);
+  assert.equal(isWide(1.79, 76, 322, { cols: 2, gap: 8, padX: 12 }), false);
+  assert.equal(isWide(3.16, 76, 322, { cols: 2, gap: 8, padX: 12 }), true);
+  assert.equal(isWide(3.66, 76, 322, { cols: 2, gap: 8, padX: 12 }), true);
+  // Tablet 3-column card (inner width 700, h 84, gap 10, padX 14): wide wordmarks fit in one column until extra-wide
+  assert.equal(isWide(3.16, 84, 700, { cols: 3, gap: 10, padX: 14 }), false);
+  assert.equal(isWide(4.2, 84, 700, { cols: 3, gap: 10, padX: 14 }), true);
+});
+
+test('partner scrolling strip: header with See all link to #live-sponsors and sharp h=120 logos', () => {
+  const html = partnersBandInner([{ name: 'Randall Brothers', url: 'https://imagedelivery.net/x/partners/rb/public' }]);
+  assert.match(html, /class="lpb-head"/);
+  assert.match(html, /href="#live-sponsors" data-lpb-all><span data-lpb-all-text>See all<\/span>/);
+  assert.match(html, /h=120/);
+  assert.equal(partnersBandInner([]), '');
+});
+
+test('mobile spotlight slides: room sponsors solo with longer hold, wide partners solo, compact partners paired 2-up', () => {
+  const slides = buildSpotlightSlides([
+    { tier: 'room', label: 'Room sponsors', logos: [
+      { name: 'Detwiler', url: '/det', ratio: 4.0 },
+      { name: 'Stilwell', url: '/sti', ratio: 1.5 },
+    ] },
+    { tier: 'signature', label: 'Signature partners', logos: [
+      { name: 'CR', url: '/cr', ratio: 1.0 },
+      { name: 'Randall', url: '/rb', ratio: 3.66 },
+      { name: 'MSI', url: '/msi', ratio: 1.79 },
+      { name: 'Sherwin', url: '/sw', ratio: 0.7 },
+    ] },
+  ]);
+  // Room sponsors always solo with ROOM_HOLD_MS, even if compact
+  assert.equal(slides[0].tier, 'room');
+  assert.equal(slides[0].dwellMs, ROOM_HOLD_MS);
+  assert.deepEqual(slides[0].logos.map((l) => l.name), ['Detwiler']);
+  assert.equal(slides[1].tier, 'room');
+  assert.deepEqual(slides[1].logos.map((l) => l.name), ['Stilwell']);
+  // Signature: Randall (wide) solo, CR + MSI paired 2-up, Sherwin (odd compact) solo
+  assert.equal(slides[2].dwellMs, PARTNER_HOLD_MS);
+  assert.deepEqual(slides[2].logos.map((l) => l.name), ['Randall']);
+  assert.deepEqual(slides[3].logos.map((l) => l.name), ['CR', 'MSI']);
+  assert.deepEqual(slides[4].logos.map((l) => l.name), ['Sherwin']);
+  assert.equal(slides.length, 5);
 });

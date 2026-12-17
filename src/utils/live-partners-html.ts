@@ -26,19 +26,21 @@ export function bandPartners(list: unknown): PartnerLogo[] {
     .map((p) => ({ url: String((p as PartnerLogo).url).trim(), name: String((p as PartnerLogo).name || '').trim() }));
 }
 
-/** A logo is drawn at most 30 px tall (26 on a phone): 80 px is that on the sharpest screens (3×), and the band's
- *  14-odd logos come to about 65 KB (96 px at q90 was 95 KB, for pixels no screen showed) */
-const LOGO_ASK = 'trim=border,h=80,fit=scale-down,q=85';
+/** A logo is drawn at most 38 px tall on phones and tablets alike: 120 px is that on the sharpest screens (3×),
+ *  keeping every wordmark crisp without oversending bytes */
+const LOGO_ASK = 'trim=border,h=120,fit=scale-down,q=85';
 
 /** The row repeats until it holds at least this many logos, so it is always wider than the band */
 const MIN_ROW = 8;
 
-/** The band's inside: its label and the moving row. '' when there's nothing to show */
+const CHEVRON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
+
+/** The band's inside: its heading (with "See all" to the tiered sponsors on phones and tablets) and the moving row. '' when there's nothing to show */
 export function partnersBandInner(partners: PartnerLogo[]): string {
   if (!partners.length) return '';
   const row = Array.from({ length: Math.max(1, Math.ceil(MIN_ROW / partners.length)) }, () => partners).flat();
   const chip = (p: PartnerLogo, read: boolean) =>
     `<li class="lpb-chip"${read ? '' : ' aria-hidden="true"'}><img src="${esc(cfRaw(p.url, LOGO_ASK))}" alt="${read ? esc(p.name) : ''}" loading="eager" fetchpriority="low" decoding="async" data-lpb-logo /></li>`;
   const chips = [...row, ...row].map((p, i) => chip(p, i < partners.length)).join('');
-  return `<p class="lpb-label"><span>Built with</span> <span>help from</span></p><div class="lpb-window"><ul class="lpb-row" style="--lpb-n:${row.length}" aria-label="Partners who built this room">${chips}</ul></div>`;
+  return `<div class="lpb-head"><p class="lpb-label"><span>Built with</span> <span>help from</span></p><a class="lpb-all" href="#live-sponsors" data-lpb-all><span data-lpb-all-text>See all</span>${CHEVRON}</a></div><div class="lpb-window"><ul class="lpb-row" style="--lpb-n:${row.length}" aria-label="Partners who built this room">${chips}</ul></div>`;
 }

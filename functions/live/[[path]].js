@@ -241,17 +241,17 @@ function rewrite(res, { kid, party, messages, design, partnerList }) {
       e.setInnerContent(escHtml(roomLine), { html: true }); e.setAttribute('data-kid', kid.slug);
       if (roomLine) e.removeAttribute('hidden'); else e.setAttribute('hidden', '');
     } });
-    // The build's partners, scrolling under the frame, as a child's own page has them from its build (LivePartners.astro)
-    const partners = partnersBandInner(bandPartners(kid.data?.partnerLogos));
+    // The build's sponsors by tier (Theater's right column on desktop, full tiered card on phones/tablets) and the
+    // scrolling partner strip under the frame, both ordered Room Sponsors first when partner records are available
+    const tiers = partnerList ? sponsorTiers(kid.data?.partnerLogos, kid.data?.sponsors, partnerList) : null;
+    const partners = partnersBandInner(tiers?.length ? tiers.flatMap((t) => t.list) : bandPartners(kid.data?.partnerLogos));
     if (partners) {
       rw = rw
         .on('#live-hero [data-live-partners]', { element(e) { e.setInnerContent(partners, { html: true }); e.removeAttribute('hidden'); e.setAttribute('data-kid', kid.slug); } })
         .on('#live-hero [data-stage]', setAttrs({ 'data-partners': '' }));
     }
-    // The build's sponsors by tier, the Theater's right column, as a child's own page has them from its build
-    // (LiveSponsors.astro). Without the partner records (a read that failed) the page keeps what its build drew
-    if (partnerList) {
-      const sponsors = sponsorsInner(sponsorTiers(kid.data?.partnerLogos, kid.data?.sponsors, partnerList));
+    if (tiers) {
+      const sponsors = sponsorsInner(tiers);
       rw = rw.on('#live-hero [data-live-sponsors]', sponsors
         ? { element(e) { e.setInnerContent(sponsors, { html: true }); e.removeAttribute('hidden'); e.setAttribute('data-kid', kid.slug); } }
         : { element(e) { e.setInnerContent(''); e.setAttribute('hidden', ''); e.setAttribute('data-kid', ''); } });
