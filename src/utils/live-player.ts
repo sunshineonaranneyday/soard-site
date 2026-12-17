@@ -81,6 +81,8 @@ export interface PlayerHandle {
   readonly waitingForMore: boolean;
   setMuted(muted: boolean): void;
   play(): void;
+  /** Pause on purpose (replay play/pause, scrubbing, closing the mini player) */
+  pause(): void;
   /** A play asked for, called off by the video being reset as its source came, waiting to go once it can play */
   readonly playPending: boolean;
   /** Don't play when it can after all (pause pressed while it waits) */
@@ -407,6 +409,19 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
   let fresh = true; // live: a start's first placing of the picture is the engine's to make (hls.js puts it on its start piece)
   let ownPause = false; // live: the pause under way is one of ours (a hold)
   let viewerPaused = false; // live: the last pause was the viewer's or the phone's, not ours
+  // Leaving full screen: iPhone's native player pauses the video as it closes, sometimes just before
+  // webkitendfullscreen and sometimes a moment after; keep playing back on the page instead of stopping
+  // on "Tap to watch" (Peter, Dec 16 2026)
+  const FS_PAUSE_WINDOW_MS = 2000;
+  const FS_RESUME_WINDOW_MS = 1200;
+  let inFullscreen = false;
+  let nativeFs = false;
+  let fsWasPlaying = false;
+  let fsPausedAt = 0;
+  let fsResumeUntil = 0;
+  let fsResumes = 0;
+  let fsRetryTimers: ReturnType<typeof setTimeout>[] = [];
+  const clearFsTimers = () => { for (const t of fsRetryTimers) clearTimeout(t); fsRetryTimers = []; };
   let nativeEdge: number | null = null; // live, Safari's own player: the newest second of its recording, read every NATIVE_EDGE_MS
   let nativeEdgeTimer: ReturnType<typeof setInterval> | undefined;
   const mountedAt = Date.now();
@@ -445,14 +460,18 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
   // never pause and reset in one go; nothing does today, Chrome and WebKit both measured, Nov 19 2026)
   let playAborted = false;
   let pauses = 0;
-  function tryPlay() {
+  function tryPlay(muteOnBlock = false) {
     playAborted = false;
     const asked = pauses;
     const pr = video.play();
     pr?.catch((err: DOMException) => {
       if (dead) return;
-      if (err?.name === 'NotAllowedError') set('blocked');
-      else if (err?.name === 'AbortError' && video.paused && video.readyState === 0 && pauses === asked) playAborted = true;
+      if (err?.name === 'NotAllowedError') {
+        // Leaving full screen on a live reveal: if an iOS WebView drops unmuted autoplay blessing on exit,
+        // keep the live picture playing muted (showing "Tap for sound") rather than freezing on "Tap to watch"
+        if (muteOnBlock && live && !video.muted) { video.muted = true; tryPlay(false); return; }
+        set('blocked');
+      } else if (err?.name === 'AbortError' && video.paused && video.readyState === 0 && pauses === asked) playAborted = true;
     });
   }
 
@@ -507,6 +526,8 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     clearTimeout(stallTimer);
     clearTimeout(nativeTimer);
     clearTimeout(managedTimer);
+    clearFsTimers();
+    fsResumeUntil = 0;
     clearInterval(nativeEdgeTimer);
     nativeEdge = null;
     clearInterval(dvrTimer);
@@ -1011,6 +1032,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
       const edge = newestSecond();
       if (health.startBehind == null && edge != null) health.startBehind = Math.round((edge - video.currentTime) * 10) / 10;
     }
+    if (inFullscreen) { fsWasPlaying = true; fsPausedAt = 0; }
     everPlayed = true;
     failures = 0;
     lastMove = Date.now();
@@ -1036,19 +1058,99 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     // (paused on purpose: a play the browser called off earlier isn't asked again, nor one it refuses after this)
     pauses++;
     playAborted = false;
+    if (inFullscreen && !ownPause && !restarting && !dead && !holding && !video.ended) fsPausedAt = Date.now();
+    // Leaving full screen: iOS pauses the video a moment after webkitendfullscreen too; play on instead of stopping
+    // on "Tap to watch" (up to three tries so a browser that refuses can never loop)
+    if (!ownPause && !restarting && !dead && !holding && !video.ended && status !== 'blocked' && Date.now() < fsResumeUntil && fsResumes < 3) {
+      resumeAfterFs();
+      return;
+    }
     // (live: a pause that isn't one of ours is the viewer's or the phone's; playing again then goes to the live moment)
     // (not the pause that comes with the end of a recording: that's the browser's, and 'ended' takes it from there)
     if (live && !ownPause && !restarting && !dead && everPlayed && !video.ended) { viewerPaused = true; playAfterReset = false; }
     ownPause = false;
     if (restarting || video.ended || dead || holding) return;
+    // (while iPhone's native full-screen player covers the page, don't flash "Tap to watch" on the inline frame behind
+    // it during the dismiss animation: onFsExit resumes playback, or syncs 'paused' if it stays paused)
+    if (live && nativeFs) return;
     if (status === 'playing' || status === 'buffering') set('paused');
   });
   // Playing again, or a tap getting past a refused autoplay: "Tap to watch" goes, and the start watches count from here
   video.addEventListener('play', () => {
+    if (inFullscreen) { fsWasPlaying = true; fsPausedAt = 0; }
     if (status === 'paused' || status === 'ended' || status === 'blocked') set(everPlayed ? 'buffering' : 'connecting');
     if (live && viewerPaused && !chosen) { if (fresh) liveAfterPlace = true; else toLiveMoment(); }
     viewerPaused = false;
   });
+  const videoInDocFs = () => {
+    const el = document.fullscreenElement;
+    return !!el && (el === video || el.contains(video));
+  };
+  const onFsEnter = (native = false) => {
+    if (dead) return;
+    inFullscreen = true;
+    if (native) nativeFs = true;
+    fsPausedAt = 0;
+    fsWasPlaying = !video.paused && !video.ended;
+    clearFsTimers();
+    fsResumeUntil = 0;
+  };
+  const resumeAfterFs = () => {
+    if (dead || restarting || holding || video.ended || status === 'blocked') return;
+    if (!video.paused) return;
+    fsResumes++;
+    // (iOS's pause on leaving full screen isn't the viewer pausing: keep playing from right here)
+    viewerPaused = false;
+    tryPlay(true);
+  };
+  const onFsExit = (nativeEnd = false) => {
+    if (dead) return;
+    // (when both webkitpresentationmodechanged and webkitendfullscreen fire in quick succession, the second one
+    // just ensures playback resumed if iOS paused between them)
+    if (!inFullscreen) {
+      if (nativeEnd && Date.now() <= fsResumeUntil && fsResumes < 4) { resumeAfterFs(); return; }
+      // (some iOS WebViews fire webkitendfullscreen without webkitbeginfullscreen)
+      if (!(nativeEnd && live && everPlayed && !holding && !feedEnded && !video.ended && status !== 'blocked')) return;
+    }
+    const recentPause = !fsPausedAt || Date.now() - fsPausedAt < FS_PAUSE_WINDOW_MS;
+    const shouldResume = !restarting && !holding && !video.ended && status !== 'blocked' && (
+      live ? everPlayed && !feedEnded : !video.paused || (fsWasPlaying && recentPause)
+    );
+    inFullscreen = false;
+    nativeFs = false;
+    fsWasPlaying = false;
+    fsPausedAt = 0;
+    if (!shouldResume) {
+      if (!restarting && !holding && !video.ended && video.paused && (status === 'playing' || status === 'buffering')) set('paused');
+      return;
+    }
+    fsResumeUntil = Date.now() + FS_RESUME_WINDOW_MS;
+    fsResumes = 0;
+    resumeAfterFs();
+    clearFsTimers();
+    // Follow-up checks at 150ms and 450ms cover iOS AVPlayerViewController's 300-450ms dismiss transition
+    // (where an early play() can be aborted or a delayed teardown pause can land after webkitendfullscreen)
+    fsRetryTimers.push(
+      setTimeout(() => { if (Date.now() <= fsResumeUntil && fsResumes < 4) resumeAfterFs(); }, 150),
+      setTimeout(() => { if (Date.now() <= fsResumeUntil && fsResumes < 4) resumeAfterFs(); }, 450),
+      setTimeout(() => {
+        // If playback is still paused after all resume attempts without entering 'blocked', sync UI status
+        if (!dead && !restarting && !holding && !video.ended && video.paused && (status === 'playing' || status === 'buffering')) set('paused');
+      }, 650),
+    );
+  };
+  const onDocFullscreen = () => {
+    if (videoInDocFs()) { if (!inFullscreen) onFsEnter(false); }
+    else if (inFullscreen) onFsExit(false);
+  };
+  video.addEventListener('webkitbeginfullscreen', () => onFsEnter(true));
+  video.addEventListener('webkitendfullscreen', () => onFsExit(true));
+  video.addEventListener('webkitpresentationmodechanged', () => {
+    const mode = (video as HTMLVideoElement & { webkitPresentationMode?: string }).webkitPresentationMode;
+    if (mode === 'fullscreen') onFsEnter(true);
+    else if (mode === 'inline' && inFullscreen) onFsExit(true);
+  });
+  document.addEventListener('fullscreenchange', onDocFullscreen);
   // Live, playing again after the viewer's or the phone's pause (the lock screen, a call, another app, leaving full
   // screen): forward to the live moment, unless they had gone back on purpose (then on from where they paused, as
   // Stream's own DVR does). Never after a hold of the player's own: that plays on from the very frame it held (it
@@ -1263,6 +1365,12 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
       if (holding) return; // live, holding the last frame: it plays on by itself
       tryPlay();
     },
+    pause() {
+      playAborted = false;
+      fsResumeUntil = 0;
+      clearFsTimers();
+      video.pause();
+    },
     get playPending() { return playAborted && video.paused && !dead; },
     cancelPlay() { playAborted = false; },
     get health() {
@@ -1314,8 +1422,10 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
       clearInterval(holdTimer);
       clearTimeout(selfSeekTimer);
       clearInterval(dvrTimer);
+      clearFsTimers();
       stopEngine();
       document.removeEventListener('visibilitychange', noteWait);
+      document.removeEventListener('fullscreenchange', onDocFullscreen);
       if (session) for (const a of sessionActions) { try { session.setActionHandler(a, null); } catch { /* not offered here */ } }
       container.innerHTML = '';
     },
