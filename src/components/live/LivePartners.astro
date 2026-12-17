@@ -22,19 +22,33 @@ const { kid, inner } = Astro.props;
   .hero { --lpb-h: 60px; }
   .lpb { display: flex; align-items: center; gap: 14px; height: var(--lpb-h); min-width: 0; text-align: left; }
   .lpb[hidden] { display: none; }
-  /* Two lines, "Built with" / "help from", each whole: as wide as its words in any browser's font (a fixed width broke it
-     into four in Safari on an iPad), and left-aligned where the page around it is centred (phones, tablets) */
+  /* Two lines on tablets and laptops ("Built with" / "help from"), one top bar with "See all" on phones (below) */
+  .lpb-head { display: contents; }
   .lpb-label {
-    flex: none; margin: 0; font-size: 10.5px; font-weight: 800; letter-spacing: 0.12em; line-height: 1.35;
+    order: 1; flex: none; margin: 0; font-size: 10.5px; font-weight: 800; letter-spacing: 0.12em; line-height: 1.35;
     text-transform: uppercase; color: var(--c-text-muted);
   }
   .lpb-label span { display: block; white-space: nowrap; }
+  /* "See all": jumps down to the full tiered sponsor showcase on phones and tablets (hidden on desktop Theater and
+     whenever the build has no tiered sponsor card to jump to) */
+  .lpb-all {
+    display: none; order: 3; flex: none; position: relative; align-items: center; gap: 2px; min-height: 0;
+    font-size: 12px; font-weight: 700; line-height: 1; color: var(--c-dark); text-decoration: none; white-space: nowrap;
+  }
+  .lpb-all::before { content: ''; position: absolute; inset: -12px -8px; }
+  .lpb-all svg { width: 13px; height: 13px; transition: transform var(--m-quick) var(--m-move); }
+  .lpb-all:focus-visible { outline: 2px solid var(--c-dark); outline-offset: 2px; border-radius: 4px; }
+  @media (hover: hover) { .lpb-all:hover svg { transform: translateX(2px); } }
+  @media (max-width: 1199px) {
+    .hero:has(.lsp:not([hidden])) .lpb-all { display: inline-flex; }
+    .hero:has(.lsp:not([hidden])) .lpb-window { cursor: pointer; }
+  }
   /* Width 0, grown into the room left: the long row inside never widens the band, the frame or the column it sits in.
      The window is the one white strip, and the logos slide in and out under its clean edges, as a ticker's do (a card
      of their own each, they were sliced through at both ends, which read as broken) */
   .lpb-window {
-    flex: 1 1 0; width: 0; min-width: 0; height: 46px; overflow: hidden; display: flex; align-items: center;
-    background: #fff; border: 1px solid var(--c-border); border-radius: 12px; padding: 0 4px;
+    order: 2; flex: 1 1 0; width: 0; min-width: 0; height: calc(var(--lpb-h) - 6px); overflow: hidden; display: flex; align-items: center;
+    background: #fff; border: 1px solid var(--c-border); border-radius: 12px; padding: 0 4px; box-sizing: border-box;
   }
   .lpb-row {
     --lpb-gap: 4px;
@@ -45,35 +59,32 @@ const { kid, inner } = Astro.props;
   @keyframes lpb-scroll { to { transform: translateX(calc(-50% - var(--lpb-gap) / 2)); } }
   .lpb:hover .lpb-row, .lpb:focus-within .lpb-row { animation-play-state: paused; }
   .lpb-chip {
-    --logo-h: 30px;
-    flex: none; height: 100%; min-width: 84px; padding: 6px 16px; box-sizing: border-box;
+    --logo-h: calc(var(--lpb-h) - 22px);
+    flex: none; height: 100%; min-width: 84px; padding: 8px 18px; box-sizing: border-box;
     display: flex; align-items: center; justify-content: center;
   }
-  .lpb-chip img { display: block; max-height: var(--logo-h); max-width: 150px; width: auto; height: auto; object-fit: contain; }
-  /* Every logo the same area, whatever its shape (as the starting-soon screen sized them): at one height for all, a
-     5-wide-to-1-tall logo was seven times the size of a 0.6-to-1 one. --r (width ÷ height) is set once it loads */
-  .lpb-chip img[style*='--r'] { height: min(var(--logo-h), calc(var(--logo-h) * 1.118 / sqrt(var(--r)))); }
-  /* A tablet, or a computer outside the Theater (Peter, Nov 20 2026: "how can we better display and showcase these logos
-     on larger ipad and desktop? they are still too small to actually see"): the same band at the same height, so the
-     video's size doesn't change (LiveStage's --under), its strip all of it but a sliver, and every logo as big as the
-     strip allows, its own shape kept, as the Theater's column has them (LiveSponsors). Evened out by area, a long
-     wordmark was 11px tall here. Phones keep theirs (below) */
-  @media (min-width: 769px) {
-    .lpb-window { height: calc(var(--lpb-h) - 6px); }
-    .lpb-chip { --logo-h: calc(var(--lpb-h) - 22px); padding: 8px 18px; }
-    .lpb-chip img { max-width: 230px; }
-    .lpb-chip img[style*='--r'] { height: min(var(--logo-h), calc(var(--logo-h) * 1.06 / pow(var(--r), 0.12))); }
-  }
+  .lpb-chip img { display: block; max-height: var(--logo-h); max-width: 230px; width: auto; height: auto; object-fit: contain; }
+  /* Every logo as big as the strip allows, its own shape kept (as the Theater's column has them, LiveSponsors):
+     evened out by area (1 / sqrt(r)), wide wordmarks shrank to 11-15px tall on phones and tablets alike. --r is
+     width ÷ height, set once it loads */
+  .lpb-chip img[style*='--r'] { height: min(var(--logo-h), calc(var(--logo-h) * 1.06 / pow(var(--r), 0.12))); }
+  /* Phones: move the label onto a slim header line above the strip so the ticker runs edge to edge full width, and
+     grow the window to 50px so every logo (wordmarks included) is ~34-38px tall and readable at a glance */
   @media (max-width: 768px) {
-    .hero { --lpb-h: 52px; }
-    .lpb { gap: 10px; }
-    .lpb-label { font-size: 9.5px; letter-spacing: 0.1em; }
-    .lpb-window { height: 40px; border-radius: 10px; }
-    .lpb-chip { --logo-h: 26px; min-width: 72px; padding: 5px 12px; }
-    .lpb-chip img { max-width: 120px; }
+    .hero { --lpb-h: 68px; }
+    .lpb { flex-direction: column; align-items: stretch; gap: 4px; }
+    .lpb-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 14px; }
+    .lpb-label { display: flex; gap: 0.35em; font-size: 10px; letter-spacing: 0.12em; line-height: 14px; }
+    .lpb-label span { display: inline; }
+    .lpb-all { font-size: 11px; line-height: 14px; }
+    .lpb-all::before { inset: -10px -8px -18px -12px; }
+    .lpb-window { width: 100%; height: 50px; border-radius: 12px; }
+    .lpb-chip { --logo-h: 38px; min-width: 80px; padding: 5px 16px; }
+    .lpb-chip img { max-width: 190px; }
   }
   @media (prefers-reduced-motion: reduce) {
     .lpb-row { animation: none; }
+    .lpb-all svg { transition: none; }
     .lpb-chip[aria-hidden] { display: none; }
     .lpb-window { overflow-x: auto; scrollbar-width: none; }
     .lpb-window::-webkit-scrollbar { display: none; }

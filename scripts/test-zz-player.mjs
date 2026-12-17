@@ -1418,13 +1418,14 @@ try {
     if (name === 'sideways') { ok(!band.shown, 'a phone held sideways: no partners under the picture, which keeps the screen’s height'); continue; }
     // (the Theater on a computer: the build's sponsors in their own column beside the video, all on the screen, the band
     // under the video giving its room back, unseen)
-    if (band.col) {
+    if (name === 'desktop' && band.col) {
       ok(band.col.logos > 0 && band.col.y >= 0 && band.col.b <= band.vh && band.col.under === 'hidden', `${name}: the partners in their column beside the video, on screen, the band under it put away (${band.col.logos} logos, column ${band.col.y}-${band.col.b} of ${band.vh})`);
       continue;
     }
     ok(band.shown && band.moving, `${name}: the partners scroll under the video (${band.chips} logos in the row, ${band.read} read out)`);
     ok(band.band.y >= band.bar.b && band.band.y >= band.pic.b && band.band.b <= band.vh, `${name}: under the bar, on screen with the video, never on it (band ${band.band.y}-${band.band.b}, bar to ${band.bar.b}, screen ${band.vh})`);
     ok(band.band.x >= band.stage.x - 1 && band.band.r <= band.stage.r + 1, `${name}: as wide as the video and what's beside it`);
+    if (name === 'phone') ok(!!band.col && band.col.logos > 0, 'phone: full tiered sponsors card below the hero');
   }
   await page.setViewport({ width: 1424, height: 830 });
 

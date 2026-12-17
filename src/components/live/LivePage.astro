@@ -73,13 +73,14 @@ const summary = kid?.heroSummary || kid?.shortDescription || null;
 const story = storyLead(kid?.bio) || summary;
 const rooms = kid?.roomTypes?.length ? kid.roomTypes.join(', ') : null;
 const roomLine = rooms ? [rooms, kid?.year].filter(Boolean).join(' · ') : '';
-// The build's partners, scrolling under the frame (LivePartners.astro; on /live/ the server draws the current kid's)
-const partners = partnersBandInner(bandPartners(kid?.partnerLogos));
-// The build's sponsors by tier, the column right of the video in the Theater (LiveSponsors.astro; on /live/ the server
-// draws the current kid's): the room's sponsor, then the partners by their level on the partner record
-const sponsors = kid
-  ? sponsorsInner(sponsorTiers(kid.partnerLogos, kid.sponsors, (await getCollection('partners')).map((p) => ({ slug: p.data.slug || p.id, name: p.data.name, level: p.data.level, logo: p.data.logo }))))
-  : '';
+// The build's sponsors by tier: the right column in the Theater on desktop, and the full tiered card below the hero
+// on phones and tablets (LiveSponsors.astro). The scrolling strip under the frame (LivePartners.astro) follows the same
+// tier order so Room Sponsors lead the row too.
+const tiers = kid
+  ? sponsorTiers(kid.partnerLogos, kid.sponsors, (await getCollection('partners')).map((p) => ({ slug: p.data.slug || p.id, name: p.data.name, level: p.data.level, logo: p.data.logo })))
+  : [];
+const partners = partnersBandInner(tiers.length ? tiers.flatMap((t) => t.list) : bandPartners(kid?.partnerLogos));
+const sponsors = sponsorsInner(tiers);
 // /live/ between reveals: the hero shows what's coming up (the page script keeps this current)
 const heroNext = !kid && upcomingAtBuild().length > 0;
 const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="m16 6-4-4-4 4"/><path d="M12 2v13"/></svg>';
@@ -534,6 +535,12 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
     .hero[data-party] .hero-frame { grid-area: frame; }
     .hero[data-party] .hero-party { grid-area: party; margin: 0; }
     .hero[data-party] .hero-party:not([hidden]) { display: flex; flex-direction: column; min-height: 0; }
+    /* Narrow laptops and tablets held sideways (below the Theater's 1200px): full tiered sponsors span below the hero */
+    @media (max-width: 1199px) {
+      .hero[data-party] .hero-inner { grid-template-areas: 'text frame' 'party frame' 'sponsors sponsors'; grid-template-rows: auto minmax(0, 1fr) auto; }
+      .hero[data-party] :global(.lsp:not([hidden])) { grid-area: sponsors; margin-top: 28px; }
+      .hero:not([data-party]) :global(.lsp:not([hidden])) { grid-column: 1 / -1; margin-top: 32px; }
+    }
 
     /* ── The Theater. An upright video during the watch party, on a screen wide enough, is one panel (Peter, Nov 17 2026;
        Nov 19 2026: "how can all these elements be unified for a remarkable, beautiful, visually pleasing theater?", then
@@ -749,6 +756,7 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
     .live-page:not([data-next]) .hero:not([data-party]) .hero-next { order: 6; margin: 0 auto 26px; font-size: 14.5px; }
     .live-page:not([data-next]) .hero:not([data-party]) .hero-ctas { order: 7; flex-direction: column; align-items: stretch; gap: 10px; width: 100%; max-width: 360px; margin: 0 auto; }
     .live-page:not([data-next]) .hero:not([data-party]) .hero-ctas > * { width: 100%; justify-content: center; }
+    .live-page:not([data-next]) .hero:not([data-party]) :global(.lsp:not([hidden])) { order: 8; margin-top: 28px; }
     /* The narrowest phones (320 wide): a smaller play button and type, and a card's rounded corners rather than a pill's,
        so a label that still takes two lines sits in a tidy card, not a bulging oval */
     @media (max-width: 374px) {
@@ -779,6 +787,7 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
     .hero[data-party] .hero-status { order: 3; margin: 20px auto 0; }
     .hero[data-party] .hero-party { order: 4; margin: 24px 0 0; }
     .hero[data-party] .hero-ctas { order: 5; margin-top: 24px; }
+    .hero[data-party] :global(.lsp:not([hidden])) { order: 6; margin-top: 24px; }
   }
   /* A phone or tablet held upright during the watch party: the room's pictures beside the video and its controls in the
      bar under both, live and in the replay alike ("Live" and the number watching in the bar; Peter, Nov 20 2026: "Keep
@@ -843,8 +852,8 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
     :global(.hero[data-party]:has(:is([data-stage][data-rail], [data-stage][data-ended][data-orientation='portrait']))) { padding-top: 10px; padding-bottom: 24px; }
     :global(.hero[data-party]:has(:is([data-stage][data-rail], [data-stage][data-ended][data-orientation='portrait']))) .hero-inner {
       --side-fh: calc(var(--live-vh, 100svh) - var(--header-height) - 10px - 10px);
-      grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto;
-      grid-template-areas: 'frame title' 'frame party' 'ctas ctas'; column-gap: 20px; align-items: start; text-align: left;
+      grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto auto;
+      grid-template-areas: 'frame title' 'frame party' 'ctas ctas' 'sponsors sponsors'; column-gap: 20px; align-items: start; text-align: left;
     }
     :global(.hero[data-party]:has(:is([data-stage][data-rail], [data-stage][data-ended][data-orientation='portrait']))) .hero-frame { grid-area: frame; width: auto; margin: 0; --fh: var(--side-fh); }
     :global(.hero[data-party]:has(:is([data-stage][data-rail], [data-stage][data-ended][data-orientation='portrait']))) .hero-titlerow { grid-area: title; justify-content: space-between; text-align: left; margin: 0 0 8px; }
@@ -858,6 +867,7 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
     :global(.hero[data-party]:has(:is([data-stage][data-rail], [data-stage][data-ended][data-orientation='portrait']))) .hero-party { grid-area: party; margin: 0; height: calc(var(--side-fh) - 36px); display: flex; flex-direction: column; min-height: 0; }
     :global(.hero[data-party]:has(:is([data-stage][data-rail], [data-stage][data-ended][data-orientation='portrait']))) .hero-status { display: none; }
     :global(.hero[data-party]:has(:is([data-stage][data-rail], [data-stage][data-ended][data-orientation='portrait']))) .hero-ctas { grid-area: ctas; margin-top: 20px; justify-content: flex-start; }
+    :global(.hero[data-party]:has(:is([data-stage][data-rail], [data-stage][data-ended][data-orientation='portrait']))) :global(.lsp:not([hidden])) { grid-area: sponsors; margin-top: 20px; }
   }
   @media (prefers-reduced-motion: reduce) {
     .hero-text h1, .hero-lead, .hero-status, .hero-watch, .hero-ctas, .hero-frame { animation: none; opacity: 1; }
@@ -946,29 +956,44 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
       img.addEventListener('error', drop);
       if (img.complete) { if (img.naturalWidth) weigh(); else if (img.getAttribute('src')) img.decode().then(weigh, () => { if (!img.naturalWidth) drop(); }); }
     });
+    const theaterWide = matchMedia('(min-width: 1200px)');
+    const sponsorsEl = hero.querySelector<HTMLElement>('[data-live-sponsors]');
     let shownKidNow = '';
+    const sponsorsShow = sponsorsEl ? sponsorShow(sponsorsEl, { onDrop: () => drawBand(shownKidNow) }) : null;
     function drawBand(kidSlug: string) {
       shownKidNow = kidSlug;
       const on = !!band && !!kidSlug && band.dataset.kid === kidSlug && bandHas();
       setHidden(band, !on);
       setAttr(stageEl, 'data-partners', on);
-      // (the sponsors' column too: only with the child it belongs to, and while it has a logo)
-      setHidden(sponsorsEl, !(sponsorsEl && kidSlug && sponsorsEl.dataset.kid === kidSlug && sponsorsEl.querySelector('.lsp-card')));
+      // (the sponsors' column / mobile card too: only with the child it belongs to, and while it has a logo)
+      const sponsorsOn = !!(sponsorsEl && kidSlug && sponsorsEl.dataset.kid === kidSlug && sponsorsEl.querySelector('.lsp-card'));
+      setHidden(sponsorsEl, !sponsorsOn);
+      if (sponsorsOn) sponsorsShow?.relayout();
     }
-
-    // ── The build's sponsors by tier, the Theater's right column (LiveSponsors.astro) ──
-    // The room's sponsors always on screen, the partners in pages that turn by themselves, every cell sized from the
-    // column's height (src/utils/live-sponsors-show.ts): laid out again whenever the column's size changes (shown, the
-    // window resized; its contents never change its size: size containment) and when a logo won't load, which leaves,
-    // and its tier with it when it was the last
-    const sponsorsEl = hero.querySelector<HTMLElement>('[data-live-sponsors]');
-    const sponsorsShow = sponsorsEl ? sponsorShow(sponsorsEl, { onDrop: () => drawBand(shownKidNow) }) : null;
     document.fonts?.ready.then(() => sponsorsShow?.relayout());
+
+    // Tapping "See all" or the scrolling logo strip on a phone/tablet glides straight to the full tiered sponsors card
+    // (the live video docks automatically into the corner mini-player as it scrolls out of view). Ignore horizontal drags
+    // when reduced motion lets the strip scroll by hand.
+    const jumpToSponsors = (e: Event) => {
+      if (theaterWide.matches || !sponsorsEl || sponsorsEl.hidden) return;
+      e.preventDefault();
+      const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+      sponsorsEl.scrollIntoView({ behavior: behavior as ScrollBehavior, block: 'start' });
+    };
+    let bandDown: { x: number; y: number } | null = null;
+    band?.addEventListener('pointerdown', (e) => { bandDown = { x: e.clientX, y: e.clientY }; }, { passive: true });
+    band?.addEventListener('click', (e) => {
+      const t = e.target as Element;
+      if (t.closest?.('[data-lpb-all]')) { jumpToSponsors(e); return; }
+      if (!t.closest?.('.lpb-window')) return;
+      if (bandDown && (Math.abs(e.clientX - bandDown.x) > 10 || Math.abs(e.clientY - bandDown.y) > 10)) return;
+      jumpToSponsors(e);
+    });
 
     // ── The messages in the Theater: the newest two under the room until someone opens them ──
     // (LiveMessages: a message, "See all" or "Write to the family"; a tap on any brings the card to the right column in the
     // sponsors' place, data-msgs-open, its × or Escape puts them back. Only in the Theater with the sponsors' column)
-    const theaterWide = matchMedia('(min-width: 1200px)');
     const compactMsgs = () => theaterWide.matches && hero.hasAttribute('data-party') && hero.dataset.orientation === 'portrait'
       && !!sponsorsEl && !sponsorsEl.hidden && !hero.hasAttribute('data-msgs-open');
     const openMsgs = (write: boolean) => {

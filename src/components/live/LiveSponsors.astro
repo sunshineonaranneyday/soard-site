@@ -29,7 +29,7 @@
 interface Props { kid: string; inner: string }
 const { kid, inner } = Astro.props;
 ---
-<aside class="lsp" data-live-sponsors data-kid={kid} hidden={!inner} aria-label="Who built this room" set:html={inner} />
+<aside class="lsp" id="live-sponsors" data-live-sponsors data-kid={kid} hidden={!inner} aria-label="Who built this room" set:html={inner} />
 
 <style is:global>
   .lsp { display: none; }
@@ -57,6 +57,39 @@ const { kid, inner } = Astro.props;
        that scrolls */
     .hero[data-party][data-orientation='portrait'] .lsp:not([data-laid]) > :is(.lsp-tier, .lsp-show) { opacity: 0; animation: lspLate 0s linear 3s forwards; }
     @keyframes lspLate { to { opacity: 1; } }
+  }
+  /* Phones and tablets (below the Theater's 1200px): a full tiered sponsor card below the messages and buttons,
+     linked straight from the scrolling strip under the video so every vendor gets clear, full-size visibility */
+  @media (max-width: 1199px) {
+    .hero .lsp:not([hidden]) {
+      display: flex; flex-direction: column; gap: 18px; width: 100%; min-width: 0; box-sizing: border-box; text-align: left;
+      background: #fff; border: 1px solid var(--c-border); border-radius: 20px; padding: 20px 18px 22px;
+      scroll-margin-top: 16px;
+    }
+    .hero .lsp-head { padding-bottom: 12px; border-bottom: 1px solid var(--c-border); }
+    .hero .lsp-tier { gap: 8px; }
+    .hero .lsp-label { font-size: 13px; line-height: 18px; }
+    .hero .lsp-grid { gap: 8px; }
+    .hero .lsp-card {
+      --h: 76px;
+      background: #F8F7F2; border-radius: 14px; padding-inline: 12px;
+    }
+    .hero .lsp-card img { mix-blend-mode: multiply; }
+    .hero .lsp-tier--room .lsp-card { --h: 96px; padding-inline: 16px; }
+    .hero .lsp-show { flex: none; overflow: visible; }
+    .hero .lsp-show:not([data-built]) { gap: 18px; overflow: visible; }
+    .hero .lsp-show .lsp-page { position: static; gap: 18px; }
+    .hero .lsp-dots { display: none; }
+  }
+  @media (min-width: 600px) and (max-width: 1199px) {
+    .hero .lsp:not([hidden]) { padding: 22px 24px 24px; gap: 20px; }
+    .hero .lsp-grid { gap: 10px; }
+    .hero .lsp-card { --h: 84px; padding-inline: 14px; }
+    .hero .lsp-tier--room .lsp-card { --h: 104px; padding-inline: 20px; }
+    .hero .lsp-tier--room:not([data-n='1']) .lsp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .hero .lsp-show .lsp-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .hero .lsp-show .lsp-card[data-wide] { grid-column: span 2; }
+    .hero .lsp-show .lsp-card[data-solo] { grid-column: 1 / -1; }
   }
   .lsp-head { margin: 0; font-size: 11px; font-weight: 800; letter-spacing: 0.14em; line-height: 16px; text-transform: uppercase; color: var(--c-text-muted); }
   /* A tier: its name, then its logos (gap = GAP.label) */

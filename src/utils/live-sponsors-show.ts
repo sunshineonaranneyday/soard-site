@@ -114,12 +114,16 @@ export function paginate(tiers: readonly (readonly boolean[])[], space: number, 
   return atoms.map((a) => [a]);
 }
 
-/** Wide: a logo that, in half a row, would be held by the half's width to under about three quarters of the height it
- *  could have. A cell keeps 4px at its sides and 9% of its height above and below (LiveSponsors). r: width ÷ height,
- *  0 when not known yet (taken as wide: never too big for its cell) */
-export const isWide = (r: number, h: number, colW: number) => {
+/** Wide: a logo that, in one column cell, would be held by the cell's width to under about three quarters of the height
+ *  it could have. A cell keeps 4px at its sides in the Theater (12-14px in the phone/tablet card) and 9% of its height
+ *  above and below (LiveSponsors). r: width ÷ height, 0 when not known yet (taken as wide: never too big for its cell) */
+export const isWide = (r: number, h: number, colW: number, opts: { cols?: number; gap?: number; padX?: number } = {}) => {
+  const cols = opts.cols ?? 2;
+  const gap = opts.gap ?? GAP.cell;
+  const padX = opts.padX ?? 4;
   const pad = Math.max(5, h * 0.09);
-  return !r || r >= (((colW - GAP.cell) / 2 - 8) / (h - 2 * pad)) * 1.3;
+  const cellW = (colW - (cols - 1) * gap) / cols - 2 * padX;
+  return !r || r >= (cellW / (h - 2 * pad)) * 1.3;
 };
 
 /**
@@ -161,6 +165,8 @@ export function sponsorShow(col: HTMLElement, opts: { onDrop?: () => void } = {}
   const room = col.querySelector<HTMLElement>('.lsp-tier--room');
   const head = col.querySelector<HTMLElement>('.lsp-head');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const theater = matchMedia('(min-width: 1200px)');
+  const tabletGrid = matchMedia('(min-width: 600px)');
   // The partners' tiers as the server drew them; their cards move into pages from here
   const tiers: Tier[] = show
     ? [...show.querySelectorAll<HTMLElement>(':scope > .lsp-tier')].map((s) => ({
@@ -199,7 +205,7 @@ export function sponsorShow(col: HTMLElement, opts: { onDrop?: () => void } = {}
   check();
 
   // ── A page's runs drawn: each tier's name, then its cards (moved, never copied: each logo loads once) ──
-  const section = (t: Tier, cards: HTMLElement[]) => {
+  const section = (t: Tier, cards: HTMLElement[], cols = 2) => {
     const s = document.createElement('section');
     s.className = `lsp-tier lsp-tier--${t.tier}`;
     s.dataset.tier = t.tier;
@@ -208,9 +214,11 @@ export function sponsorShow(col: HTMLElement, opts: { onDrop?: () => void } = {}
     p.textContent = t.label;
     const ul = document.createElement('ul');
     ul.className = 'lsp-grid';
-    // (an odd square mark out, the last, has its row to itself, centred, never half a row with nothing beside it)
+    // (in a 2-column grid, an odd square mark out has its row to itself, centred; in a 3-column grid only a lone mark does)
     const narrow = cards.filter((c) => !c.hasAttribute('data-wide'));
-    cards.forEach((c) => c.toggleAttribute('data-solo', narrow.length % 2 === 1 && c === narrow[narrow.length - 1]));
+    const soloCard = cols === 2 ? (narrow.length % 2 === 1 ? narrow[narrow.length - 1] : null)
+      : (cards.length === 1 && narrow.length === 1 ? narrow[0] : null);
+    cards.forEach((c) => c.toggleAttribute('data-solo', c === soloCard));
     ul.append(...cards);
     s.append(p, ul);
     return s;
@@ -251,14 +259,49 @@ export function sponsorShow(col: HTMLElement, opts: { onDrop?: () => void } = {}
     if (!show && !room) return;
     const colH = col.clientHeight, colW = col.clientWidth;
     if (!colH || !colW || col.hidden) return;
+    const all = tiers.map((t) => t.cards);
+
+    // Phones and tablets (below the Theater's 1200px): show every tier stacked in full with wide wordmarks spanning
+    // cleanly, no pagination or auto-rotation
+    if (!theater.matches) {
+      const innerW = show?.clientWidth || colW;
+      const cols = tabletGrid.matches ? 3 : 2;
+      const h = cols === 3 ? 84 : 76;
+      const gap = cols === 3 ? 10 : 8;
+      const padX = cols === 3 ? 14 : 12;
+      const wide = all.map((cards) => cards.map((c) => isWide(ratio(c), h, innerW, { cols, gap, padX })));
+      const next = `stack|${innerW}|${cols}|${wide.map((w) => w.map(Number).join('')).join('/')}`;
+      if (next === key && !force) return;
+      key = next;
+      col.style.removeProperty('--lsp-h');
+      col.style.removeProperty('--lsp-hr');
+      all.forEach((cards, t) => cards.forEach((c, i) => c.toggleAttribute('data-wide', wide[t][i])));
+      if (show) {
+        pages.forEach((p) => clearTimeout(timers.get(p)));
+        const el = document.createElement('div');
+        el.className = 'lsp-page';
+        el.setAttribute('data-on', '');
+        el.setAttribute('data-calm', '');
+        el.append(...tiers.map((t) => section(t, t.cards, cols)));
+        show.replaceChildren(el);
+        show.setAttribute('data-still', '');
+        show.setAttribute('data-built', '');
+        pages = [el];
+        dots = [];
+        cur = 0;
+      }
+      col.setAttribute('data-laid', '');
+      laid = true;
+      return;
+    }
+
     const labelEl = col.querySelector<HTMLElement>('.lsp-label');
     const labelH = labelEl?.offsetHeight || 15;
     const headH = head?.offsetHeight || 0;
     const k = room?.querySelectorAll('.lsp-card').length || 0;
-    const all = tiers.map((t) => t.cards);
     const L = layoutFor({ colH, colW, headH, labelH, k, ratios: all.map((cards) => cards.map(ratio)) });
     const still = reduced.matches;
-    const next = `${colH}|${colW}|${labelH}|${headH}|${still}|${L.h}|${L.hr}|${L.wide.map((w) => w.map(Number).join('')).join('/')}`;
+    const next = `desk|${colH}|${colW}|${labelH}|${headH}|${still}|${L.h}|${L.hr}|${L.wide.map((w) => w.map(Number).join('')).join('/')}`;
     if (next === key && !force) return;
     key = next;
     col.style.setProperty('--lsp-h', `${L.h}px`);
@@ -325,5 +368,7 @@ export function sponsorShow(col: HTMLElement, opts: { onDrop?: () => void } = {}
   Promise.race([settled, new Promise((r) => setTimeout(r, 1500))]).then(() => { ready = true; relayout(); });
   if ('ResizeObserver' in window) new ResizeObserver(() => { if (ready) relayout(); }).observe(col);
   reduced.addEventListener?.('change', () => relayout(true));
+  theater.addEventListener?.('change', () => relayout(true));
+  tabletGrid.addEventListener?.('change', () => relayout(true));
   return { relayout: () => { if (ready) relayout(); } };
 }

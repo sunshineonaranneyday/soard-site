@@ -7,6 +7,7 @@ import { buildSync } from 'esbuild';
 const load = (entry) => import(`data:text/javascript,${encodeURIComponent(buildSync({ entryPoints: [entry], bundle: true, format: 'esm', platform: 'node', write: false, logLevel: 'silent', packages: 'external' }).outputFiles[0].text)}`);
 const { rowsOf, cellSizes, paginate, layoutFor, isWide, GAP } = await load('src/utils/live-sponsors-show.ts');
 const { sponsorsInner } = await load('src/utils/live-sponsors-html.ts');
+const { partnersBandInner } = await load('src/utils/live-partners-html.ts');
 
 const W = true, N = false;
 // Max's partners as they were on Nov 20 2026 (wide = too wide to read at half a row, at 1440x900's cells)
@@ -136,4 +137,23 @@ test('markup: the room sponsors stand alone, the partners\' tiers go in the show
   assert.doesNotMatch(sponsorsInner([{ tier: 'builder', list: [{ name: 'X', url: 'https://imagedelivery.net/x/y/public' }] }]), /lsp-tier--room/);
   assert.doesNotMatch(sponsorsInner([{ tier: 'room', list: [{ name: 'X', url: 'https://imagedelivery.net/x/y/public' }] }]), /lsp-show/);
   assert.equal(sponsorsInner([]), '');
+});
+
+test('mobile/tablet card: wide wordmarks span full width on phones, stay single-column until extra-wide on tablets', () => {
+  // Phone 2-column card (inner width 322, h 76, gap 8, padX 12): square/compact logos share rows, wide wordmarks span
+  assert.equal(isWide(1.0, 76, 322, { cols: 2, gap: 8, padX: 12 }), false);
+  assert.equal(isWide(1.79, 76, 322, { cols: 2, gap: 8, padX: 12 }), false);
+  assert.equal(isWide(3.16, 76, 322, { cols: 2, gap: 8, padX: 12 }), true);
+  assert.equal(isWide(3.66, 76, 322, { cols: 2, gap: 8, padX: 12 }), true);
+  // Tablet 3-column card (inner width 700, h 84, gap 10, padX 14): wide wordmarks fit in one column until extra-wide
+  assert.equal(isWide(3.16, 84, 700, { cols: 3, gap: 10, padX: 14 }), false);
+  assert.equal(isWide(4.2, 84, 700, { cols: 3, gap: 10, padX: 14 }), true);
+});
+
+test('partner scrolling strip: header with See all link to #live-sponsors and sharp h=120 logos', () => {
+  const html = partnersBandInner([{ name: 'Randall Brothers', url: 'https://imagedelivery.net/x/partners/rb/public' }]);
+  assert.match(html, /class="lpb-head"/);
+  assert.match(html, /href="#live-sponsors" data-lpb-all>See all/);
+  assert.match(html, /h=120/);
+  assert.equal(partnersBandInner([]), '');
 });
