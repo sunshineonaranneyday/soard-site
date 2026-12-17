@@ -130,8 +130,16 @@ export async function onRequestPost(context) {
 export function errorFacts(errored) {
   const raw = errored && typeof errored === 'object' ? errored : {};
   const code = typeof raw.error?.code === 'string' && Object.hasOwn(ENCODER_ERRORS, raw.error.code) ? raw.error.code : null;
-  const codec = (v) => (typeof v === 'string' && CODECS.has(v.trim().toLowerCase()) ? v.trim().toLowerCase() : 'unknown');
-  return { code, videoCodec: codec(raw.video_codec), audioCodec: codec(raw.audio_codec) };
+  const codec = (v) => {
+    if (typeof v !== 'string') return 'unknown';
+    const s = v.trim().toLowerCase();
+    if (CODECS.has(s)) return s;
+    if (/^(avc1|h\.?264)/.test(s)) return 'h264';
+    if (/^(hvc1|hev1|h\.?265)/.test(s)) return 'hevc';
+    if (/^mp4a/.test(s)) return 'aac';
+    return 'unknown';
+  };
+  return { code, videoCodec: codec(raw.video_codec ?? raw.videoCodec), audioCodec: codec(raw.audio_codec ?? raw.audioCodec) };
 }
 
 /** The live input's error with no reveal on air: Slack only, no @here, no email, no text */

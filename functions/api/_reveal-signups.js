@@ -150,7 +150,9 @@ export async function syncSignup(env, row, { now = Date.now(), askAgain = true }
       if (old.ok && old.id) drop.add(Number(old.id));
     }
     if (onlyReveals && wait.id) drop.add(Number(wait.id));
-    for (const id of drop) if (has(id)) await kitUntagSubscriber(env, id, sub.id);
+    for (const id of drop) {
+      if (has(id) && !(await kitUntagSubscriber(env, id, sub.id))) return failed(DB, row, 'Kit: could not remove an old tag', now);
+    }
 
     // Kit won't email them yet: Kit's own confirmation, when this sign-up may ask (a function decides: the per-address limit)
     let pending = false;

@@ -50,9 +50,30 @@ export function viewerId(): string {
   }
 }
 
+let cachedNoH264: boolean | null = null;
+/** Headless Linux Chromium link-scanners expose MediaSource without H.264/AAC codecs; real consumer browsers support H.264. */
+function isHeadlessNoCodec(): boolean {
+  if (cachedNoH264 !== null) return cachedNoH264;
+  try {
+    if (typeof MediaSource === 'undefined' || typeof MediaSource.isTypeSupported !== 'function') return (cachedNoH264 = false);
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') return (cachedNoH264 = false);
+    const v = document.createElement('video');
+    if (typeof v?.canPlayType !== 'function') return (cachedNoH264 = false);
+    const mseH264 = MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"')
+      || MediaSource.isTypeSupported('video/mp4; codecs="avc1.4D401E"')
+      || MediaSource.isTypeSupported('video/mp4; codecs="avc1.64001F"');
+    const nativeH264 = !!v.canPlayType('video/mp4; codecs="avc1.42E01E"') || !!v.canPlayType('application/vnd.apple.mpegurl');
+    cachedNoH264 = !mseH264 && !nativeH264;
+    return cachedNoH264;
+  } catch {
+    return (cachedNoH264 = false);
+  }
+}
+
 export function who(): '' | 'staff' | 'test' {
   try { if (navigator.webdriver) return 'test'; } catch { /* no navigator */ }
   try { if (localStorage.getItem(STAFF_KEY) === '1') return 'staff'; } catch { /* storage off */ }
+  if (!humanSign() && isHeadlessNoCodec()) return 'test';
   return '';
 }
 
@@ -152,12 +173,17 @@ export function markHuman(): void {
 }
 
 let mouseMoved = 0;
+let mouseEvents = 0;
 const onInput = (e: Event) => { if (e.isTrusted) markHuman(); };
 const onMouse = (e: Event) => {
   const m = e as PointerEvent;
   if (!m.isTrusted || m.pointerType !== 'mouse') return;
-  mouseMoved += Math.abs(m.movementX || 0) + Math.abs(m.movementY || 0);
-  if (mouseMoved >= HUMAN_MOUSE_PX) markHuman();
+  const step = Math.abs(m.movementX || 0) + Math.abs(m.movementY || 0);
+  if (step <= 0) return;
+  mouseEvents++;
+  mouseMoved += step;
+  // Require at least 3 move events totaling >= 40 px so a single synthetic CDP jump doesn't pass as a human
+  if (mouseEvents >= 3 && mouseMoved >= HUMAN_MOUSE_PX) markHuman();
 };
 // A click into Stream's own player (a cross-origin iframe): the page sees only the window lose focus to it (some
 // browsers move the focus only after the blur, so it's looked at again a moment later)
@@ -282,8 +308,12 @@ export function watchMeter(opts: WatchMeterOptions): { stop: () => void; flush: 
   const send = (sec: number, final: boolean) => {
     lastSentAt = now();
     const pl = snapshot();
-    if (pl) lastPlayer = JSON.stringify(pl);
-    opts.report(opts.kind, sec, final, pl);
+    let sendPl: Record<string, unknown> | null = null;
+    if (pl) {
+      const key = JSON.stringify(pl);
+      if (key !== lastPlayer) { lastPlayer = key; sendPl = pl; }
+    }
+    opts.report(opts.kind, sec, final, sendPl);
   };
   // Only the player's numbers (nothing watched to report): the first time by PLAYER_FIRST_SEC, then when they've changed
   const sendPlayer = (final: boolean) => {

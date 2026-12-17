@@ -281,7 +281,7 @@ test('watch meter: once the phone stops, the player\'s numbers are those of the 
   a.health.restarts = 1; // Stream closed the recording and the player picked up its last seconds
   a.meter.stop();
   const sentA = a.reports.map((x) => x[2]).filter(Boolean);
-  assert.ok(sentA.length >= 3);
+  assert.ok(a.reports.length >= 3 && sentA.length >= 1);
   assert.ok(sentA.every((p) => p.h === 0 && p.hm === 0 && p.x === 0), 'no freeze and no start-over from the end');
   assert.ok(a.reports.length < 12, 'a page left open on the end goes quiet (nothing changed to send)');
 

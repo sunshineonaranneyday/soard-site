@@ -44,6 +44,7 @@
  * player mounted. If neither playback path exists, the Stream iframe takes over.
  */
 import type { LivePlayer } from './live-client';
+import { humanSign, onHuman } from './live-stats';
 
 export type PlayerStatus =
   | 'connecting'   // loading, nothing on screen yet
@@ -362,12 +363,24 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
   let laterTrouble: number[] = [];
   let nativeOnly = false;
   let managedTimer: ReturnType<typeof setTimeout> | undefined;
-  // (straight to it, keeping "connecting" or "reconnecting" on screen: nothing is wrong with the camera)
+  let lastFeedChoice: { src: string; video: string | null; startAt: number; at: number } | null = null;
+  let mediaFallbackRestarts = 0;
+  // (straight to it, keeping "connecting" or "reconnecting" on screen: nothing is wrong with the camera;
+  // reuse the already-resolved DVR src/startAt when still fresh (<5s) to avoid 4 redundant playlist fetches)
   const toSafari = () => {
     if (dead) return;
     if (!nativeOnly) health.fallbacks++;
     nativeOnly = true;
+    const reuse = lastFeedChoice;
     stopEngine();
+    if (reuse && !everPlayed && Date.now() - reuse.at < 5000 && video.canPlayType('application/vnd.apple.mpegurl')) {
+      playingVideo = reuse.video;
+      if (lowLatency && playingVideo) watchDvr(playingVideo);
+      health.engine = 'native';
+      set('connecting');
+      viaNative(reuse.src, reuse.startAt);
+      return;
+    }
     pending = true;
     retryTimer = setTimeout(start, 0);
   };
@@ -498,9 +511,18 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     placePicture(t);
   }
 
+  let nativeCleanup: (() => void) | null = null;
+  let closedTailPos = -1;
+  let closedTailTries = 0;
+  let codecBlocked = false;
   function stopEngine() {
     startToken++;
     nativePlace = null;
+    nativeCleanup?.();
+    nativeCleanup = null;
+    closedTailPos = -1;
+    closedTailTries = 0;
+    codecBlocked = false;
     holding = false;
     clearInterval(holdTimer);
     clearTimeout(retryTimer);
@@ -683,8 +705,14 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
       const s = video.seekable;
       seekTo(Math.max(s.length ? s.start(0) : 0, end - pace.delay));
     };
-    video.addEventListener('loadedmetadata', () => nativePlace?.(), { once: true });
-    video.addEventListener('progress', function place() { if (nativePlace) nativePlace(); else video.removeEventListener('progress', place); });
+    const onLoadedMeta = () => nativePlace?.();
+    const onProgress = () => { if (nativePlace) nativePlace(); else video.removeEventListener('progress', onProgress); };
+    video.addEventListener('loadedmetadata', onLoadedMeta, { once: true });
+    video.addEventListener('progress', onProgress);
+    nativeCleanup = () => {
+      video.removeEventListener('loadedmetadata', onLoadedMeta);
+      video.removeEventListener('progress', onProgress);
+    };
     // Safari's own player then puts a live picture at its own live point once it has the first pieces, over ours: on
     // iPhone Simulator Safari (Nov 19 2026) a new recording placed at 0 started at 10.7 to 14.9 s, its first seconds
     // skipped, with the player before this too. Until the picture is up, put it back where it belongs (a few times at most)
@@ -790,6 +818,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     });
     hls = h;
     let parsed = false;
+    let mediaRecoveries = 0;
     const watchStart = () => {
       clearTimeout(managedTimer);
       managedTimer = setTimeout(() => {
@@ -810,23 +839,46 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     });
     h.on(Hls.Events.ERROR, (_e, d) => {
       if (!d.fatal || hls !== h) return;
-      health.errors++;
+      const unrecoverableCodec = d.type === Hls.ErrorTypes.MEDIA_ERROR
+        && (d.details === 'manifestIncompatibleCodecsError' || d.details === 'bufferIncompatibleCodecsError');
       if (managedOnly && d.type !== Hls.ErrorTypes.NETWORK_ERROR) {
+        if (unrecoverableCodec && !everPlayed) { toSafari(); return; }
+        health.errors++;
         if (!everPlayed && (!parsed || ++hlsTrouble >= 2)) { toSafari(); return; }
         if (everPlayed) {
           const now = Date.now();
           laterTrouble = [...laterTrouble.filter((t) => now - t < MANAGED_LATER_WINDOW_MS), now];
           if (laterTrouble.length >= MANAGED_LATER_ERRORS) { toSafari(); return; }
         }
+      } else if (unrecoverableCodec && !everPlayed && !video.canPlayType('application/vnd.apple.mpegurl')) {
+        // Headless email link-scanners lack H.264/AAC codecs; stop loading cleanly without inflating playback error
+        // telemetry or falling back into Stream's iframe unless a real human interacts with the page.
+        if (humanSign()) { health.errors++; health.engine = 'iframe'; useIframe(); return; }
+        h.stopLoad();
+        engineStopped = true;
+        codecBlocked = true;
+        onHuman(() => {
+          if (!dead && codecBlocked && !everPlayed) { codecBlocked = false; health.engine = 'iframe'; useIframe(); }
+        });
+        return;
+      } else {
+        health.errors++;
       }
-      if (d.type === Hls.ErrorTypes.MEDIA_ERROR) { h.recoverMediaError(); return; }
+      if (d.type === Hls.ErrorTypes.MEDIA_ERROR) {
+        if (mediaRecoveries === 0) { mediaRecoveries++; h.recoverMediaError(); return; }
+        if (mediaRecoveries === 1) { mediaRecoveries++; h.swapAudioCodec(); h.recoverMediaError(); return; }
+        if (++mediaFallbackRestarts >= 3 && everPlayed) { health.engine = 'iframe'; useIframe(); return; }
+        restart();
+        return;
+      }
       // Live, a playlist that can't be read any more with picture still in hand (Stream's answers change as a
       // recording closes): play out what's there; the stall or the end takes it from there
-      if (live && everPlayed && ahead() > 1) { h.stopLoad(); engineStopped = true; return; }
+      if (live && everPlayed && ahead() > 0.25) { h.stopLoad(); engineStopped = true; return; }
       restart();
     });
     h.loadSource(src);
     h.attachMedia(video);
+    if (managedOnly && !everPlayed) watchStart();
   }
 
   async function start() {
@@ -868,6 +920,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
       startAt = look.go.startAt;
       if (playableAt == null) playableAt = Date.now();
       playingVideo = look.go.video;
+      lastFeedChoice = { src, video: playingVideo, startAt, at: Date.now() };
       if (feedEnded) feedEnded = false; // a newer recording: the feed is on again
       if (lowLatency && playingVideo) watchDvr(playingVideo);
     }
@@ -1139,7 +1192,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     // whatever called this, hls.js among them)
     const d = hls?.latestLevelDetails;
     const end = newestSecond();
-    if (d && !d.live && (end == null || end - video.currentTime < 1)) { setTimeout(() => { if (!dead && !pending && !holding) endHere(); }, 0); return; }
+    if (d && !d.live && (end == null || end - video.currentTime < 0.25)) { setTimeout(() => { if (!dead && !pending && !holding) endHere(); }, 0); return; }
     holding = true;
     setForMore(true);
     holdLooks = 0;
@@ -1178,11 +1231,16 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     const resume = lowLatency ? LOW_LATENCY.resume : pace.resume;
     if (!fresh && returnTo == null && edge != null && edge - video.currentTime >= resume) { unhold(); tryPlay(); return; }
     const details = hls?.latestLevelDetails;
-    if (details && !details.live && (edge == null || edge - video.currentTime < 1)) { endHere(); return; }
+    if (details && !details.live && (edge == null || edge - video.currentTime < 0.25)) { endHere(); return; }
     // (closed with more past the held frame: the last seconds, which Stream's playlist leaves out until it closes the
-    // recording (Max's reveal, Nov 20 2026), played out now, with no cushion to wait for; this used to wait for the
-    // next look at the feed and start over)
-    if (details && !details.live && !fresh && returnTo == null) { unhold(); tryPlay(); return; }
+    // recording (Max's reveal, Nov 20 2026), played out now, with no cushion to wait for; if playback didn't advance
+    // past the same timestamp with nothing left buffered, #EXTINF ran past decoded media so finish cleanly)
+    if (details && !details.live && !fresh && returnTo == null) {
+      const pos = Math.round(video.currentTime * 10);
+      if (pos === closedTailPos) closedTailTries++; else { closedTailPos = pos; closedTailTries = 1; }
+      if (closedTailTries > 1 && ahead() <= 0.1) { endHere(); return; }
+      unhold(); tryPlay(); return;
+    }
     // Every few seconds, read the feed too: a newer recording (the phone back after Stream closed the last one),
     // the end, or a player that has stopped reading its playlist while the feed went on
     if (++holdLooks % 4 || looking) return;

@@ -650,6 +650,7 @@ export async function onRequest(context) {
     } catch { /* the page between reveals, as before */ }
   }
 
+  let fetchedRes = null;
   try {
     const kid = isIndex && broadcast ? await currentKid(near, broadcast.state) : null;
     if (kid?.published) kid.card = await cardFor(context, `/live/${kid.slug}/`);
@@ -693,6 +694,7 @@ export async function onRequest(context) {
     // (never holding the page: a read that fails, or takes longer than 0.8 s, leaves the column as the build drew it)
     const partnersAsk = kid ? Promise.race([partnerRows(near).catch(() => null), new Promise((done) => setTimeout(() => done(null), 800))]) : null;
     const res = await next(kid || party || bar || schedule || first ? fresh(request) : request);
+    fetchedRes = res;
     if (res.status === 404 && pageKid) return Response.redirect(`${url.origin}/live/${url.search}`, 302);
     if (res.status !== 200 || !(res.headers.get('content-type') || '').includes('text/html') || !(kid || party || bar || schedule || first)) return ours(res);
     const [shown, designData, reveals, partnerList] = await Promise.all([messagesAsk, designAsk, revealsAsk, partnersAsk]);
@@ -744,8 +746,9 @@ export async function onRequest(context) {
       }));
     }
     return ours(addBar(page, bar));
-  } catch {
-    return ours(await next());
+  } catch (err) {
+    console.error('[live/ssr]', err?.message || err);
+    return ours(fetchedRes && !fetchedRes.bodyUsed ? fetchedRes : await next());
   }
 }
 

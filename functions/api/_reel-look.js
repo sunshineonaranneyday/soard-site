@@ -39,6 +39,8 @@ const CF_HASH = 'ROYFuPmfN2vPS6mt5sCkZQ';
 export const LOGO_URL = `https://imagedelivery.net/${CF_HASH}/brand-logo-circle-display/w=400`;
 const MEDIAPIPE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
 const FACE_MODEL = 'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite';
+const TFJS_URL = 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js';
+const BLAZEFACE_URL = 'https://cdn.jsdelivr.net/npm/@tensorflow-models/blazeface@0.0.7/dist/blazeface.min.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const cssUrl = (u) => `url("${String(u || '').replace(/["\\\n]/g, '')}")`;
@@ -56,10 +58,37 @@ function fontFaces(base = SITE) {
  * window.findFaces(img) → [{ x, y, w, h, score }] in the picture's own pixels, the strongest first. The
  * detector (BlazeFace, short range) only sees faces that fill a good part of its 128 px input, so it looks at
  * the whole picture and at half-size tiles overlapping by half, and keeps faces seen at 0.6 or more, merged.
+ * MediaPipe's Web WASM binds textures via WebGL even on delegate: 'CPU' (crashing with activeTexture in
+ * Cloudflare Browser Rendering when WebGL is disabled, Dec 16 2026); when WebGL is unavailable or MediaPipe
+ * throws, this falls back to pure-CPU TensorFlow.js BlazeFace.
  */
 export const FACES_JS = `
-window.findFaces = async (img, { timeoutMs = 8000 } = {}) => {
-  const load = async () => {
+window.findFaces = async (img, { timeoutMs = 15000 } = {}) => {
+  const hasWebGl = () => {
+    if (window.__hasWebGl !== undefined) return window.__hasWebGl;
+    try {
+      const c = document.createElement('canvas');
+      const gl = c.getContext('webgl2') || c.getContext('webgl');
+      window.__hasWebGl = !!gl;
+      gl?.getExtension?.('WEBGL_lose_context')?.loseContext?.();
+      return window.__hasWebGl;
+    } catch {
+      return (window.__hasWebGl = false);
+    }
+  };
+  const loadScript = (src) => {
+    window.__scripts ||= {};
+    if (!window.__scripts[src]) {
+      window.__scripts[src] = new Promise((res, rej) => {
+        const s = document.createElement('script'); s.src = src;
+        s.onload = () => res();
+        s.onerror = () => { s.remove(); delete window.__scripts[src]; rej(new Error('failed to load ' + src)); };
+        document.head.appendChild(s);
+      });
+    }
+    return window.__scripts[src];
+  };
+  const loadMediaPipe = async () => {
     if (!window.__fd) {
       const { FaceDetector, FilesetResolver } = await import('${MEDIAPIPE}/vision_bundle.mjs');
       const vision = await FilesetResolver.forVisionTasks('${MEDIAPIPE}/wasm');
@@ -67,22 +96,67 @@ window.findFaces = async (img, { timeoutMs = 8000 } = {}) => {
     }
     return window.__fd;
   };
-  const fd = await Promise.race([load(), new Promise((_, no) => setTimeout(() => no(new Error('face detector timed out')), timeoutMs))]);
-  const W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
-  const found = [];
-  const look = (sx, sy, sw, sh) => {
-    const c = document.createElement('canvas');
-    const k = 256 / Math.max(sw, sh);
-    c.width = Math.round(sw * k); c.height = Math.round(sh * k);
-    c.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
-    for (const d of fd.detect(c).detections) {
-      const b = d.boundingBox, s = d.categories?.[0]?.score || 0;
-      if (s >= 0.6) found.push({ x: sx + b.originX / k, y: sy + b.originY / k, w: b.width / k, h: b.height / k, score: s });
+  const loadCpuBlaze = async () => {
+    if (!window.__cpuFd) {
+      await loadScript('${TFJS_URL}');
+      await loadScript('${BLAZEFACE_URL}');
+      await window.tf.setBackend('cpu');
+      await window.tf.ready();
+      window.__cpuFd = await window.blazeface.load({ scoreThreshold: 0.92 });
     }
+    return window.__cpuFd;
   };
-  look(0, 0, W, H);
+  const withTimeout = (p, ms = timeoutMs) => new Promise((res, rej) => {
+    const t = setTimeout(() => rej(new Error('face detector timed out')), ms);
+    Promise.resolve(p).then((v) => { clearTimeout(t); res(v); }, (e) => { clearTimeout(t); rej(e); });
+  });
+  const W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
+  const tiles = [[0, 0, W, H]];
   const S = Math.round(Math.min(W, H) / 2);
-  for (let y = 0; y + S <= H + 1; y += S / 2) for (let x = 0; x + S <= W + 1; x += S / 2) look(Math.min(x, W - S), Math.min(y, H - S), S, S);
+  for (let y = 0; y + S <= H + 1; y += S / 2) for (let x = 0; x + S <= W + 1; x += S / 2) tiles.push([Math.min(x, W - S), Math.min(y, H - S), S, S]);
+  const runMediaPipe = async () => {
+    const fd = await withTimeout(loadMediaPipe());
+    const found = [];
+    for (const [sx, sy, sw, sh] of tiles) {
+      const c = document.createElement('canvas');
+      const k = 256 / Math.max(sw, sh);
+      c.width = Math.round(sw * k); c.height = Math.round(sh * k);
+      c.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+      for (const d of fd.detect(c).detections) {
+        const b = d.boundingBox, s = d.categories?.[0]?.score || 0;
+        if (s >= 0.6) found.push({ x: sx + b.originX / k, y: sy + b.originY / k, w: b.width / k, h: b.height / k, score: s });
+      }
+    }
+    return found;
+  };
+  const runCpuBlaze = async () => {
+    const model = await withTimeout(loadCpuBlaze(), Math.max(timeoutMs, 25000));
+    const deadline = Date.now() + timeoutMs;
+    const found = [];
+    for (const [sx, sy, sw, sh] of tiles) {
+      if (Date.now() > deadline) break;
+      const c = document.createElement('canvas');
+      const k = 256 / Math.max(sw, sh);
+      c.width = Math.round(sw * k); c.height = Math.round(sh * k);
+      c.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+      const preds = await model.estimateFaces(c, false);
+      for (const d of preds) {
+        const s = Number(Array.isArray(d.probability) || ArrayBuffer.isView(d.probability) ? d.probability[0] : d.probability);
+        if (Number.isFinite(s) && s >= 0.92 && d.topLeft && d.bottomRight) {
+          const [x1, y1] = d.topLeft, [x2, y2] = d.bottomRight;
+          if (x2 > x1 && y2 > y1) found.push({ x: sx + x1 / k, y: sy + y1 / k, w: (x2 - x1) / k, h: (y2 - y1) / k, score: s });
+        }
+      }
+    }
+    return found;
+  };
+  let found;
+  if (hasWebGl() && !window.__mpFailed) {
+    try { found = await runMediaPipe(); }
+    catch { window.__mpFailed = true; found = await runCpuBlaze(); }
+  } else {
+    found = await runCpuBlaze();
+  }
   // The same face seen in several tiles: one, at its best
   const iou = (a, b) => { const ix = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)), iy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y)); const i = ix * iy; return i / (a.w * a.h + b.w * b.h - i); };
   const faces = [];

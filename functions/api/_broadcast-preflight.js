@@ -66,11 +66,14 @@ export async function run(env, config, state, health, { hub = null } = {}) {
     }
   }
 
-  // Mic check on the private rehearsal feed
+  // Mic check on the private rehearsal feed: a newer failed/silent check (>2 min after a prior good check) must warn instead of hiding behind the older pass
   const r = health?.rehearsal;
+  const goodMs = r?.goodAt ? Date.parse(r.goodAt) : NaN;
+  const lastMs = r?.lastAt ? Date.parse(r.lastAt) : NaN;
+  const newerProblem = Number.isFinite(lastMs) && Date.now() - lastMs < MIC_CHECK_FRESH_MS && r?.verdict && r.verdict !== 'ok' && (!Number.isFinite(goodMs) || lastMs - goodMs > 2 * 60e3);
   if (!config.rehearsalInput?.uid) add('micCheck', 'warn', 'No rehearsal feed for a private mic check', null, 'Settings → Phones → Create rehearsal feed, then scan its code with the phone.');
-  else if (r?.goodAt && Date.now() - Date.parse(r.goodAt) < MIC_CHECK_FRESH_MS) add('micCheck', 'ok', `Mic check passed ${ago(r.goodAt)}`, r.goodLufs != null ? `${Math.round(r.goodLufs)} LUFS` : null);
-  else if (r?.lastAt && Date.now() - Date.parse(r.lastAt) < MIC_CHECK_FRESH_MS) add('micCheck', 'warn', `Last mic check had a problem: ${VERDICT_WORDS[r.verdict] || r.verdict}`, ago(r.lastAt), 'Check the mic and run the rehearsal feed again until the mic check says "Sound is good".');
+  else if (newerProblem) add('micCheck', 'warn', `Last mic check had a problem: ${VERDICT_WORDS[r.verdict] || r.verdict}`, ago(r.lastAt), 'Check the mic and run the rehearsal feed again until the mic check says "Sound is good".');
+  else if (Number.isFinite(goodMs) && Date.now() - goodMs < MIC_CHECK_FRESH_MS) add('micCheck', 'ok', `Mic check passed ${ago(r.goodAt)}`, r.goodLufs != null ? `${Math.round(r.goodLufs)} LUFS` : null);
   else add('micCheck', 'warn', 'No mic check in the last 2 days', null, 'Phone on the rehearsal code, start Larix, talk normally, and watch the mic check on Broadcast → Now.');
 
   // Facebook

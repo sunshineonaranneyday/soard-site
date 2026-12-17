@@ -303,10 +303,27 @@ export async function syncYouTubeLive(env, config, state, work = [], { now = Dat
       Object.assign(rec, { streamId: s.id, streamMask: mask });
     }
 
-    // 2. Lives for nothing now: a cancelled or replaced reveal's never ran (deleted), an ended reveal's is ended
+    // 2. Lives for nothing now: a cancelled or replaced reveal's never ran (deleted), an ended reveal's is ended.
+    // Re-check YouTube before ever deleting a broadcast: if it auto-started since our last poll, end it instead of destroying its VOD.
+    let cleanupErr = null;
     for (const l of open) {
       if (want && l.for === want.broadcastId) continue;
-      if (ON_AIR.has(l.status)) await endLive(api, l, work);
+      if (!ON_AIR.has(l.status)) {
+        try {
+          const d = await api('GET', 'liveBroadcasts', { part: 'id,snippet,status', id: l.id });
+          const b = d.items?.[0];
+          if (!b) { Object.assign(l, { status: 'deleted', endedAt: nowIso(now) }); continue; }
+          const st = b.status?.lifeCycleStatus || l.status;
+          l.status = st;
+          if (b.snippet?.actualStartTime) l.aired = true;
+          if (st === 'complete') { l.endedAt ||= b.snippet?.actualEndTime || nowIso(now); continue; }
+        } catch (err) {
+          // Never delete blindly when YouTube couldn't be reached; rethrow after the loop so nextLook schedules a retry.
+          cleanupErr ||= err;
+          continue;
+        }
+      }
+      if (ON_AIR.has(l.status) || l.aired) await endLive(api, l, work);
       else await dropLive(api, l, work);
     }
 
@@ -416,6 +433,7 @@ export async function syncYouTubeLive(env, config, state, work = [], { now = Dat
           .map((x) => ({ id: x.id, title: x.snippet?.title || null, scheduledAt: x.snippet?.scheduledStartTime || null }));
       }
     }
+    if (cleanupErr) throw cleanupErr;
     Object.assign(rec, { quick, error: null, errorAt: null });
   } catch (e) {
     Object.assign(rec, { quick, error: e.message, errorAt: nowIso(now) });
@@ -444,6 +462,7 @@ export function preflightItem(rec, state, config) {
     return { status: 'fail', label: 'The reveal has no YouTube live yet', detail: rec.error || 'The site makes it within a few minutes of the countdown going up.', fix: 'Settings → YouTube says what went wrong.' };
   }
   if (!l.bound || l.bound !== rec.streamId) return { status: 'warn', label: 'The reveal\'s YouTube live isn\'t tied to the stream key yet', detail: rec.error || null, fix: 'The site ties it on its next look; Settings → YouTube says what went wrong.' };
+  if (rec.error) return { status: 'warn', label: `YouTube live exists, but the last check had an error`, detail: rec.error, fix: 'Check Settings → YouTube before reveal day.', url: `https://www.youtube.com/watch?v=${l.id}` };
   const { day, time } = whenParts(l.scheduledAt || state.scheduledAt, config?.timezone);
   return { status: 'ok', label: `YouTube live is ready: ${l.title}`, detail: `${day} at ${time}, public, starts when the phone does`, url: `https://www.youtube.com/watch?v=${l.id}` };
 }

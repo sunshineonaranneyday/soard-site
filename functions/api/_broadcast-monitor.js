@@ -28,7 +28,7 @@
 import * as stream from './_stream-live.js';
 import * as fb from './_broadcast-fb.js';
 import * as yt from './_youtube.js';
-import { autoOn as ytAutoOn } from './_youtube-live.js';
+import { autoOn as ytAutoOn, readRecord as readYtRecord, liveFor as ytLiveFor } from './_youtube-live.js';
 import * as notify from './_broadcast-notify.js';
 import { probeFeed, deadSide, AUDIO } from './_stream-probe.js';
 
@@ -48,6 +48,7 @@ export const RULES = {
   feedAfter: 45e3,
   weakAfter: 30e3,
   disconnectedAfter: 10e3,
+  disconnectedOverAfter: 30e3, // while staff were just texted "Is the reveal over?", wait before Slack alert so clean endings don't false-alarm
   fbGrace: 120e3,
   ytGrace: 150e3,
   greenAfter: 60e3,       // live this long with nothing wrong before "All green"
@@ -179,9 +180,9 @@ async function facebookLive(env, config, state) {
       if (value.live) value.viewers = n;
     } else {
       const [read, n] = await Promise.all([fb.fbCurrentLiveRead(env), counting]);
-      // As before for the alerts (no live video found = not live); `answered` tells the reveal stats whether that's known
+      // Surface Graph API read errors as ok: false (unknown) instead of triggering false "Post not live" alerts
       const cur = read.live;
-      value = { configured: true, ok: true, answered: read.ok, live: !!cur, permalink: cur?.permalink || state.fb?.permalink || null, videoId: cur?.id || null, error: null };
+      value = { configured: true, ok: read.ok !== false, answered: read.ok, live: !!cur, permalink: cur?.permalink || state.fb?.permalink || null, videoId: cur?.id || null, error: read.ok === false ? (read.error || 'Facebook read failed') : null };
       if (value.live) value.viewers = n;
     }
   } catch (e) {
@@ -191,9 +192,22 @@ async function facebookLive(env, config, state) {
   return value;
 }
 
-async function youtubeLive(env, config) {
+async function youtubeLive(env, config, state = null) {
   if (!yt.youtubeConfigured(env)) return { configured: false };
   try {
+    const auto = ytAutoOn(env, config);
+    // When the site created this reveal's YouTube live, query that exact video (1 quota unit, instant)
+    // instead of hitting playlistItems + 100-unit search.list across cold isolates.
+    if (auto && state?.broadcastId && env.DB) {
+      const rec = await readYtRecord(env.DB).catch(() => null);
+      const known = rec ? ytLiveFor(rec, state.broadcastId) : null;
+      if (known?.id) {
+        const direct = await yt.videoLiveStatus(env, known.id);
+        if (direct.ok === false || (direct.ok && (direct.live || direct.upcoming))) {
+          return { configured: true, auto, channelId: null, channelTitle: null, ...direct };
+        }
+      }
+    }
     const url = config.youtube?.channelUrl || '';
     let ch = ytChannelCache.get(url);
     if (!ch || ch.error) {
@@ -203,7 +217,7 @@ async function youtubeLive(env, config) {
     }
     if (ch.error) return { configured: true, ok: false, error: ch.error };
     const now = await yt.liveNow(env, ch.id);
-    return { configured: true, auto: ytAutoOn(env, config), channelId: ch.id, channelTitle: ch.title, ...now };
+    return { configured: true, auto, channelId: ch.id, channelTitle: ch.title, ...now };
   } catch (e) {
     return { configured: true, ok: false, error: e.message };
   }
@@ -248,13 +262,19 @@ export function destinations({ config, state, phoneLive, liveForMs, probe, viewe
   out.site.url = state.kidSlug ? `${SITE_ORIGIN}/live/${state.kidSlug}/` : `${SITE_ORIGIN}/live/`;
   out.site.viewers = viewers ?? null;
 
-  // Facebook
-  const fbOut = config.facebook?.mode === 'api' && state.fb?.outputUid ? { exists: true, enabled: true } : outputOf('facebook');
+  // Facebook: in API mode, Facebook is enabled even if output creation hasn't succeeded yet (so failures alert and never report "All green")
+  const fbApi = config.facebook?.mode === 'api';
+  const fbOut = fbApi ? { exists: true, enabled: true } : outputOf('facebook');
   out.facebook = { url: facebook?.permalink || config.facebook?.pageUrl || null };
-  if (!fbOut) Object.assign(out.facebook, { status: 'off', title: 'Not set up', detail: config.facebook?.mode === 'api' ? 'API mode creates the output when the phone connects.' : 'Add the persistent stream key in Settings → Facebook.' });
+  if (!fbOut) Object.assign(out.facebook, { status: 'off', title: 'Not set up', detail: fbApi ? 'API mode creates the output when the phone connects.' : 'Add the persistent stream key in Settings → Facebook.' });
   else if (!fbOut.exists) Object.assign(out.facebook, { status: 'warn', title: 'Output missing in Stream', detail: 'Stream has no Facebook output, so nothing is sent.', fix: 'Paste the stream key again in Settings → Facebook.' });
   else if (!fbOut.enabled) Object.assign(out.facebook, { status: 'off', title: 'Paused', detail: 'Resume it in Settings → Facebook to send the reveal there.' });
   else if (!live) Object.assign(out.facebook, { status: 'idle', title: 'Ready', detail: 'Stream sends to Facebook when the phone connects.' });
+  else if (fbApi && !state.fb?.outputUid) {
+    if (!facebook?.configured) Object.assign(out.facebook, { status: 'warn', title: 'Post not live', detail: 'FB_PAGE_ID / FB_PAGE_TOKEN aren\'t set, so the site couldn\'t start the Facebook post.', fix: 'Start it from Live Producer.', action: { label: 'Open Live Producer', url: LIVE_PRODUCER_URL } });
+    else if (settling(RULES.fbGrace) && !state.fb?.needsReview) Object.assign(out.facebook, { status: 'wait', title: 'Starting', detail: 'Facebook usually starts the post within a minute.' });
+    else Object.assign(out.facebook, { status: 'warn', title: 'Post not live', detail: state.fb?.lastError ? `Facebook said: ${state.fb.lastError}` : 'The site couldn\'t start the Facebook post.', fix: 'Start it from Live Producer.', action: { label: 'Open Live Producer', url: LIVE_PRODUCER_URL } });
+  }
   else if (!facebook?.configured) Object.assign(out.facebook, { status: 'unknown', title: 'Sending (can\'t confirm)', detail: 'FB_PAGE_ID / FB_PAGE_TOKEN aren\'t set, so the site can\'t see the Page.', fix: 'Check the Page yourself.', action: { label: 'Live Producer', url: LIVE_PRODUCER_URL } });
   else if (facebook.ok === false) Object.assign(out.facebook, { status: 'unknown', title: 'Sending (can\'t confirm)', detail: `Facebook didn't answer: ${facebook.error}` });
   else if (facebook.live) {
@@ -311,7 +331,7 @@ export async function report(env, config, state, health, { feed = 'live' } = {})
     phoneLive ? probeFeed(code, input.uid) : null,
     phoneLive && feed === 'live' ? stream.liveViewers(code, input.uid) : null,
     phoneLive && feed === 'live' ? facebookLive(env, config, state) : null,
-    phoneLive && feed === 'live' ? youtubeLive(env, config) : null,
+    phoneLive && feed === 'live' ? youtubeLive(env, config, state) : null,
   ]);
   const liveAt = feed === 'live' && (state.phase === 'live' || state.phase === 'ending') ? (state.segmentAt || state.liveAt) : null;
   const liveForMs = phoneLive && liveAt ? Date.now() - Date.parse(liveAt) : null;
@@ -520,20 +540,25 @@ export async function watch(env, config, state, health, work, record = async () 
   m.at = c.at;
   if (!uid) return;
 
-  // Reconnects show up as a new segmentAt
+  // Reconnects show up as a new segmentAt; reset sequence history so a new recording's seq counter doesn't trigger false weakSignal
   if (state.segmentAt && state.segmentAt !== m.lastSegmentAt) {
-    if (m.lastSegmentAt) m.reconnects.push(c.at);
+    if (m.lastSegmentAt) {
+      m.reconnects.push(c.at);
+      m.seq = [];
+      m.lastSequence = null;
+      m.frozenSince = null;
+    }
     m.lastSegmentAt = state.segmentAt;
   }
 
   // The phone away: a drop the site is riding out (state.gapSince, still live) or the reveal ending
   if (state.phase === 'ending' || state.gapSince) {
-    // Facebook and YouTube aren't read while the phone is away: not known (a short gap carries the last reading)
-    m.fbViewers = null; m.ytViewers = null;
+    // Only clear viewers when actually ending; a short gap carries the last known reading
+    if (state.phase === 'ending') { m.fbViewers = null; m.ytViewers = null; }
     // A pause ends when the phone stops
     if (m.pausedSince) { m.pausedMs = (m.pausedMs || 0) + Math.max(0, c.now - Date.parse(m.pausedSince)); m.pausedSince = null; }
     await encoderWatch(env, config, state, health, m, c, { away: true });
-    await c.raise('disconnected', { level: 'error', after: RULES.disconnectedAfter, title: 'The phone lost its connection', detail: `The site keeps the reveal live for 2 minutes. After that it shows the reveal ended, and a phone back within 15 more minutes still picks the same reveal up again.${overQuestion ? ' Staff got a text asking if the reveal is over (Y ends it, N keeps it on air).' : ''}`, fix: 'Check that Larix is still streaming. If it stopped, tap Start: the reveal picks up where it left off.', text: !overQuestion });
+    await c.raise('disconnected', { level: overQuestion ? 'warn' : 'error', after: overQuestion ? RULES.disconnectedOverAfter : RULES.disconnectedAfter, title: 'The phone lost its connection', detail: `The site keeps the reveal live for 2 minutes. After that it shows the reveal ended, and a phone back within 15 more minutes still picks the same reveal up again.${overQuestion ? ' Staff got a text asking if the reveal is over (Y ends it, N keeps it on air).' : ''}`, fix: 'Check that Larix is still streaming. If it stopped, tap Start: the reveal picks up where it left off.', text: !overQuestion });
     return;
   }
   await c.clear('disconnected');
@@ -547,7 +572,7 @@ export async function watch(env, config, state, health, work, record = async () 
     connectionStatus(env, uid),
     stream.streamConfigured(env) ? stream.listOutputs(env, uid).catch(() => null) : null,
     facebookLive(env, config, state),
-    youtubeLive(env, config),
+    youtubeLive(env, config, state),
   ]);
   if (viewers != null) m.peakViewers = Math.max(m.peakViewers ?? 0, viewers);
   m.probeError = probe.error || null;
@@ -579,7 +604,7 @@ export async function watch(env, config, state, health, work, record = async () 
 
     const reading = paused ? 'paused' : verdict;
     m.stats[reading] = (m.stats[reading] || 0) + 1;
-    if (a.lufs != null) { m.lufsPower += Math.pow(10, a.lufs / 10); m.lufsCount++; }
+    if (a.lufs != null && !paused) { m.lufsPower += Math.pow(10, a.lufs / 10); m.lufsCount++; }
     const last = m.series[m.series.length - 1];
     if (!last || c.liveForMs / 1000 - last[0] >= 30) {
       m.series.push([Math.round(c.liveForMs / 1000), a.lufs != null ? Math.round(a.lufs) : null, (reading || 'u')[0]]);
@@ -608,6 +633,12 @@ export async function watch(env, config, state, health, work, record = async () 
     // Picture and signal: the playlist must keep pace with real time
     const seq = probe.video?.lastSequence;
     const segSec = probe.video?.avgSegmentSec || probe.video?.segmentSec || 4;
+    // Reset sequence tracking if Stream switched recordings (sequence number dropped)
+    if (seq != null && m.lastSequence != null && seq < m.lastSequence) {
+      m.seq = [];
+      m.lastSequence = null;
+      m.frozenSince = null;
+    }
     if (seq != null) {
       if (m.lastSequence === seq) {
         m.frozenSince ||= m.sequenceAt || c.at;
@@ -633,7 +664,9 @@ export async function watch(env, config, state, health, work, record = async () 
   await encoderWatch(env, config, state, health, m, c, { probe, paused: !!m.pausedSince });
 
   // Destinations: confirmed live times go in the report; problems after their grace go to Slack
-  const d = destinations({ config, state, phoneLive: true, liveForMs: c.liveForMs, probe, viewers, outputs: outputsRes?.ok ? outputsRes.result || [] : null, facebook, youtube });
+  // Use segmentAt for destination grace periods so a rejoin (which opens a new FB/YT live) gets its full grace window
+  const segmentForMs = state.segmentAt ? Math.max(0, c.now - Date.parse(state.segmentAt)) : c.liveForMs;
+  const d = destinations({ config, state, phoneLive: true, liveForMs: segmentForMs, probe, viewers, outputs: outputsRes?.ok ? outputsRes.result || [] : null, facebook, youtube });
   m.destinations = Object.fromEntries(Object.entries(d).map(([k, v]) => [k, v.status]));
   // How many watch on Facebook and YouTube right now, sampled every 30 s for the reveal stats (_reveal-stats.js
   // sampleLive): a number when it's known, 0 when the place is set up and not live yet, null when nobody knows
@@ -689,7 +722,12 @@ export async function finish(env, config, state, health, record = async () => {}
   const end = Date.parse(state.endedAt || nowIso());
   const liveFrom = Date.parse(state.liveAt || m.startedAt);
   for (const [key, open] of Object.entries(m.issues)) {
-    m.closed.push({ key, title: open.title, since: open.since, resolvedAt: new Date(end).toISOString(), seconds: Math.round((end - Date.parse(open.since)) / 1000), atEnd: true });
+    const cleanEndDisconnect = key === 'disconnected' && !!state.overSaid;
+    if (!cleanEndDisconnect) {
+      m.closed.push({ key, title: open.title, since: open.since, resolvedAt: new Date(end).toISOString(), seconds: Math.round((end - Date.parse(open.since)) / 1000), atEnd: true });
+    }
+    const issueKey = `live:${state.broadcastId || 'broadcast'}:${key}`;
+    await notify.slackResolved(env, issueKey, notify.adminCard({ level: 'info', resolves: issueKey, title: cleanEndDisconnect ? 'Reveal ended cleanly' : 'Reveal ended', detail: cleanEndDisconnect ? 'Staff confirmed the reveal was over.' : 'Closed when the reveal ended.', url: ADMIN_URL }), { summary: cleanEndDisconnect ? 'Reveal ended cleanly.' : 'Closed when the reveal ended.' }).catch(() => {});
   }
   m.issues = {};
   if (m.pausedSince) { m.pausedMs = (m.pausedMs || 0) + Math.max(0, end - Date.parse(m.pausedSince)); m.pausedSince = null; }

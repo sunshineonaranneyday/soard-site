@@ -162,6 +162,13 @@ function createClient() {
   };
 
   let unreachable = false;
+  // Never let a slower HTTP /api/broadcast response overwrite a newer WebSocket state backwards (e.g. live → scheduled)
+  const isStaleState = (incoming: LiveState, current: LiveState | null): boolean => {
+    if (!current?.updatedAt || !incoming?.updatedAt) return false;
+    const inMs = Date.parse(incoming.updatedAt);
+    const curMs = Date.parse(current.updatedAt);
+    return Number.isFinite(inMs) && Number.isFinite(curMs) && inMs < curMs;
+  };
   // No answer to wait for any more: whatever state the hub gave is heard (its reminders unknown)
   const failed = () => { settled = true; if (state) { emit(); return; } unreachable = true; fire('unreachable', {}); };
   async function fetchState() {
@@ -172,9 +179,10 @@ function createClient() {
       if (!res.ok) { failed(); return; }
       const data = await res.json();
       if (data?.state) {
-        state = data.state; reminders = data.reminders || null; timezone = data.timezone || null;
+        reminders = data.reminders || null; timezone = data.timezone || null;
         settled = true;
-        stateChanged();
+        if (!isStaleState(data.state, state)) { state = data.state; stateChanged(); }
+        else if (!staffHeld) emit();
       } else {
         // Answered with no state yet (the hub has no snapshot): the hub's own, if it gave one, is heard now
         settled = true;
@@ -203,23 +211,29 @@ function createClient() {
 
   function connect() {
     if (rehearsal || !('WebSocket' in window)) { schedulePoll(); return; }
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+    let sock: WebSocket;
     try {
-      ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/live-ws`);
+      sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/live-ws`);
     } catch { schedulePoll(); return; }
-    ws.onopen = () => {
+    ws = sock;
+    sock.onopen = () => {
+      if (ws !== sock) return;
       wsOk = true; failures = 0;
+      clearTimeout(reconnectTimer); reconnectTimer = undefined;
       if (watching) joinParty();
       fire('connection', { connected: true });
       clearTimeout(pollTimer);
       clearInterval(pingTimer);
-      pingTimer = setInterval(() => { try { ws?.send('ping'); } catch { /* closing */ } }, 25_000);
+      pingTimer = setInterval(() => { try { if (ws === sock) sock.send('ping'); } catch { /* closing */ } }, 25_000);
     };
-    ws.onmessage = (ev) => {
+    sock.onmessage = (ev) => {
+      if (ws !== sock) return;
       if (typeof ev.data !== 'string' || ev.data === 'pong') return;
       try {
         const m = JSON.parse(ev.data);
         if (m.type === 'state') {
-          if (m.state) { state = m.state; stateChanged(); }
+          if (m.state) { if (!isStaleState(m.state, state)) { state = m.state; stateChanged(); } }
           else fetchState(); // hub has no snapshot yet
         } else if (m.type === 'viewers' && typeof m.n === 'number') fire('viewers', { n: m.n });
         else if (m.type === 'react' && m.c && typeof m.c === 'object') fire('react', { c: m.c });
@@ -227,7 +241,8 @@ function createClient() {
         else if (m.type === 'msg-hide' && m.id) fire('msg-hide', { id: m.id });
       } catch { /* ignore */ }
     };
-    ws.onclose = () => {
+    sock.onclose = () => {
+      if (ws !== sock) return;
       if (wsOk) fire('connection', { connected: false });
       wsOk = false;
       clearInterval(pingTimer);
@@ -235,10 +250,10 @@ function createClient() {
       // Quick retries at first; if the hub really isn't there, back off to 5 min and rely on polling
       const delay = failures <= 4 ? Math.min(15_000, 1000 * 2 ** failures) : 5 * 60_000;
       clearTimeout(reconnectTimer);
-      reconnectTimer = setTimeout(connect, delay);
+      reconnectTimer = setTimeout(() => { reconnectTimer = undefined; connect(); }, delay);
       schedulePoll();
     };
-    ws.onerror = () => { try { ws?.close(); } catch { /* already closed */ } };
+    sock.onerror = () => { if (ws !== sock) return; try { sock.close(); } catch { /* already closed */ } };
   }
 
   // Reveal stats counts a visit once its page has seen a person there (live-stats.ts humanSign): the visits this page

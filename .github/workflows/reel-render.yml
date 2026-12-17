@@ -40,10 +40,19 @@ jobs:
           cp scripts/reel-render.mjs /tmp/rr/scripts/
           cp functions/api/_reel-look.js /tmp/rr/functions/api/
           cd /tmp/rr && echo '{"type":"module","private":true}' > package.json && npm install --silent --no-audit --no-fund puppeteer-core@24
+      - name: Write render spec (mask one-time upload URL)
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs');
+            const payload = context.payload.client_payload || {};
+            if (typeof payload.upload === 'string' && payload.upload) core.setSecret(payload.upload);
+            fs.writeFileSync('/tmp/spec.json', JSON.stringify(payload), { mode: 0o600 });
       - name: Draw, lay over, send to Stream
         env:
-          PAYLOAD: ${{ toJSON(github.event.client_payload) }}
           CHROME_PATH: /usr/bin/google-chrome
         run: |
-          printf '%s' "$PAYLOAD" > /tmp/spec.json
           node /tmp/rr/scripts/reel-render.mjs --spec /tmp/spec.json --out /tmp/out --upload
+      - name: Clean up render spec
+        if: always()
+        run: rm -f /tmp/spec.json

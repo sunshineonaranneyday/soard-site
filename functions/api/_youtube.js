@@ -128,6 +128,36 @@ export async function liveNow(env, channelId, { fresh = false } = {}) {
 }
 
 /**
+ * Direct 1-unit status check for a known YouTube broadcast id (when the site created the reveal's live),
+ * avoiding 100-unit search.list calls across cold isolates.
+ * → { ok, live: {...} | null, upcoming: {...} | null, error }
+ */
+export async function videoLiveStatus(env, videoId, { fresh = false } = {}) {
+  if (!youtubeConfigured(env)) return { ok: false, error: NOT_SET, live: null, upcoming: null };
+  if (!/^[\w-]{6,20}$/.test(String(videoId || ''))) return { ok: false, error: 'Invalid YouTube video id', live: null, upcoming: null };
+  const key = `v:${videoId}`;
+  const hit = cache.get(key);
+  if (!fresh && hit && Date.now() - hit.at < CACHE_MS) return hit.value;
+  let value;
+  try {
+    const r = await yt(env, 'videos', { part: 'snippet,liveStreamingDetails', id: videoId });
+    if (!r.ok) throw new Error(r.error);
+    const v = r.data.items?.[0] || null;
+    const status = v?.snippet?.liveBroadcastContent;
+    value = {
+      ok: true,
+      live: status === 'live' ? describe(v) : null,
+      upcoming: status === 'upcoming' ? describe(v) : null,
+      error: null,
+    };
+  } catch (e) {
+    value = { ok: false, live: null, upcoming: null, error: e.message };
+  }
+  if (value.ok) cache.set(key, { at: Date.now(), value });
+  return value;
+}
+
+/**
  * A video's public counts, for Reveal stats → { ok, views, likes, comments, error }
  * (1 quota unit; likes and comments are null when the channel hides them).
  */

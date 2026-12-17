@@ -16,6 +16,7 @@
  */
 
 import { runTick, verifyHubNonce, publishToHub, publicPayload, readState, readConfig, hubStatus, overAskDueIn } from './_broadcast.js';
+import { clientIp } from './_secure.js';
 import { maybeRefreshRevealStats } from './_reveal-stats.js';
 import { maybeNudge } from './_reveal-nudges.js';
 import { maybeSweep, maybeCheckGuests, readConfig as readInviteConfig } from './_reveal-invites.js';
@@ -77,13 +78,44 @@ import { maybeBackupChores } from './_backup.js';
 const HUB_ANSWER_MS = 10 * 1000;
 // What runs after the reply (waitUntil) has about 30 s from it; counted from the call's start, with some to spare
 const AFTER_MS = 28 * 1000;
+// Cheap per-IP guard against unauthenticated callers flooding random UUID nonces at the LiveHub Durable Object
+const BAD_NONCE_LIMIT = 20;
+const BAD_NONCE_WINDOW_MS = 60 * 1000;
+const BAD_NONCE_MAX_IPS = 1000;
+const badNonces = new Map();
+function pruneBadNonces(now) {
+  if (badNonces.size <= 500) return;
+  for (const [k, v] of badNonces) if (now >= v.resetAt) badNonces.delete(k);
+  while (badNonces.size > BAD_NONCE_MAX_IPS) {
+    const oldest = badNonces.keys().next().value;
+    if (oldest === undefined) break;
+    badNonces.delete(oldest);
+  }
+}
+function tooManyBadNonces(request) {
+  const ip = clientIp(request) || 'unknown';
+  const now = Date.now();
+  const hit = badNonces.get(ip);
+  if (hit && now < hit.resetAt && hit.count >= BAD_NONCE_LIMIT) return true;
+  pruneBadNonces(now);
+  return false;
+}
+function noteBadNonce(request) {
+  const ip = clientIp(request) || 'unknown';
+  const now = Date.now();
+  pruneBadNonces(now);
+  const hit = badNonces.get(ip);
+  if (!hit || now >= hit.resetAt) badNonces.set(ip, { count: 1, resetAt: now + BAD_NONCE_WINDOW_MS });
+  else hit.count += 1;
+}
 
 export async function onRequestPost(context) {
   const { env, request } = context;
   const deadline = Date.now() + AFTER_MS;
   const nonce = request.headers.get('x-hub-nonce');
   if (!env.LIVE_HUB) return Response.json({ ok: false, error: 'LIVE_HUB binding missing' }, { status: 503 });
-  if (!(await verifyHubNonce(env, nonce))) return Response.json({ ok: false, error: 'invalid nonce' }, { status: 401 });
+  if (tooManyBadNonces(request)) return Response.json({ ok: false, error: 'rate limited' }, { status: 429 });
+  if (!(await verifyHubNonce(env, nonce))) { noteBadNonce(request); return Response.json({ ok: false, error: 'invalid nonce' }, { status: 401 }); }
 
   let body = {};
   try { body = await request.json(); } catch { /* empty */ }
@@ -106,118 +138,71 @@ export async function onRequestPost(context) {
     let timer;
     const late = new Promise((resolve) => { timer = setTimeout(() => { answered = true; resolve(null); }, HUB_ANSWER_MS); });
     const r = await Promise.race([ticking, late]).finally(() => clearTimeout(timer));
-    // The hub's heartbeat (every minute even when idle) is the site's clock for
-    // reveal work: weekday 8 AM reveal checks, the 6-hourly invite sweep, the
-    // 5-minute invite guest check (new vendors on a job), the 5-minute check
-    // that the live broadcast matches JobTread's next reveal, and the 2-minute
-    // application sweep (retries, videos ready for JobTread, expired drafts),
-    // the hourly check that kids' statuses match their JobTread jobs, and the
-    // 15-minute catch-up check for Zeffy gifts the webhook missed, and the
-    // applications waitlist (its Kit retries, and the email that goes the
-    // minute applications open), and the press monitor (scans every few
-    // hours, files coverage, the weekly link check).
-    // Each decides for itself whether it's due; none ever throws.
-    context.waitUntil(maybeNudge(env));
-    // Reveal stats: the hearts while a reveal is live or on replay, and Facebook's and YouTube's own totals
-    // for the last 30 days' reveals, every 15 minutes at first, then less often (see _reveal-stats.js)
+    // During an active reveal (armed, live, ending) or when a tick outlasted HUB_ANSWER_MS (!r),
+    // keep the isolate, D1 writer, and 6-connection fetch pool dedicated to the broadcast.
+    const livePhase = r?.state?.phase;
+    const onAirOrSlow = !r || livePhase === 'live' || livePhase === 'ending';
+    const inReveal = onAirOrSlow || livePhase === 'armed';
+    // Reveal stats always run (hearts + live viewer samples while live or on replay)
     context.waitUntil(maybeRefreshRevealStats(env, { readState, hubStatus: () => hubStatus(env) }));
-    context.waitUntil(maybeSweep(env));
-    context.waitUntil(maybeCheckGuests(env));
-    // Reveal sign-ups into Kit, and Stops carried out there, for any the sign-up itself couldn't finish (see _reveal-signups.js)
-    context.waitUntil(readConfig(env.DB).then((config) => syncSignups(env, { alert: (o) => alertAdmins(env, config, o) })).catch(() => {}));
-    // Every 4 minutes: an email written in Kit, set to go to all subscribers, that would reach people who asked for
-    // reveal emails or the applications opening only; the reviewers hear once (see _kit-audience-guard.js)
-    context.waitUntil(readInviteConfig(env.DB).then((config) => maybeGuardAudiences(env, { config })).catch(() => {}));
-    // Each confirmed reveal's design (before photos, drawings, board) brought in from JobTread before it, and staff told
-    // 3 days and 1 day out whether it's ready (every 10 minutes; see _reveal-design-auto.js)
-    context.waitUntil(maybeRunRevealDesigns(env));
-    // Demo day invites: a Demo task that moved, a sponsor set, a wake-up JobTread missed (every 5 minutes; see _demo-invites.js)
-    context.waitUntil(maybeCheckDemos(env));
-    context.waitUntil(syncBroadcastSchedule(env));
-    context.waitUntil(maybeSweepApplications(env));
-    context.waitUntil(maybeSyncKidStatuses(env));
-    // Every 10 minutes: Vendors and Sponsors on a job get their logo on the kid's page; no logo, staff are emailed (see _kid-partners.js).
-    // Then room credits: JobTread's Designed By and Monetary Sponsor, as Clareece picks them, reach the website, and a
-    // company picked that isn't on the room goes on, once (see _room-credits.js). In turn, so the two never write a kid at once
-    context.waitUntil(maybeSyncKidPartners(env).catch(() => null).then(() => maybeSyncCredits(env, { deadline })));
-    // Every 15 minutes: each job's vendors (logos on the page, bills and orders) on its JobTread job access, quietly,
-    // and vendor contacts kept in step both ways (see _vendor-access.js)
-    context.waitUntil(maybeSyncVendorAccess(env));
-    context.waitUntil(maybeSweepZeffy(env));
-    // Admin → Donors & Partners: Zeffy's payments read again every 15 minutes (the last 120 days) and nightly (all of them), only
-    // while Zeffy has room in its minute for everything else (see _donors.js)
-    context.waitUntil(maybeReadDonors(env));
-    // Every 15 minutes: Zeffy's donors onto the newsletter in Kit, tagged Donors; anyone who unsubscribed is left alone (see _kit-donors.js)
-    context.waitUntil(maybeSyncDonors(env, { alert: async (e, card) => alertAdmins(e, await readConfig(e.DB), card) }));
-    context.waitUntil(maybeRunWaitlist(env));
-    context.waitUntil(maybeRunPress(env));
-    // Event pages turn into their recap (photos, then sponsors) the morning after (see _event-recap.js)
-    context.waitUntil(maybeRunEventRecaps(env));
-    // Event Recap and Monthly Impact drafts in Kit, hourly (./_newsletter-drafts.js)
-    context.waitUntil(maybeRunNewsletterDrafts(env));
-    // CompanyCam for families in review: their project, home-visit photos to JobTread, the hand-over to the job (see _companycam-sync.js)
-    context.waitUntil(maybeRunCompanyCam(env));
-    // Hourly: JobTread's five file tags (Before, During, After, Design, Plans) kept, with exactly who sees each (see _file-tags.js)
-    context.waitUntil(maybeKeepTags(env));
-    // Every 2 minutes, one job: its photos sorted into Before, During and After by when each was taken (see _photo-stages.js)
-    context.waitUntil(maybeSortPhotos(env, { deadline }));
-    // Past makeovers' photos from Drive onto their JobTread jobs, once a founder turned it on (see _past-photos.js), then
-    // their papers in the time left (see _past-papers.js)
-    context.waitUntil(maybeRunPastPhotos(env, { deadline }).catch(() => null).then(() => maybeRunPastPapers(env, { deadline })));
-    // Admin → Photos & Videos: every photo and video (website, Stream, the Drive archive, JobTread, YouTube) kept in one
-    // index, a step a minute; then photos described for search and Before photos checked for an address (see _media-index.js)
-    context.waitUntil(maybeRunMediaIndex(env, { deadline, describe: describeSome, vocab: buildVocab }));
-    // Headshots renamed in Google Drive to say who's in them, ten a minute (see _drive-names.js)
-    context.waitUntil(maybeNameInDrive(env, { deadline }));
-    // Photos & Videos' intake: an email to photos@ the site didn't hear about, or one that failed, taken in (see _media-inbox.js)
-    context.waitUntil(maybeRunInbox(env, { deadline }));
-    // Every 2 minutes: the next files on JobTread's old tags moved onto the new ones (see _tag-moves.js)
-    context.waitUntil(maybeMoveTags(env, { deadline }));
-    // Every 15 minutes: the backup Worker's MP4s and Stream key, and its alert if it has stopped (see _backup.js)
-    context.waitUntil(maybeBackupChores(env, { deadline, alert: async (card) => alertAdmins(env, await readConfig(env.DB), card) }));
-    // Every open job's CompanyCam photos against JobTread's copies, about hourly (see _companycam-jobs.js)
-    context.waitUntil(maybeCheckJobs(env));
-    // Once per alert redesign: the new Slack cards, posted in one thread (see _slack-preview.js)
-    context.waitUntil(maybeSlackPreview(env));
-    // Once per CAP_SELF_TEST: the application limit's two notices for a sample season, marked as tests (see _application-cap.js)
-    context.waitUntil(maybeCapSelfTest(env));
-    // Every 30 minutes: Resend reports on each email the site sent (it registers its own webhook), and any missed report is caught up (see _email-log.js)
-    context.waitUntil(maybeTrackEmails(env, { alert: async (e, card) => alertAdmins(e, await readConfig(e.DB), card) }));
-    // Job costs every 2 minutes: Mercury charges the webhook missed, new JobTread bills paired with their charges,
-    // notes back to Mercury; every job's ledger every 15 minutes (see _spend.js)
-    context.waitUntil(maybeRunSpend(env));
-    // A check deposited in Mercury becomes its Zeffy record (one check a run)
-    context.waitUntil(maybeRunChecks(env));
-    context.waitUntil(maybeRunFinance(env));
-    // Vendors' W-9s and insurance, kept on the site (JobTread's fields show them): asked for, checked, and held bills let go (see _vendors.js)
-    context.waitUntil(maybeRunVendors(env));
-    // Quiet Kit subscribers: once a day after 10am, while staff have it on in Site Config → Newsletter (see _kit-quiet.js)
-    context.waitUntil(maybeRunQuiet(env));
-    // Daily: subs paid this workers' comp term, and the certificate asked for when none covered the work (see _insurance-audit.js)
-    context.waitUntil(maybeRunInsuranceAudit(env));
-    // The board: Access's sign-in list kept to People → Board (every 5 minutes when it changed), and the month's bank balance once a day (see _board.js)
-    context.waitUntil(maybeRunBoard(env));
-    // The board's signed papers: each signature's signed copy made, its receipt sent, a changed email told to the old address (see _board-sign.js)
-    context.waitUntil(maybeRunSigning(env));
-    // The next meeting's report asks from Peter's Gmail, their due dates, the chair's review, and the replies put on the agenda (see _board-asks.js)
-    context.waitUntil(maybeRunAsks(env));
-    // Staff sign-in follows SOARD's Google accounts: read every 5 minutes, a suspended or deleted one signed out (_staff-access.js)
-    context.waitUntil(maybeSyncStaff(env));
-    // Every staff inbox: receipts to the receipt inbox, family emails onto their JobTread account (see _mail-sweep.js)
-    context.waitUntil(maybeSweepMail(env));
-    // Kid items, read only for now: store order emails in every SOARD inbox (every 3 minutes), then each open makeover's
-    // chosen selections as parts (every 30 minutes); nothing goes to JobTread yet (see _order-sweep.js, _selection-parts.js)
-    // Side by side, so neither waits on the other's time
-    // and check-ins' labels that waited for the printer, printed once it's back on (see _kid-print.js)
-    context.waitUntil(Promise.all([maybeSweepOrders(env), maybeReadSelections(env), maybeWriteKidItems(env), maybePrintWaiting(env)]));
-    // The certificates and W-9s SOARD already had (staff email, JobTread, Ramp): found, read and filed on their JobTread vendor (see _coi-backfill.js)
-    context.waitUntil(maybeRunBackfill(env));
-    // Hourly: SOARD's process Docs in Drive, so Site → Automations knows if Drive stops answering (see _process-docs.js)
-    context.waitUntil(maybeRefreshProcess(env));
-    // Every 6 hours: SOARD's own facts against the IRS's list, its W-9 and its Board Manual (see _org-facts.js)
-    context.waitUntil(maybeCheckOrgFacts(env));
-    // Hourly: what each site's AI cost, by feature, and a post when one jumps or reaches a cap (see _ai-watch.js)
-    context.waitUntil(maybeRunAiWatch(env));
+    // Keep reveal sign-ups and JobTread schedule checks alive during armed (30 min pre-show), pausing only while on air
+    if (!onAirOrSlow) {
+      context.waitUntil(readConfig(env.DB).then((config) => syncSignups(env, { alert: (o) => alertAdmins(env, config, o) })).catch(() => {}));
+      context.waitUntil(syncBroadcastSchedule(env));
+    }
+    if (!inReveal) {
+      context.waitUntil(maybeNudge(env));
+      context.waitUntil(maybeSweep(env));
+      context.waitUntil(maybeCheckGuests(env));
+      // Every 4 minutes: an email written in Kit, set to go to all subscribers, that would reach people who asked for
+      // reveal emails or the applications opening only; the reviewers hear once (see _kit-audience-guard.js)
+      context.waitUntil(readInviteConfig(env.DB).then((config) => maybeGuardAudiences(env, { config })).catch(() => {}));
+      // Each confirmed reveal's design (before photos, drawings, board) brought in from JobTread before it, and staff told
+      // 3 days and 1 day out whether it's ready (every 10 minutes; see _reveal-design-auto.js)
+      context.waitUntil(maybeRunRevealDesigns(env));
+      // Demo day invites: a Demo task that moved, a sponsor set, a wake-up JobTread missed (every 5 minutes; see _demo-invites.js)
+      context.waitUntil(maybeCheckDemos(env));
+      context.waitUntil(maybeSweepApplications(env));
+      context.waitUntil(maybeSyncKidStatuses(env));
+      context.waitUntil(maybeSyncKidPartners(env).catch(() => null).then(() => maybeSyncCredits(env, { deadline })));
+      context.waitUntil(maybeSyncVendorAccess(env));
+      context.waitUntil(maybeSweepZeffy(env));
+      context.waitUntil(maybeReadDonors(env));
+      context.waitUntil(maybeSyncDonors(env, { alert: async (e, card) => alertAdmins(e, await readConfig(e.DB), card) }));
+      context.waitUntil(maybeRunWaitlist(env));
+      context.waitUntil(maybeRunPress(env));
+      context.waitUntil(maybeRunEventRecaps(env));
+      context.waitUntil(maybeRunNewsletterDrafts(env));
+      context.waitUntil(maybeRunCompanyCam(env));
+      context.waitUntil(maybeKeepTags(env));
+      context.waitUntil(maybeSortPhotos(env, { deadline }));
+      context.waitUntil(maybeRunPastPhotos(env, { deadline }).catch(() => null).then(() => maybeRunPastPapers(env, { deadline })));
+      context.waitUntil(maybeRunMediaIndex(env, { deadline, describe: describeSome, vocab: buildVocab }));
+      context.waitUntil(maybeNameInDrive(env, { deadline }));
+      context.waitUntil(maybeRunInbox(env, { deadline }));
+      context.waitUntil(maybeMoveTags(env, { deadline }));
+      context.waitUntil(maybeBackupChores(env, { deadline, alert: async (card) => alertAdmins(env, await readConfig(env.DB), card) }));
+      context.waitUntil(maybeCheckJobs(env));
+      context.waitUntil(maybeSlackPreview(env));
+      context.waitUntil(maybeCapSelfTest(env));
+      context.waitUntil(maybeTrackEmails(env, { alert: async (e, card) => alertAdmins(e, await readConfig(e.DB), card) }));
+      context.waitUntil(maybeRunSpend(env));
+      context.waitUntil(maybeRunChecks(env));
+      context.waitUntil(maybeRunFinance(env));
+      context.waitUntil(maybeRunVendors(env));
+      context.waitUntil(maybeRunQuiet(env));
+      context.waitUntil(maybeRunInsuranceAudit(env));
+      context.waitUntil(maybeRunBoard(env));
+      context.waitUntil(maybeRunSigning(env));
+      context.waitUntil(maybeRunAsks(env));
+      context.waitUntil(maybeSyncStaff(env));
+      context.waitUntil(maybeSweepMail(env));
+      context.waitUntil(Promise.all([maybeSweepOrders(env), maybeReadSelections(env), maybeWriteKidItems(env), maybePrintWaiting(env)]));
+      context.waitUntil(maybeRunBackfill(env));
+      context.waitUntil(maybeRefreshProcess(env));
+      context.waitUntil(maybeCheckOrgFacts(env));
+      context.waitUntil(maybeRunAiWatch(env));
+    }
     // The hub passes `reason` to every open page and keeps `work` in its status, so both go
     // as kinds only ('email', 'kid', 'auto-start'), never kid slugs or send counts
     if (!r) return Response.json({ ok: true, state: (await publicPayload(env)).state, reason: 'tick', work: [], changed: false, cached: false, busy: true });
