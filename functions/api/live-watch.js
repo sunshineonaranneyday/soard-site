@@ -78,7 +78,7 @@ export async function onRequestPost(context) {
     // it), never at the seconds' cost (a failure here leaves them recorded)
     // (an ended reveal can stay the site's current one for days: its end counts the same)
     const endedAt = Date.parse(current?.endedAt || row?.ended_at || '');
-    if (player && (Number.isFinite(endedAt) ? now - endedAt < PLAYER_LATE_MS : !!current)) {
+    if (player && (who.human || sec > 0) && (Number.isFinite(endedAt) ? now - endedAt < PLAYER_LATE_MS : !!current)) {
       // (a person whose video never got a picture sends no seconds; their page's view may have gone to another reveal,
       // the page having been open since, or been lost: the person sign makes it this reveal's visit, so History counts
       // them among those who never got a picture)

@@ -87,9 +87,9 @@ const ICON = {
         </div>
         <!-- The reveal over: once the live video has played its last frame (live-stage.ts), over the soft photo like the
              notes above, never over the video. The replay starts only when asked for -->
-        <div class="stage__end" data-s="end" role="status" hidden>
+        <div class="stage__end" data-s="end" hidden>
           <p class="stage__end-title">That's the reveal!</p>
-          <p class="stage__end-text" data-s="end-text">Thank you for watching.</p>
+          <p class="stage__end-text" data-s="end-text" role="status">Thank you for watching.</p>
           <button class="stage__end-btn" type="button" data-s="end-replay" aria-label="Watch the replay" hidden><Fragment set:html={ICON.play} /><span class="stage__end-long">Watch the replay</span><span class="stage__end-short">Replay</span></button>
           <p class="stage__end-wait" data-s="end-wait">The replay will be here in a few minutes.<span class="stage__end-line" aria-hidden="true"><span class="stage__end-fill" data-s="end-fill"></span></span></p>
         </div>
@@ -218,7 +218,8 @@ const ICON = {
   .stage__player :global(iframe) { width: 100%; height: 100%; border: 0; display: block; }
   /* (no black of its own: until its first picture, what's behind it shows, the frame's dark and the soft photo) */
   .stage__player :global(video) { width: 100%; height: 100%; display: block; object-fit: contain; background: transparent; }
-  .stage[data-pkind='replay'] .stage__player :global(video) { cursor: pointer; }
+  .stage[data-pkind='replay'] .stage__player :global(video),
+  .stage[data-pkind='live'][data-muted] .stage__player :global(video) { cursor: pointer; }
   /* The frame takes the picture's own shape (--ar, data-exact: live-stage.ts), so the picture fills it, and reaches a pixel
      past each edge, where the frame's rounded clip trims it. iPhone Safari draws a video on whole screen pixels: where the
      frame sat at a fraction of one, a column of the frame's dark showed down one side of the picture (Peter's screenshot,

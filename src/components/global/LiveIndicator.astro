@@ -208,7 +208,7 @@
       if (list) reveals = list;
       if (changed) render();
     });
-    setTimeout(() => { if (reveals === null) { reveals = []; render(); } }, REVEALS_WAIT_MS);
+    if (reveals === null) setTimeout(() => { if (reveals === null) { reveals = []; render(); } }, REVEALS_WAIT_MS);
   }
 
   /** Where the banner rests, whether or not it's stepped aside right now */
@@ -275,11 +275,14 @@
   }
 
   function keepClear() {
+    const el = document.getElementById('live-indicator');
+    if (!el || pressing) return; // never moves out from under a press
+    // Skip DOM/layout work on pages where the indicator isn't active (e.g. /live/ while video is decoding)
+    if (!status || (!homeSeen && el.hidden && !currentStage())) return;
     // The page's layout gained or lost its own place for the news (a window widened into the Theater, or the reveal
     // started): it moves there, or back to floating
-    if (!pressing && !!homeNow() !== homeSeen && document.getElementById('live-indicator')) { render(); return; }
-    const el = document.getElementById('live-indicator');
-    if (!el || el.hidden || pressing) return; // never moves out from under a press
+    if (!!homeNow() !== homeSeen) { render(); return; }
+    if (el.hidden) return;
     clearBottomBars(el);
     // Someone tabbed to it: it shows, and holds still
     if (el.querySelector(':focus-visible')) { el.classList.remove('is-aside'); return; }

@@ -114,7 +114,7 @@ function mockWorld({ dispatch = 204, wordsPolls = 2, igRefusesCover = false } = 
     if (bare === `${G}/media1`) return json({ permalink: 'https://www.instagram.com/reel/COLIN/' });
     // Facebook
     if (bare === `${G}/page1/video_reels` && method === 'POST') { const b = Object.fromEntries(new URLSearchParams(init.body)); return json(b.upload_phase === 'start' ? { video_id: '9001' } : { success: true }); }
-    if (bare === 'https://rupload.facebook.com/video-upload/v25.0/9001') return json({ success: true });
+    if (bare === 'https://rupload.facebook.com/video-upload/v25.0/9001') { seen.fbUpload = init.headers?.file_url || null; return json({ success: true }); }
     if (bare === `${G}/9001` && method === 'GET') return json({ id: '9001', permalink_url: '/reel/9001/', status: { video_status: 'ready', publishing_phase: { status: 'complete', publish_status: 'published' } } });
     if (bare === `${G}/9001/comments`) return json({ id: '9001_1' });
     if (bare === `${G}/9001/thumbnails` && method === 'POST') { seen.fbThumb = { preferred: init.body.get('is_preferred'), hasSource: !!init.body.get('source') }; return json({ success: true }); }
@@ -192,8 +192,9 @@ test("Colin's Reel dressed: the cover from the moment, his words on the video by
     assert.equal(w.seen.container.thumb_offset, undefined);
     assert.match(w.seen.container.caption, /^Colin sees his new accessible bathroom for the first time\.\n\nColin lives with STXBP1/);
     assert.match(w.seen.container.caption, /Thank you to Beazer Homes & the Chattahoochee Plantation Women’s Club for making it possible\./);
-    // Facebook: the same, and its Reel's picture is the cover
+    // Facebook: the same dressed video (waited for look), and its Reel's picture is the cover
     assert.equal(r.facebook.stage, 'done');
+    assert.equal(w.seen.fbUpload, 'https://customer-cuav5h47lgfe96ql.cloudflarestream.com/words1/downloads/default.mp4');
     assert.equal(r.facebook.cover, 'set');
     assert.deepEqual(w.seen.fbThumb, { preferred: 'true', hasSource: true });
     // The Short: public, not for kids, the hook as its title, the whole reveal linked

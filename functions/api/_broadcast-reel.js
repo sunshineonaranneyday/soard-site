@@ -167,10 +167,18 @@ export async function detectByAi(env, cues, duration) {
       max_tokens: 60,
       temperature: 0,
     }, viaGateway('broadcast-reel'));
-    const text = typeof out === 'string' ? out : (out?.response ?? JSON.stringify(out));
-    const m = String(text).match(/\{[^}]*\}/);
-    if (!m) return null;
-    const j = JSON.parse(m[0]);
+    const r = out?.response ?? out?.choices?.[0]?.message?.content ?? out;
+    let j = null;
+    if (Array.isArray(r) && r[0] && typeof r[0] === 'object') {
+      j = r[0];
+    } else if (r && typeof r === 'object' && !Array.isArray(r)) {
+      j = r;
+    } else {
+      const m = String(r ?? '').match(/\{[^}]*\}/);
+      if (!m) return null;
+      j = JSON.parse(m[0]);
+    }
+    if (j.revealSeconds == null || j.revealSeconds === '' || typeof j.revealSeconds === 'boolean') return null;
     const seconds = Number(j.revealSeconds);
     const confidence = Math.max(0, Math.min(1, Number(j.confidence) || 0));
     if (!Number.isFinite(seconds) || seconds < 0 || seconds > duration) return null;
@@ -384,7 +392,14 @@ export async function advanceReel(env, config, state, opts = {}) {
   const fail = (error, stage = 'failed') => { set({ stage, error }); events.push(`reel:${stage}`); };
 
   if (igOpen) try {
-    if (Date.now() - Date.parse(reel.startedAt) > PIPELINE_TIMEOUT_MS) { fail('Timed out after 4 hours'); return { state: { ...state, reel }, events }; }
+    if (Date.now() - Date.parse(reel.startedAt) > PIPELINE_TIMEOUT_MS) {
+      if (reel.look && reel.look.step !== 'done') {
+        if (reel.look.video?.watermarkUid) await stream.deleteWatermark(env, reel.look.video.watermarkUid).catch(() => {});
+        reel.look = { ...reel.look, step: 'done', redress: false };
+      }
+      fail('Timed out after 4 hours');
+      return { state: { ...state, reel }, events };
+    }
 
     switch (reel.stage) {
       case 'pending': {
@@ -571,10 +586,12 @@ export function redressReel(reel) {
 const REEL_DONE = ['done', 'failed', 'skipped', 'blocked'];
 const FB_RUPLOAD = 'https://rupload.facebook.com/video-upload/v25.0';
 
-/** Is a Facebook Reel wanted and not finished? (an admin "Post on Facebook" wins over the setting) */
+/** Is a Facebook Reel wanted and not finished? (after the look, so Facebook gets the dressed clip; an admin "Post on Facebook" wins over the setting) */
 function facebookOpen(env, cfg, reel) {
   if (!reel?.mp4Url || reel.stage === 'skipped' || !env.FB_PAGE_ID || !env.FB_PAGE_TOKEN) return false;
   if (cfg.facebook === false && !reel.facebookAsked) return false;
+  if (BEFORE_POSTING.includes(reel.stage)) return false;
+  if (reel.look?.redress && reel.look.step !== 'done') return false;
   return !REEL_DONE.includes(reel.facebook?.stage);
 }
 

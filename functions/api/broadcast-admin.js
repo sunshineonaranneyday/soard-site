@@ -506,15 +506,15 @@ export async function onRequestPost(context) {
         const [state, health] = await Promise.all([b.readState(env.DB), b.readHealth(env.DB)]);
         const feed = body.feed === 'rehearsal' ? 'rehearsal' : 'live';
         const result = await monitor.report(env, config, state, health, { feed });
-        // Watching the rehearsal feed here counts as the mic check for the go/no-go
-        if (feed === 'rehearsal' && monitor.noteRehearsal(health, result.probe)) { await b.writeHealth(env.DB, health); result.rehearsal = health.rehearsal; }
+        // Watching the rehearsal feed here counts as the mic check for the go/no-go (atomic field write so a live monitor isn't clobbered)
+        if (feed === 'rehearsal' && monitor.noteRehearsal(health, result.probe)) { await b.writeHealthField(env.DB, 'rehearsal', health.rehearsal); result.rehearsal = health.rehearsal; }
         return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
       }
       case 'preflight': {
         const [state, health, hub] = await Promise.all([b.readState(env.DB), b.readHealth(env.DB), b.hubStatus(env)]);
         const result = await preflight.run(env, config, state, health, { hub });
         health.preflight = { ...(health.preflight?.broadcastId === state.broadcastId ? health.preflight : { broadcastId: state.broadcastId, posted: {} }), last: result };
-        await b.writeHealth(env.DB, health);
+        await b.writeHealthField(env.DB, 'preflight', health.preflight);
         return Response.json({ success: true, ...result });
       }
       case 'sendTestReminder': {

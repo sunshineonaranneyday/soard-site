@@ -970,7 +970,7 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
       setHidden(sponsorsEl, !sponsorsOn);
       if (sponsorsOn) sponsorsShow?.relayout();
     }
-    document.fonts?.ready.then(() => sponsorsShow?.relayout());
+    document.fonts?.ready.then(() => { if (alive) sponsorsShow?.relayout(); });
 
     // Tapping "See all" or the scrolling logo strip on a phone/tablet glides straight to the full tiered sponsors card
     // (the live video docks automatically into the corner mini-player as it scrolls out of view). Ignore horizontal drags
@@ -1350,15 +1350,16 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
     const gaveUp = () => { spotPending = false; };
     for (const type of ['wheel', 'touchstart', 'keydown']) addEventListener(type, gaveUp, { once: true, passive: true });
     let spotUntil = 0;
+    let spotTimer = 0;
     function restoreSpot() {
-      if (!spotPending || !rendered || !page) return;
+      if (!alive || !spotPending || !rendered || !page) return;
       let saved: { key: string; offset: number } | null = null;
       try { saved = JSON.parse(sessionStorage.getItem(spotKey) || 'null'); } catch { /* storage off */ }
       if (!saved) { spotPending = false; return; }
       const el = page.querySelector<HTMLElement>(saved.key);
       if (!el || !el.getBoundingClientRect().height) {
         spotUntil ||= Date.now() + 5000;
-        if (Date.now() < spotUntil) setTimeout(restoreSpot, 150); else spotPending = false;
+        if (Date.now() < spotUntil) spotTimer = window.setTimeout(restoreSpot, 150); else spotPending = false;
         return;
       }
       spotPending = false;
@@ -1919,6 +1920,9 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
       clearTimeout(fallback);
       offUnreachable();
       ctaWatch?.disconnect();
+      actWatch.disconnect();
+      clearTimeout(spotTimer);
+      sponsorsShow?.destroy();
       design?.destroy();
       for (const i of scopeInputs) i.removeEventListener('change', onScope);
       emailForm?.removeEventListener('input', onTyped);

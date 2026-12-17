@@ -447,7 +447,7 @@ export async function countBannerClick(DB, broadcastId) {
 
 // Health entries that belong to /api/stream-webhook, each written by one statement of its own (noteWebhook,
 // noteEncoderError)
-const WEBHOOK_OWNED = ['$.webhook', '$.encoderError'];
+const WEBHOOK_OWNED = ['$.webhook', '$.encoderError', '$.rehearsal'];
 
 /**
  * Save the health record. Its `webhook` and `encoderError` entries belong to
@@ -460,6 +460,17 @@ export async function writeHealth(DB, h) {
   await DB.prepare(`INSERT INTO site_config (key, data, updated_at) VALUES (?1, ?2, ?3)
     ON CONFLICT(key) DO UPDATE SET data = ${keep}, updated_at = ?3`)
     .bind(HEALTH_KEY, JSON.stringify(h), nowIso()).run();
+}
+
+/** Update a single top-level field of broadcast-health atomically so admin reads never clobber a concurrent live monitor tick. */
+export async function writeHealthField(DB, field, value) {
+  if (!/^[a-zA-Z0-9_]+$/.test(field)) throw new Error(`Invalid health field: ${field}`);
+  const path = `$.${field}`;
+  const now = nowIso();
+  const payload = JSON.stringify(value ?? null);
+  await DB.prepare(`INSERT INTO site_config (key, data, updated_at) VALUES (?1, json_object(?2, json(?3)), ?4)
+    ON CONFLICT(key) DO UPDATE SET data = json_set(CASE WHEN json_valid(site_config.data) AND json_type(site_config.data) = 'object' THEN site_config.data ELSE '{}' END, ?5, json(?3)), updated_at = ?4`)
+    .bind(HEALTH_KEY, field, payload, now, path).run();
 }
 
 /**
@@ -1498,19 +1509,48 @@ export function reminderArgs(state, kind, config = {}) {
   };
 }
 
+async function claimKitLive(DB, broadcastId) {
+  try {
+    const now = Date.now();
+    const made = await DB.prepare(`INSERT OR IGNORE INTO broadcast_sends (broadcast_id, kind, channel, created_at, error) VALUES (?, 'live', 'kit', ?, ?)`)
+      .bind(broadcastId, nowIso(), KIT_SENDING).run().catch(() => null);
+    if ((made?.meta?.changes || 0) > 0) return 'new';
+    const r = await DB.prepare(`UPDATE broadcast_sends SET error = ?, created_at = ? WHERE broadcast_id = ? AND kind = 'live' AND channel = 'kit'
+        AND error IS NOT NULL AND (error != ? OR created_at < ?)`)
+      .bind(KIT_SENDING, new Date(now).toISOString(), broadcastId, KIT_SENDING, new Date(now - KIT_SENDING_STALE_MS).toISOString()).run().catch(() => null);
+    return (r?.meta?.changes || 0) > 0 ? 'again' : null;
+  } catch {
+    return null;
+  }
+}
+
+const kitLiveMark = (state) => `live · ${state.broadcastId}`;
+
 /**
  * Email the Kit list "we're live". Once per broadcast (claimed in
- * broadcast_sends as kind 'live', channel 'kit'); a failed send releases the
- * claim so the admin's "Email the list now" button can retry. Never throws.
+ * broadcast_sends as kind 'live', channel 'kit'); uses KIT_SENDING +
+ * kitFindBroadcast on retry so a timed-out Kit response never double-sends
+ * to the entire newsletter list. Never throws.
  */
 export async function sendKitLive(env, config, state, work, { by = 'live-broadcast' } = {}) {
   if (!kitConfigured(env) || !state.broadcastId || state.quiet) return state;
-  if (!await claimSend(env.DB, state.broadcastId, 'live', 'kit')) return state;
+  const claim = await claimKitLive(env.DB, state.broadcastId);
+  if (!claim) return state;
   // Always the whole list, less who asked for less: the one audience Kit can take with the sign-ups left out
   // (Kit takes one rule per email, so "a group, but not the sign-ups" can't be sent; no screen ever picked one)
   const audience = { type: 'all', id: null, name: 'All subscribers' };
   const s = { ...state, kit: { ...(state.kit || {}) } };
   try {
+    if (claim === 'again') {
+      const had = await kitFindBroadcast(env, kitLiveMark(s));
+      if (!had.ok) throw new Error(`Kit couldn’t say whether it already has the live email (${had.error})`);
+      if (had.broadcast) {
+        s.kit.live = { id: had.broadcast.id || null, audience: audience.name || audience.type, sendAt: had.broadcast.send_at || nowIso(), by, error: null };
+        await finishSend(env.DB, s.broadcastId, 'live', 'kit', { recipients: 0, sent: 1, failed: 0, error: null });
+        work.push('kit-live:found');
+        return s;
+      }
+    }
     const tpl = notify.reminderEmail({ ...reminderArgs(s, 'live', config), unsubscribeUrl: '{{ unsubscribe_url }}', list: true });
     const sendAt = new Date(Date.now() + KIT_SEND_DELAY_MS).toISOString();
     // Everyone, but not the reveal sign-ups whose own copy went (or is on its way) when it started
@@ -1518,7 +1558,7 @@ export async function sendKitLive(env, config, state, work, { by = 'live-broadca
     if (!covered) throw new Error('Kit couldn’t say who signed up for reveal emails');
     const filter = await wholeListFilter(env, { leaveOut: covered });
     if (!filter) throw new Error('Kit couldn’t say who to leave out');
-    const r = await kitCreateBroadcast(env, { subject: tpl.subject, previewText: tpl.preheader, description: `[auto] ${s.kidName || 'Reveal'} live`, html: tpl.html, sendAt, audience, filter });
+    const r = await kitCreateBroadcast(env, { subject: tpl.subject, previewText: tpl.preheader, description: `[auto] ${s.kidName || 'Reveal'} ${kitLiveMark(s)}`, html: tpl.html, sendAt, audience, filter });
     if (r.ok) {
       s.kit.live = { id: r.broadcast?.id || null, audience: audience.name || audience.type, sendAt, by, error: null };
       await finishSend(env.DB, s.broadcastId, 'live', 'kit', { recipients: 0, sent: 1, failed: 0, error: null });
@@ -1529,7 +1569,7 @@ export async function sendKitLive(env, config, state, work, { by = 'live-broadca
     }
   } catch (err) {
     s.kit.live = { id: null, audience: audience.name || audience.type, sendAt: null, by, error: err.message };
-    await env.DB.prepare(`DELETE FROM broadcast_sends WHERE broadcast_id = ? AND kind = 'live' AND channel = 'kit'`).bind(s.broadcastId).run().catch(() => {});
+    await finishSend(env.DB, s.broadcastId, 'live', 'kit', { recipients: 0, sent: 0, failed: 1, error: String(err.message || err).slice(0, 300) }).catch(() => {});
     work.push('kit-live-failed');
     await notify.alertAdmins(env, config, { level: 'warn', title: "Kit \"we're live\" email did not send", detail: `${err.message}. Use "Email the list now" in Admin → Broadcast to retry.`, url: `${SITE_ORIGIN}/admin/` });
   }
@@ -1818,6 +1858,7 @@ export async function fbLiveWords(DB, state, config) {
  * The post stands either way. goLiveEffects runs it while the go-live is recent, as it does the post.
  */
 const FB_COMMENT_TRIES = 3;
+const FB_COMMENT_RETRY_MS = 15 * 1000;
 async function fbFirstComment(env, config, state, work) {
   const id = state.fb?.liveVideoId;
   const bid = state.broadcastId;
@@ -1827,21 +1868,27 @@ async function fbFirstComment(env, config, state, work) {
   let n = 1;
   while (done.has(`fb-comment:${id}:${n}`)) n++;
   if (n > FB_COMMENT_TRIES) return state;
+  if (n > 1) {
+    const prevRow = await env.DB.prepare('SELECT created_at FROM broadcast_claims WHERE broadcast_id = ? AND key = ?').bind(bid, `fb-comment:${id}:${n - 1}`).first().catch(() => null);
+    const lastTryMs = Math.max(Date.parse(prevRow?.created_at || '') || 0, Date.parse(state.fb?.commentTryAt || '') || 0);
+    if (lastTryMs && Date.now() - lastTryMs < FB_COMMENT_RETRY_MS) return state;
+  }
   if (!(await claimOnce(env.DB, bid, `fb-comment:${id}:${n}`))) return state; // another tick has this try
-  const words = await fbLiveWords(env.DB, state, config).catch(() => null);
-  if (!words?.comment) { await claimOnce(env.DB, bid, `fb-comment-done:${id}`); return state; }
+  const s = { ...state, fb: { ...(state.fb || {}), commentTryAt: nowIso() } };
+  const words = await fbLiveWords(env.DB, s, config).catch(() => null);
+  if (!words?.comment) { await claimOnce(env.DB, bid, `fb-comment-done:${id}`); return s; }
   const r = await fb.commentOnFbLive(env, id, words.comment);
   if (r.ok) {
     await claimOnce(env.DB, bid, `fb-comment-done:${id}`);
     await settleClaim(env.DB, bid, `fb-comment-done:${id}`, { commentId: r.id, on: r.on });
     work.push('fb-comment');
-    return state;
+    return s;
   }
   await settleClaim(env.DB, bid, `fb-comment:${id}:${n}`, { error: r.error || 'unknown', code: r.code || null });
   work.push('fb-comment-failed');
   if ((r.permission || n >= FB_COMMENT_TRIES) && await claimOnce(env.DB, bid, `fb-comment-alert:${id}`)) {
     // The post's own link once Facebook has given it, else the Page, where the live video is at the top
-    const [alertLine, paste] = notify.fbCommentTexts({ comment: words.comment, postUrl: state.fb?.permalink || config.facebook?.pageUrl || null });
+    const [alertLine, paste] = notify.fbCommentTexts({ comment: words.comment, postUrl: s.fb?.permalink || config.facebook?.pageUrl || null });
     await notify.alertAdmins(env, config, {
       level: 'warn', title: 'Facebook: the website link comment didn\'t post',
       detail: `The live post is up; only the Page's first comment failed (${r.error || 'unknown error'}${r.permission ? ': the Facebook token needs the pages_manage_engagement permission' : ''}). Post this as a comment from the Page on the live video:\n\n${words.comment}`,
@@ -1851,13 +1898,44 @@ async function fbFirstComment(env, config, state, work) {
     // After the alert, so it lands second: the words alone
     await notify.textStaff(env, config, { title: 'Facebook comment to paste', body: paste }).catch(() => {});
   }
-  return state;
+  return s;
 }
 
+const FB_POST_MAX_TRIES = 3;
 async function fbOnLive(env, config, state, work) {
   const s = { ...state, fb: { ...(state.fb || {}) } };
   if (!fb.fbConfigured(env) || state.quiet) return s;
-  if (config.facebook?.mode === 'api' && !s.fb.liveVideoId && !s.fb.needsReview && config.liveInput?.uid) {
+  if (config.facebook?.mode !== 'api' || s.fb.needsReview || !config.liveInput?.uid) return s;
+
+  // Recover if the Facebook live post was created on an earlier tick but Stream output creation failed transiently
+  if (s.fb.liveVideoId && !s.fb.outputUid && stream.streamConfigured(env)) {
+    const made = await freshResult(env.DB, s.broadcastId, 'fb-live-post', s.fbSessionAt);
+    if (made?.outputUid) {
+      s.fb.outputUid = made.outputUid;
+      s.fb.lastError = null;
+      return s;
+    }
+    const split = made?.ingestUrl ? fb.splitIngestUrl(made.ingestUrl) : null;
+    if (split) {
+      const done = await claimedKeys(env.DB, s.broadcastId);
+      let n = 1;
+      while (done.has(`fb-output:${s.fb.liveVideoId}:${n}`)) n++;
+      if (n <= FB_POST_MAX_TRIES && await claimOnce(env.DB, s.broadcastId, `fb-output:${s.fb.liveVideoId}:${n}`)) {
+        const out = await stream.createOutput(env, config.liveInput.uid, { url: split.url, streamKey: split.streamKey, enabled: true });
+        if (out.ok) {
+          s.fb.outputUid = out.result?.uid || null;
+          s.fb.lastError = null;
+          work.push('fb-api-output');
+          await settleClaim(env.DB, s.broadcastId, 'fb-live-post', { liveVideoId: s.fb.liveVideoId, outputUid: s.fb.outputUid });
+        } else {
+          s.fb.lastError = stream.errorMessage(out, 'Stream output creation failed');
+        }
+      }
+    }
+    return s;
+  }
+
+  if (!s.fb.liveVideoId && (s.fb.tries || 0) < FB_POST_MAX_TRIES) {
     // One Facebook live post per stretch on air, however many ticks race here; the claim keeps its ids. One
     // from an earlier stretch (fbSessionAt) is never this one's: it gives way, and is never read back
     if (!(await claimFresh(env.DB, s.broadcastId, 'fb-live-post', s.fbSessionAt))) {
@@ -1869,19 +1947,28 @@ async function fbOnLive(env, config, state, work) {
     const created = await fb.createFbLiveVideo(env, words);
     if (created.ok) {
       s.fb.liveVideoId = created.id;
-      await settleClaim(env.DB, s.broadcastId, 'fb-live-post', { liveVideoId: created.id, outputUid: null });
+      s.fb.lastError = null;
+      await settleClaim(env.DB, s.broadcastId, 'fb-live-post', { liveVideoId: created.id, outputUid: null, ingestUrl: created.ingestUrl || null });
       const split = fb.splitIngestUrl(created.ingestUrl);
       if (split && stream.streamConfigured(env)) {
         const out = await stream.createOutput(env, config.liveInput.uid, { url: split.url, streamKey: split.streamKey, enabled: true });
         if (out.ok) {
           s.fb.outputUid = out.result?.uid || null; work.push('fb-api-output');
           await settleClaim(env.DB, s.broadcastId, 'fb-live-post', { liveVideoId: created.id, outputUid: s.fb.outputUid });
+        } else {
+          s.fb.lastError = stream.errorMessage(out, 'Stream output creation failed');
         }
       }
       work.push('fb-live-post');
     } else {
       s.fb.lastError = created.error;
-      if (created.needsReview) s.fb.needsReview = true;
+      s.fb.tries = (s.fb.tries || 0) + 1;
+      if (created.needsReview) {
+        s.fb.needsReview = true;
+      } else if (s.fb.tries < FB_POST_MAX_TRIES) {
+        // Transient Graph failure: release the claim so the next tick retries instead of leaving Facebook dark all reveal
+        await env.DB.prepare('DELETE FROM broadcast_claims WHERE broadcast_id = ? AND key = ?').bind(s.broadcastId, 'fb-live-post').run().catch(() => {});
+      }
       work.push('fb-live-post-failed');
     }
   }
@@ -1977,13 +2064,13 @@ const recent = (iso) => !!iso && Date.now() - Date.parse(iso) <= EFFECTS_RETRY_M
  */
 async function goLiveEffects(env, config, state, work, by) {
   const { DB } = env;
-  // A test on the main feed sets off none of it (test mode)
-  if (!['live', 'ending'].includes(state.phase) || state.source !== 'stream' || !state.broadcastId || state.quiet || !recent(state.liveAt)) return state;
+  // A test on the main feed sets off none of it (test mode). Rejoined reveals use fbSessionAt so FB retries & first comment still run.
+  if (!['live', 'ending'].includes(state.phase) || state.source !== 'stream' || !state.broadcastId || state.quiet || !recent(state.fbSessionAt || state.liveAt)) return state;
   const done = await claimedKeys(DB, state.broadcastId);
   if (!done.has('live-row')) { await upsertBroadcastRow(DB, state); await claimOnce(DB, state.broadcastId, 'live-row'); }
-  // Also when the post was claimed but this state lacks its id (the tick that made it lost its save): fbOnLive reads it back.
+  // Also when the post was claimed but this state lacks its id or Stream output (lost save or transient createOutput failure): fbOnLive recovers it.
   // Not while a Facebook release is still pending (preShowEffects opens the post once it is done)
-  if (!state.fbReopen && !state.preShowFb && (!done.has('fb-live-post') || (config.facebook?.mode === 'api' && !state.fb?.liveVideoId))) state = await fbOnLive(env, config, state, work);
+  if (!state.fbReopen && !state.preShowFb && (!done.has('fb-live-post') || (config.facebook?.mode === 'api' && (!state.fb?.liveVideoId || !state.fb?.outputUid)))) state = await fbOnLive(env, config, state, work);
   // The website link as the post's first comment (never in the post itself)
   if (!state.fbReopen && !state.preShowFb && state.fb?.liveVideoId) state = await fbFirstComment(env, config, state, work);
   if (!done.has('live-announce') && await claimOnce(DB, state.broadcastId, 'live-announce')) {
@@ -2550,9 +2637,10 @@ async function tick(env, { source, force, by, keepLease = async () => true, answ
     state = saved.state;
   }
   health.lastTick = { at: nowIso(), source, work };
-  // Only touch D1 when something meaningful changed (lastTick alone isn't worth a write every few seconds)
-  const healthAfter = JSON.stringify({ ...health, lastTick: null });
-  if (healthAfter !== JSON.stringify({ ...JSON.parse(healthBefore), lastTick: null }) || work.length) await writeHealth(DB, health);
+  // Only touch D1 when something meaningful changed (lastTick and lifecycle.at/inputOkAt alone aren't worth a write every few seconds)
+  const stripHealthNoise = (h) => ({ ...h, lastTick: null, lifecycle: h?.lifecycle ? { ...h.lifecycle, at: null, inputOkAt: null } : null });
+  const healthAfter = JSON.stringify(stripHealthNoise(health));
+  if (healthAfter !== JSON.stringify(stripHealthNoise(JSON.parse(healthBefore))) || work.length) await writeHealth(DB, health);
 
   return { state: publicState(state, config), reason: work.length ? work.join(',') : source, work, changed: stateSig(state) !== stateSig(read) };
 }
@@ -2828,7 +2916,7 @@ async function runAdminAction(env, action, body, userEmail) {
       // The sign-ups' own "we're live" first (held with the list's on an early start; once only, like every reminder)
       if (state.source === 'stream') await sendReminders(env, config, state, 'live', work).catch((e) => work.push(`live-reminder-error: ${e.message}`));
       state = await sendKitLive(env, config, state, work, { by: userEmail });
-      if (!work.includes('kit-live')) return fail(state.kit?.live?.error || 'Already emailed for this broadcast');
+      if (!work.includes('kit-live') && !work.includes('kit-live:found')) return fail(state.kit?.live?.error || 'Already emailed for this broadcast');
       await writeState(DB, state);
       break;
     }
