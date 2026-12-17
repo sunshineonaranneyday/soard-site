@@ -771,10 +771,11 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
     /* As tall as the screen leaves: under the header, the hero's 12px and the kid's name (its 28px line and 10px), and
-       14px clear of the box docked at the screen's foot when there is one (--live-dock, LiveMessages), less what goes
+       14px clear of the box docked at the screen's foot when there is one (--live-dock-fh, LiveMessages, holding the
+       initial safe-area inset so collapsing browser toolbars on scroll never resizes the video), less what goes
        between them (--fh-cut) and the site's reveal news over the name while it shows (--news-h, below). What comes next
        starts under that box, never peeking over it (.hero-party below) */
-    .hero[data-party] .hero-frame { order: 2; max-width: none; --fh: calc(var(--live-vh, 100svh) - var(--header-height) - 12px - 38px - 14px - var(--fh-cut, 0px) - var(--live-dock, 0px) - var(--news-h, 0px)); }
+    .hero[data-party] .hero-frame { order: 2; max-width: none; --fh: calc(var(--live-vh, 100svh) - var(--header-height) - 12px - 38px - 14px - var(--fh-cut, 0px) - var(--live-dock-fh, 0px) - var(--news-h, 0px)); }
     .hero[data-party] .hero-status { order: 3; margin: 20px auto 0; }
     .hero[data-party] .hero-party { order: 4; margin: 24px 0 0; }
     .hero[data-party] .hero-ctas { order: 5; margin-top: 24px; }
@@ -1790,35 +1791,57 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
     // make (a split screen) sizes it again. While a text field has focus it holds at what it was, and lets go back to
     // that once typing ends and the keyboard has gone. On a laptop the window's own height always counts
     const vhProbe = document.createElement('div');
-    vhProbe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:100svh;visibility:hidden;pointer-events:none';
+    vhProbe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:100svh;padding-bottom:env(safe-area-inset-bottom, 0px);box-sizing:border-box;visibility:hidden;pointer-events:none';
     document.body.append(vhProbe);
     const root = document.documentElement;
     // Typing on a touch screen, where an on-screen keyboard comes up (on a laptop the window's own height always counts)
     const touch = matchMedia('(pointer: coarse)');
     const typingNow = () => touch.matches && typingIn(document.activeElement);
     let heldW = 0;
-    // The full height for each width seen while nobody was typing (on a touch screen the first one, unless the height
-    // changes by more than a browser's bars ever take, a quarter): a turn mid-typing (keyboard still up) holds again at
-    // the height that width really has, once it's known
+    // The full height and bottom safe-area inset for each width seen while nobody was typing (on a touch screen the
+    // first one, unless the height changes by more than a browser's bars ever take, a quarter): a turn mid-typing
+    // (keyboard still up) holds again at the height that width really has, once it's known. Holding --live-dock-inset
+    // alongside --live-vh keeps the video and design strip steady when a mobile browser (Chrome or Safari on iOS)
+    // collapses its bottom toolbar on scroll and env(safe-area-inset-bottom) jumps from 0px to 34px
     const BARS_AT_MOST = 0.25;
     const fullH = new Map<number, number>();
+    const fullSab = new Map<number, number>();
+    const readSab = () => parseFloat(getComputedStyle(vhProbe).paddingBottom) || 0;
+    // Never measure while in full screen: rotating inside full screen reports full-screen height with no browser
+    // chrome, which would oversize the inline video once the viewer returns to the page
+    const inFs = () => !!document.fullscreenElement || !!(hero.querySelector<HTMLVideoElement & { webkitDisplayingFullscreen?: boolean }>('.stage__player video')?.webkitDisplayingFullscreen);
     const noteFull = () => {
-      if (typingNow()) return;
+      if (typingNow() || inFs()) return;
       const now = vhProbe.getBoundingClientRect().height;
       const was = fullH.get(innerWidth);
-      if (!was || !touch.matches || Math.abs(now - was) > was * BARS_AT_MOST) fullH.set(innerWidth, now);
+      if (!was || !touch.matches || Math.abs(now - was) > was * BARS_AT_MOST) {
+        fullH.set(innerWidth, now);
+        fullSab.set(innerWidth, readSab());
+      }
     };
-    // At rest: on a touch screen the full height for this width, on a laptop the window's own
+    const applyVh = (h: number, sab?: number) => {
+      if (h) {
+        root.style.setProperty('--live-vh', `${h}px`);
+        root.toggleAttribute('data-live-short', h < 740);
+      } else {
+        root.style.removeProperty('--live-vh');
+        root.removeAttribute('data-live-short');
+      }
+      if (sab !== undefined) root.style.setProperty('--live-dock-inset', `${sab}px`);
+      else root.style.removeProperty('--live-dock-inset');
+    };
+    // At rest: on a touch screen the full height and bottom inset for this width, on a laptop the window's own
     const rest = () => {
-      const h = touch.matches ? fullH.get(innerWidth) : 0;
-      if (h) root.style.setProperty('--live-vh', `${h}px`); else root.style.removeProperty('--live-vh');
+      const h = touch.matches ? fullH.get(innerWidth) ?? 0 : 0;
+      const sab = touch.matches ? fullSab.get(innerWidth) : undefined;
+      applyVh(h, sab);
     };
     noteFull();
     rest();
     let heldH = 0;
     let goTimer = 0;
-    const holdAt = (h: number) => { heldW = innerWidth; heldH = h; root.style.setProperty('--live-vh', `${h}px`); };
-    const holdHeight = () => holdAt(fullH.get(innerWidth) ?? vhProbe.getBoundingClientRect().height);
+    const holdAt = (h: number, sab?: number) => { heldW = innerWidth; heldH = h; applyVh(h, sab); };
+    const holdHeight = () => holdAt(fullH.get(innerWidth) ?? vhProbe.getBoundingClientRect().height, fullSab.get(innerWidth) ?? readSab());
     const letGo = () => {
       clearTimeout(goTimer);
       heldW = 0; heldH = 0; rest();
@@ -1843,6 +1866,7 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
     const onFocusOut = () => { requestAnimationFrame(doneTyping); };
     // (and the field being typed in stays in sight when the page shrinks under it, whatever the browser does itself)
     const onWidth = () => {
+      if (inFs()) return;
       const typing = typingNow();
       if (!typing) {
         // (the keyboard on its way down: what the page is now isn't its full height yet)
@@ -1851,11 +1875,13 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
         rest();
         return;
       }
-      if (innerWidth !== heldW) { const h = fullH.get(innerWidth); if (h) holdAt(h); else letGo(); }
+      if (innerWidth !== heldW) { const h = fullH.get(innerWidth); if (h) holdAt(h, fullSab.get(innerWidth)); else letGo(); }
       requestAnimationFrame(() => (document.activeElement as HTMLElement | null)?.scrollIntoView?.({ block: 'nearest' }));
     };
+    const onFsDone = () => { if (!inFs()) { noteFull(); rest(); } };
     document.addEventListener('focusin', onFocusIn);
     document.addEventListener('focusout', onFocusOut);
+    document.addEventListener('fullscreenchange', onFsDone);
     addEventListener('resize', onWidth);
     return () => {
       alive = false;
@@ -1881,9 +1907,12 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
       clearInterval(countdown);
       document.removeEventListener('focusin', onFocusIn);
       document.removeEventListener('focusout', onFocusOut);
+      document.removeEventListener('fullscreenchange', onFsDone);
       removeEventListener('resize', onWidth);
       letGo();
       root.style.removeProperty('--live-vh');
+      root.style.removeProperty('--live-dock-inset');
+      root.removeAttribute('data-live-short');
       vhProbe.remove();
       give?.destroy();
       stageSize?.disconnect();

@@ -294,8 +294,10 @@ const ARROW = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
       border: 1px solid var(--c-border); border-radius: 16px; background: #fff; color: var(--c-text); font: inherit; font-size: 14.5px; text-align: left; cursor: pointer;
     }
     /* A phone shorter than that has no room for it under the video (LivePage keeps the video its size): the messages
-       themselves are just below */
-    @media (max-height: 739px) { .msgs[data-place='hero'] .msgs__latest:not([hidden]) { display: none; } }
+       themselves are just below. Once LivePage locks --live-vh on a touch screen, data-live-short holds the same
+       threshold steady so hiding browser toolbars on scroll never pops the line in mid-scroll */
+    @media (max-height: 739px) { :global(html:not([style*='--live-vh'])) .msgs[data-place='hero'] .msgs__latest:not([hidden]) { display: none; } }
+    :global(html[data-live-short]) .msgs[data-place='hero'] .msgs__latest:not([hidden]) { display: none; }
     .msgs[data-place='hero'] { display: flex; flex-direction: column; background: none; border: 0; border-radius: 0; box-shadow: none; overflow: visible; }
     .msgs[data-place='hero'] > .msgs__head, .msgs[data-place='hero'] > .msgs__feed { background: #fff; border: 1px solid var(--c-border); }
     .msgs[data-place='hero'] > .msgs__head { border-radius: 20px 20px 0 0; border-bottom-color: var(--c-border); }
@@ -308,10 +310,16 @@ const ARROW = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
     }
     /* On the keyboard (live-messages.ts data-kb), the home bar is under the keyboard: no room kept for it */
     .msgs[data-place='hero'] .msgs__compose[data-kb]:has(.msg-form:not([hidden])) { padding-bottom: 8px; }
-    /* Its height at rest is set here, so the page knows it from the first paint, before any script runs: the video's
-       size (LivePage) and the page's foot leave exactly that room. Its top line, 8, the box (52: one line and its
-       arrow, 44 each, a touch target's size), 8, and the home bar's room */
-    :global(html:has(.hero-party:not([hidden]) .msgs[data-place='hero'] .msg-form:not([hidden]))) { --live-dock: calc(69px + env(safe-area-inset-bottom, 0px)); }
+    /* Its height at rest is set here, so the page knows it from the first paint, before any script runs: the page's
+       foot and the corner player follow the live bar (--live-dock), while the video's frame height (--live-dock-fh,
+       LivePage) holds the initial bottom safe-area inset (--live-dock-inset) so collapsing a mobile browser's bottom
+       toolbar on scroll (env(safe-area-inset-bottom) jumping 0px -> 34px) never shrinks the video or enlarges the
+       design strip beside it. Its top line, 8, the box (52: one line and its arrow, 44 each, a touch target's size),
+       8, and the home bar's room */
+    :global(html:has(.hero-party:not([hidden]) .msgs[data-place='hero'] .msg-form:not([hidden]))) {
+      --live-dock: calc(69px + env(safe-area-inset-bottom, 0px));
+      --live-dock-fh: calc(69px + var(--live-dock-inset, env(safe-area-inset-bottom, 0px)));
+    }
     /* Slim at rest: one line, always that height. What's typed and not sent yet waits in it, and the rest shows again
        when you come back to it */
     .msgs[data-place='hero'] .msgs__compose:has(.msg-form:not([hidden])):not(:focus-within) { height: var(--live-dock); }

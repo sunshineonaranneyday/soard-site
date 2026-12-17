@@ -1020,7 +1020,7 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
     // pressed, it stays paused)
     if (playAfterSeek) { playAfterSeek = false; showPlaying(false); updateDock(); return; }
     if (player.playPending) { player.cancelPlay(); showPlaying(false); return; }
-    if (v.paused || v.ended) { player.setMuted(false); player.play(); } else v.pause();
+    if (v.paused || v.ended) { player.setMuted(false); player.play(); } else player.pause();
   }
   function toggleCaptions() {
     ccOn = !ccOn;
@@ -1100,7 +1100,7 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
     cancelAnimationFrame(raf); raf = 0;
     // (touched again while it waited to play on from the last scrub: it was playing, and plays on after this one)
     if (playAfterSeek) { playAfterSeek = false; scrub.wasPlaying = true; }
-    if (!v.paused && !v.ended) { scrub.wasPlaying = true; v.pause(); }
+    if (!v.paused && !v.ended) { scrub.wasPlaying = true; player?.pause(); }
   }
   function endScrub(commit: boolean) {
     const s = scrub;
@@ -1448,7 +1448,7 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
     dockOff = true;
     // Closing the mini player stops the sound too, the way every mini player works (a replay waiting to play, its source
     // reloading, doesn't play when it can either: an independent review, Nov 19 2026)
-    if (kind === 'live') player?.setMuted(true); else { player?.cancelPlay(); video()?.pause(); }
+    if (kind === 'live') player?.setMuted(true); else { player?.cancelPlay(); player?.pause(); }
     updateDock();
   });
   // ── The small player's corner: dragged, it springs to the nearest one (LiveStage.astro data-corner) ──
