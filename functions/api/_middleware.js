@@ -295,6 +295,10 @@ function isRateLimited(key, max = RATE_LIMIT_MAX) {
   return entry.count > max;
 }
 
+// High-frequency live telemetry routes use the in-memory isolate limiter only, avoiding a D1 rate_limits UPSERT
+// on every 20 s viewer heartbeat during a live reveal spike.
+const IN_MEMORY_ONLY_RATE_LIMITS = new Set(['/api/live-watch', '/api/broadcast-event', '/api/live-click', '/api/book-stats']);
+
 /**
  * Count one call against a route's limit for this address: this isolate's
  * count first (no D1 trip once it's over), then D1's. Returns the seconds to
@@ -302,6 +306,8 @@ function isRateLimited(key, max = RATE_LIMIT_MAX) {
  */
 async function overLimit(context, key, max) {
   if (isRateLimited(key, max)) return Math.ceil(RATE_LIMIT_WINDOW_MS / 1000);
+  const route = key.slice(0, key.indexOf(':'));
+  if (IN_MEMORY_ONLY_RATE_LIMITS.has(route)) return 0;
   const r = await limit(context.env?.DB, `mw:${key}`, max, RATE_LIMIT_WINDOW_MS / 1000);
   return r.ok ? 0 : r.retryAfter;
 }

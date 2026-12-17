@@ -12,7 +12,7 @@
  */
 import type { LiveClient, LivePlayer } from './live-client';
 import { mountPlayer, type LiveSeek, type PlayerHandle, type PlayerStatus } from './live-player';
-import { watchMeter } from './live-stats';
+import { humanSign, onHuman, watchMeter } from './live-stats';
 import { PHONE, PHONE_UPRIGHT, SIDE, typingIn } from './live-media';
 import { morphEase, morphPath } from './play-morph';
 import { MOTION } from './motion';
@@ -282,8 +282,13 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
           // still live or ending, a phone that dropped may yet come back: the player says Reconnecting meanwhile)
           onFeedEnd: () => {
             if (!(kind === 'live' && (view.phase === 'replay' || view.phase === 'idle'))) { tellPage(); return; }
-            // (whatever the page draws meanwhile brings the note up all the same: its next view is the replay or nothing)
-            const end = () => { if (kind === 'live' && player?.feedEnded) showEnd(null); };
+            // Check client.state directly for a ready replay (view.player is still the held live player here),
+            // so "The replay will be here in a few minutes" never flashes mid-morph when the replay is already ready.
+            const st = client.state;
+            const readyNext = st && st.id === mountedFor && st.phase === 'replay' && st.player?.kind === 'replay'
+              ? { ...view, mode: 'replay' as const, player: st.player, ended: false }
+              : null;
+            const end = () => { if (kind === 'live' && player?.feedEnded) showEnd(readyNext); };
             if (opts.reshape) opts.reshape(end); else end();
           },
         });
@@ -301,8 +306,8 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
         meter = watchMeter({
           kind: watchKind,
           video: () => video(),
-          // Stream's own iframe (no <video> to look at): showing counts only live, where it plays by itself
-          iframe: () => watchKind === 'live' && pstatus === 'iframe',
+          // Stream's own iframe (no <video> to look at): count only once a person has been seen on the page
+          iframe: () => watchKind === 'live' && pstatus === 'iframe' && humanSign(),
           report: (k, sec, _final, numbers) => client.watched(k, sec, bid, numbers),
           // (live: what the video has done, sent with the seconds; Broadcast → History shows it)
           player: () => (watchKind === 'live' ? player?.health ?? null : null),
@@ -335,7 +340,9 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
   // the hold for the end and showed "That's the reveal!" about 100 s before his last words came, so no one watching
   // live saw them. A hold that outlasts END_WAIT_MS, a close stuck for minutes or the viewer's own signal gone, ends
   // with the note as before)
-  const holdingForEnd = () => pstatus === 'reconnecting' && !!player?.waitingForMore && reconnectingSince > 0 && Date.now() - reconnectingSince < END_WAIT_MS;
+  // Keep any viewer who was actively watching live on the live video through brief reconnects / closing-recording
+  // fetches (up to END_WAIT_MS) until feedEnded is true, so the reveal is never cut off early when phase flips to replay.
+  const holdingForEnd = () => pstatus === 'reconnecting' && livePlayed && reconnectingSince > 0 && Date.now() - reconnectingSince < END_WAIT_MS;
   const isPlayingLive = () => kind === 'live' && !!player && !endShown && !player.feedEnded && !player.closed && (pstatus === 'playing' || pstatus === 'buffering' || holdingForEnd());
   // The page's next view ends the reveal for the video on: it was this broadcast's live video, and the broadcast has
   // moved on to its replay or to nothing (the page asks before drawing itself, so its layout and the give form hold)
@@ -410,7 +417,7 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
   function onStatus(st: PlayerStatus) {
     pstatus = st;
     root.dataset.pstatus = st;
-    if (kind === 'live' && (st === 'playing' || st === 'iframe')) livePlayed = true;
+    if (kind === 'live' && (st === 'playing' || (st === 'iframe' && humanSign()))) livePlayed = true;
     if (st !== 'reconnecting') { reconnectingSince = 0; clearTimeout(endWaitTimer); }
     else if (!reconnectingSince) { reconnectingSince = Date.now(); clearTimeout(endWaitTimer); endWaitTimer = setTimeout(tellPage, END_WAIT_MS + 50); }
     repaintPlay?.();
@@ -659,8 +666,9 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
     let shown = true;
     try { shown = document.visibilityState === 'visible'; } catch { /* as if showing */ }
     client.playing(watching && shown && kind === 'live' && view.mode === 'live' && !endShown && livePlayed
-      && (pstatus === 'playing' || pstatus === 'buffering' || pstatus === 'reconnecting' || pstatus === 'iframe'));
+      && (pstatus === 'playing' || pstatus === 'buffering' || pstatus === 'reconnecting' || (pstatus === 'iframe' && humanSign())));
   }
+  onHuman(() => { if (kind === 'live' && pstatus === 'iframe') { livePlayed = true; sayPlaying(); } });
   document.addEventListener('visibilitychange', sayPlaying);
   function paint() {
     sayPlaying();

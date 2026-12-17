@@ -200,12 +200,12 @@ async function takeLock(DB) {
   const until = String(now + LOCK_MS);
   const at = new Date(now).toISOString();
   const ins = await DB.prepare('INSERT OR IGNORE INTO site_config (key, data, updated_at) VALUES (?, ?, ?)').bind(LOCK_KEY, until, at).run();
-  if ((ins?.meta?.changes || 0) > 0) return true;
+  if ((ins?.meta?.changes || 0) > 0) return until;
   const upd = await DB.prepare('UPDATE site_config SET data = ?, updated_at = ? WHERE key = ? AND CAST(data AS INTEGER) < ?').bind(until, at, LOCK_KEY, now).run();
-  return (upd?.meta?.changes || 0) > 0;
+  return (upd?.meta?.changes || 0) > 0 ? until : null;
 }
 
-const releaseLock = (DB) => DB.prepare("UPDATE site_config SET data = '0' WHERE key = ?").bind(LOCK_KEY).run().catch(() => {});
+const releaseLock = (DB, token) => DB.prepare("UPDATE site_config SET data = '0' WHERE key = ? AND data = ?").bind(LOCK_KEY, token).run().catch(() => {});
 
 /**
  * The wake-up slot: true for the first wake-up in a minute (one conditional
@@ -230,9 +230,10 @@ const payWake = (DB, startedAt) => DB.prepare('DELETE FROM site_config WHERE key
 async function waitForLock(DB, wait) {
   for (let i = 0; i < (wait ? 8 : 1); i++) {
     if (i) await new Promise((r) => setTimeout(r, 2500));
-    if (await takeLock(DB)) return true;
+    const token = await takeLock(DB);
+    if (token) return token;
   }
-  return false;
+  return null;
 }
 
 const brief = (r) => (r ? { jobId: r.jobId, jobName: r.jobName, slug: r.slug, name: r.name, startsAt: r.startsAt, date: r.date, time: r.time, ...(r.problem ? { problem: r.problem } : {}), ...(r.nearMiss ? { nearMiss: r.nearMiss } : {}), ...(r.test ? { test: true } : {}) } : null);
@@ -302,7 +303,7 @@ async function tellStaff(env, { plan, before, result, reveals, alerted, now }) {
 export async function syncBroadcastSchedule(env, { fetchImpl = fetch, now = Date.now(), force = false, wake = false, minIntervalMs = EVERY_MS } = {}) {
   const DB = env.DB;
   let prev = null;
-  let locked = false;
+  let lockToken = null;
   try {
     prev = await readRecord(DB);
     if (wake && !force) {
@@ -318,8 +319,8 @@ export async function syncBroadcastSchedule(env, { fetchImpl = fetch, now = Date
     }
     if (!force && prev?.checkedAt && now - Date.parse(prev.checkedAt) < minIntervalMs) return { action: 'skipped', record: prev };
     if (!env.JOBTREAD_GRANT_KEY) throw new Error('JOBTREAD_GRANT_KEY is not set');
-    if (!(await waitForLock(DB, force))) return { action: 'skipped', reason: 'another check is running', record: prev };
-    locked = true;
+    lockToken = await waitForLock(DB, force);
+    if (!lockToken) return { action: 'skipped', reason: 'another check is running', record: prev };
     prev = await readRecord(DB);
     await ensureSchema(DB);
     const [jobs, kids, projects, state, recent] = await Promise.all([
@@ -361,6 +362,6 @@ export async function syncBroadcastSchedule(env, { fetchImpl = fetch, now = Date
     await writeRecord(DB, record).catch(() => {});
     return { action: 'error', error: err.message, record };
   } finally {
-    if (locked) await releaseLock(DB);
+    if (lockToken) await releaseLock(DB, lockToken);
   }
 }

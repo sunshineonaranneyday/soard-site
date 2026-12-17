@@ -346,21 +346,32 @@ export class LiveHub extends DurableObject {
 
   async flushReactions() {
     this.reactTimer = null;
-    const c = this.pendingReactions;
-    this.pendingReactions = {};
-    if (!Object.keys(c).length) return;
-    this.broadcastWatchers({ type: 'react', c, ts: Date.now() });
-    // Running totals per reveal, for the admin
-    const state = (await this.ctx.storage.get('state')) || null;
-    const broadcastId = state?.id || null;
-    const prev = (await this.ctx.storage.get('reactions')) || null;
-    const totals = prev && prev.broadcastId === broadcastId ? { ...prev.totals } : {};
-    for (const [k, n] of Object.entries(c)) totals[k] = (totals[k] || 0) + n;
-    await this.ctx.storage.put('reactions', { broadcastId, totals, updatedAt: new Date().toISOString() });
+    if (this.flushingReactions) return;
+    this.flushingReactions = true;
+    try {
+      while (Object.keys(this.pendingReactions).length) {
+        const c = this.pendingReactions;
+        this.pendingReactions = {};
+        this.broadcastWatchers({ type: 'react', c, ts: Date.now() });
+        // Running totals per reveal, for the admin
+        const state = (await this.ctx.storage.get('state')) || null;
+        const broadcastId = state?.id || null;
+        const prev = (await this.ctx.storage.get('reactions')) || null;
+        const totals = prev && prev.broadcastId === broadcastId ? { ...prev.totals } : {};
+        for (const [k, n] of Object.entries(c)) totals[k] = (totals[k] || 0) + n;
+        await this.ctx.storage.put('reactions', { broadcastId, totals, updatedAt: new Date().toISOString() });
+      }
+    } catch { /* storage blip; next reaction retries */ } finally {
+      this.flushingReactions = false;
+      if (Object.keys(this.pendingReactions).length && !this.reactTimer) {
+        this.reactTimer = setTimeout(() => this.flushReactions(), REACT_BATCH_MS);
+      }
+    }
   }
 
   async webSocketError(ws) {
     try { ws.close(1011, 'error'); } catch {}
+    this.scheduleViewers();
   }
 
   async alarm() {

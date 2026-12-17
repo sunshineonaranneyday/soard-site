@@ -229,6 +229,7 @@ export async function pave(grantKey, query, fetchImpl = fetch) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query: { $: { grantKey }, ...query } }),
+    signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
@@ -326,6 +327,7 @@ export async function fetchJobs(grantKey, fetchImpl = fetch) {
           },
         },
       }),
+      signal: AbortSignal.timeout(15000),
     });
     if (!res.ok) throw new Error(`JobTread returned ${res.status}`);
     const body = await res.json();
@@ -335,6 +337,7 @@ export async function fetchJobs(grantKey, fetchImpl = fetch) {
     page = conn.nextPage || null;
     if (!page) break;
   }
+  if (page) throw new Error(`JobTread open jobs exceeded ${MAX_PAGES} pages; refusing truncated list`);
   return jobs;
 }
 
@@ -397,11 +400,12 @@ export function buildReveals(jobs, kids, now = Date.now()) {
  * newest first, for PAST_KEEP_DAYS. A reveal that disappears before its day
  * (no longer confirmed, or the kid page was hidden) is simply dropped.
  */
-export function carryPast(previous, today) {
+export function carryPast(previous, today, endedSlugs = null) {
   const cutoff = new Date(Date.parse(`${today}T12:00:00Z`) - PAST_KEEP_DAYS * 86_400_000).toISOString().slice(0, 10);
   const byKid = new Map();
   for (const r of [...(previous?.reveals || []), ...(previous?.past || [])]) {
-    if (!r?.slug || !r.date || r.date >= today || r.date < cutoff || byKid.has(r.slug)) continue;
+    const endedToday = r?.date === today && endedSlugs?.has(r.slug);
+    if (!r?.slug || !r.date || (r.date >= today && !endedToday) || r.date < cutoff || byKid.has(r.slug)) continue;
     byKid.set(r.slug, r);
   }
   return [...byKid.values()].sort((a, b) => b.date.localeCompare(a.date));
@@ -421,6 +425,35 @@ async function writeCache(DB, value) {
 /** A cached upcoming entry is still ahead: a confirmed day from today on, or a window that hasn't closed */
 export const stillAhead = (today) => (r) => (r.confirmed === false ? String(r.window?.through || '') >= today : String(r.date || '') >= today);
 
+/** Slugs of reveals that already aired and ended on `today` (so finished reveals move to past right away instead of waiting until midnight ET) */
+async function endedTodaySlugs(DB, today) {
+  if (!DB) return new Set();
+  try {
+    const res = await DB.prepare(
+      "SELECT kid_slug, ended_at FROM broadcasts WHERE kid_slug IS NOT NULL AND ended_at IS NOT NULL AND phase IN ('replay', 'ended') AND (data IS NULL OR json_extract(data, '$.test') IS NOT 1) ORDER BY ended_at DESC LIMIT 20"
+    ).all();
+    const out = new Set();
+    for (const row of res?.results || []) {
+      const parts = easternParts(row.ended_at);
+      if (parts?.date === today) out.add(row.kid_slug);
+    }
+    return out;
+  } catch {
+    return new Set();
+  }
+}
+
+function splitEndedToday(reveals, upcoming, past, endedSlugs, today) {
+  if (!endedSlugs?.size) return { reveals, upcoming, past };
+  const isEndedToday = (r) => r.date === today && endedSlugs.has(r.slug);
+  const finished = reveals.filter(isEndedToday);
+  const keptReveals = reveals.filter((r) => !isEndedToday(r));
+  const keptUpcoming = upcoming.filter((r) => !(r.confirmed !== false && isEndedToday(r)));
+  const seen = new Set(past.map((r) => r.slug));
+  const mergedPast = [...finished.filter((r) => !seen.has(r.slug)), ...past].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  return { reveals: keptReveals, upcoming: keptUpcoming, past: mergedPast };
+}
+
 /**
  * The last good copy in D1 as getReveals serves it (reveals that have since
  * passed moved to past), without asking JobTread. updatedAt says how old it is.
@@ -429,11 +462,15 @@ export async function cachedReveals(env, now = Date.now()) {
   const today = todayEastern(now);
   // (a copy that couldn't be read is said so, `unread`, so the board page never draws it as no reveals ahead)
   let unread = false;
-  const cached = env.DB ? await readCache(env.DB).catch(() => { unread = true; return null; }) : null;
-  const reveals = (cached?.reveals || []).filter(r => r.date >= today);
+  const [cached, endedSlugs] = await Promise.all([
+    env.DB ? readCache(env.DB).catch(() => { unread = true; return null; }) : null,
+    endedTodaySlugs(env.DB, today),
+  ]);
+  const rawReveals = (cached?.reveals || []).filter(r => r.date >= today);
   // A copy from before tentative reveals were public has no upcoming list: its confirmed reveals are the list
-  const upcoming = Array.isArray(cached?.upcoming) ? cached.upcoming.filter(stillAhead(today)) : reveals.map((r) => ({ ...r, confirmed: true, rooms: [] }));
-  return { reveals, upcoming, past: carryPast(cached, today), updatedAt: cached?.updatedAt || null, source: cached ? 'cache' : 'none', ...(unread ? { unread: true } : {}) };
+  const rawUpcoming = Array.isArray(cached?.upcoming) ? cached.upcoming.filter(stillAhead(today)) : rawReveals.map((r) => ({ ...r, confirmed: true, rooms: [] }));
+  const { reveals, upcoming, past } = splitEndedToday(rawReveals, rawUpcoming, carryPast(cached, today, endedSlugs), endedSlugs, today);
+  return { reveals, upcoming, past, updatedAt: cached?.updatedAt || null, source: cached ? 'cache' : 'none', ...(unread ? { unread: true } : {}) };
 }
 
 /**
@@ -447,12 +484,15 @@ export async function getReveals(env, { fetchImpl = fetch, now = Date.now() } = 
   const fromCache = async (error) => ({ ...(await cachedReveals(env, now)), ...(error ? { error } : {}) });
   if (!env.JOBTREAD_GRANT_KEY) return fromCache('JOBTREAD_GRANT_KEY is not set');
   try {
-    const [jobs, kids, previous] = await Promise.all([
+    const [jobs, kids, previous, endedSlugs] = await Promise.all([
       fetchJobs(env.JOBTREAD_GRANT_KEY, fetchImpl),
       loadKids(env.DB),
       env.DB ? readCache(env.DB).catch(() => null) : null,
+      endedTodaySlugs(env.DB, today),
     ]);
-    const result = { ...buildSchedule(jobs, kids, now), past: carryPast(previous, today), updatedAt: new Date(now).toISOString() };
+    const built = buildSchedule(jobs, kids, now);
+    const { reveals, upcoming, past } = splitEndedToday(built.reveals, built.upcoming, carryPast(previous, today, endedSlugs), endedSlugs, today);
+    const result = { reveals, upcoming, past, updatedAt: new Date(now).toISOString() };
     await writeCache(env.DB, result).catch(() => {});
     return { ...result, source: 'jobtread' };
   } catch (err) {

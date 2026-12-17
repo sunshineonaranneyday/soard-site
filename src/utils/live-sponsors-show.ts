@@ -156,7 +156,7 @@ interface Tier { tier: string; label: string; cards: HTMLElement[] }
  * fails (and its tier when it was the last; onDrop then), and lays out again whenever the column's size changes.
  * Returns relayout() for the page to call (fonts loaded, the column shown).
  */
-export function sponsorShow(col: HTMLElement, opts: { onDrop?: () => void } = {}): { relayout: () => void } {
+export function sponsorShow(col: HTMLElement, opts: { onDrop?: () => void } = {}): { relayout: () => void; destroy: () => void } {
   const show = col.querySelector<HTMLElement>('[data-lsp-show]');
   const room = col.querySelector<HTMLElement>('.lsp-tier--room');
   const head = col.querySelector<HTMLElement>('.lsp-head');
@@ -168,7 +168,7 @@ export function sponsorShow(col: HTMLElement, opts: { onDrop?: () => void } = {}
     }))
     : [];
   const ratio = (card: HTMLElement) => parseFloat(card.querySelector('img')?.style.getPropertyValue('--r') || '') || 0;
-  let pages: HTMLElement[] = [], dots: HTMLButtonElement[] = [], cur = 0, laid = false, ready = false, key = '';
+  let pages: HTMLElement[] = [], dots: HTMLButtonElement[] = [], cur = 0, laid = false, ready = false, key = '', alive = true;
   const timers = new WeakMap<HTMLElement, number>();
 
   // ── Each logo weighed as it loads; one that fails leaves ──
@@ -177,8 +177,9 @@ export function sponsorShow(col: HTMLElement, opts: { onDrop?: () => void } = {}
   const settled = new Promise<void>((res) => { settle = res; });
   const check = () => { if (!pending.size) settle(); };
   col.querySelectorAll<HTMLImageElement>('img[data-lsp-logo]').forEach((img) => {
-    const weigh = () => { if (img.naturalWidth && img.naturalHeight) img.style.setProperty('--r', (img.naturalWidth / img.naturalHeight).toFixed(3)); pending.delete(img); check(); if (ready) relayout(); };
+    const weigh = () => { if (!alive) return; if (img.naturalWidth && img.naturalHeight) img.style.setProperty('--r', (img.naturalWidth / img.naturalHeight).toFixed(3)); pending.delete(img); check(); if (ready) relayout(); };
     const drop = () => {
+      if (!alive) return;
       pending.delete(img);
       const card = img.closest<HTMLElement>('.lsp-card');
       for (const t of tiers) { const i = card ? t.cards.indexOf(card) : -1; if (i >= 0) t.cards.splice(i, 1); }
@@ -322,8 +323,19 @@ export function sponsorShow(col: HTMLElement, opts: { onDrop?: () => void } = {}
   // comes later is laid out again with the rest)
   // (a column not on screen yet, before a reveal goes live or on a narrower window, is laid out when it shows: its size
   // changes from nothing)
-  Promise.race([settled, new Promise((r) => setTimeout(r, 1500))]).then(() => { ready = true; relayout(); });
-  if ('ResizeObserver' in window) new ResizeObserver(() => { if (ready) relayout(); }).observe(col);
-  reduced.addEventListener?.('change', () => relayout(true));
-  return { relayout: () => { if (ready) relayout(); } };
+  const settleTimer = window.setTimeout(() => { if (alive) { ready = true; relayout(); } }, 1500);
+  settled.then(() => { clearTimeout(settleTimer); if (alive) { ready = true; relayout(); } });
+  const ro = 'ResizeObserver' in window ? new ResizeObserver(() => { if (alive && ready) relayout(); }) : null;
+  ro?.observe(col);
+  const onReduced = () => { if (alive) relayout(true); };
+  reduced.addEventListener?.('change', onReduced);
+  return {
+    relayout: () => { if (alive && ready) relayout(); },
+    destroy: () => {
+      alive = false;
+      clearTimeout(settleTimer);
+      ro?.disconnect();
+      reduced.removeEventListener?.('change', onReduced);
+    },
+  };
 }
