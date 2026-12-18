@@ -38,13 +38,14 @@ import { vendorLikeness, dollars } from './_spend-match.js';
 import { billDocs } from './_vendors.js';
 import { nameKeyOf } from './_vendor-files.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export const RAMP_BASE = 'https://api.ramp.com/developer/v1';
 export const STATE_KEY = 'ramp';
 const MIN = 60 * 1000;
 const DAY = 24 * 60 * MIN;
 const RECHECK_MS = 60 * MIN;      // a vendor with an unpaid Ramp bill, read again
 const READS_PER_RUN = 12;
-const ADMIN = `${SITE_ORIGIN}/admin/#job-costs/bills`;
+const ADMIN = `${ADMIN_ORIGIN}/#job-costs/bills`;
 
 // Each unpaid Ramp bill the site has read (named for the holds it made until Dec 2 2026; held_at, released_at, asked_at and note_id are from then)
 const SCHEMA = `CREATE TABLE IF NOT EXISTS ramp_holds (

@@ -25,6 +25,7 @@
  * Server: /api/board-admin. Rules: ./board-shared.js. Shared bits: ./board-ui.js.
  */
 
+import { adminPath } from './admin-origin.js';
 import { useState, useEffect, useRef, useMemo } from './vendor.js';
 import { ask } from './ask.js';
 import { viewerLink, sizeText } from './file-viewer.js';
@@ -2675,7 +2676,7 @@ function MinutesDrop({ m, set, ctx, act, keepSaved }) {
       <span class="bm-minutes-drop__icon" aria-hidden="true">${CHECK}</span>
       <span class="bm-minutes-drop__text"><strong>${typedWords(m, ctx.data)}</strong>
         <span>${[day ? `Sent ${day}` : 'Sent', c.boardHere ? `${c.boardHere} of ${c.board} board members there` : ''].filter(Boolean).join(': ')}.</span></span>
-      ${m.minutes === 'approved' || !m.shared ? null : html`<a class="btn btn-ghost btn-sm bm-minutes-drop__btn" href=${`/admin/board/#/meetings/${m.id}`}>Open the board page</a>`}
+      ${m.minutes === 'approved' || !m.shared ? null : html`<a class="btn btn-ghost btn-sm bm-minutes-drop__btn" href=${`${adminPath('/board/')}#/meetings/${m.id}`}>Open the board page</a>`}
     </div>`;
   }
   const readIn = async (file) => {
@@ -2941,7 +2942,7 @@ function WrapUp({ m, set, ctx, act, save, saved, keepSaved, take }) {
         ${!approved && ahead ? html`<span class="bd-muted">The meeting hasn’t happened yet.</span>` : !approved && !hasMinutes && !staffOnly ? html`<span class="bd-muted">Once the minutes are in.</span>` : null}
       </${Task}>
       ${fixing || fixed ? html`<${Task} state=${fixing ? 'todo' : 'done'} title=${fixing ? `${plural(fixing, 'correction')} waiting` : `${plural(fixed, 'correction')} made`} sub=${fixing ? `${fixing === 1 ? 'A board member suggested it' : 'Board members suggested them'} on the board page. Decide ${fixing === 1 ? 'it' : 'them'} there.` : 'Suggested on the board page, and on the minutes now.'}>
-        ${fixing ? html`<a class="btn btn-ghost btn-sm" href=${`/admin/board/#/meetings/${m.id}`}>Open the board page</a>` : null}
+        ${fixing ? html`<a class="btn btn-ghost btn-sm" href=${`${adminPath('/board/')}#/meetings/${m.id}`}>Open the board page</a>` : null}
       </${Task}>` : null}
       <${Task} state=${sigOn || kept ? 'done' : 'todo'} title=${sigOn ? `Signed by ${signature.name}` : kept ? 'Signed copy kept' : 'The signed copy (optional)'} sub=${signedSub}>
         ${ahead ? html`<span class="bd-muted">After the meeting.</span>` : html`<label class="btn btn-ghost btn-sm bd-pick">${working === 'signed' ? 'Uploading…' : signed ? 'Replace it' : 'Upload it'}<input type="file" class="sr-only" accept=".pdf,.jpg,.jpeg,.png,.heic,.docx" onChange=${(e) => { takeSigned(e.target.files[0]); e.target.value = ''; }} /></label>`}

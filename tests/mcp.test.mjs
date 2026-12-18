@@ -213,7 +213,7 @@ test('write an email, see what it needs, send it to me only, then draft it in Ki
   }));
   assert.match(saved.id, /^em_/);
   assert.deepEqual(saved.missing, []);
-  assert.match(saved.admin, new RegExp(`/admin/#messages/write/${saved.id}$`));
+  assert.match(saved.admin, new RegExp(`^https://admin\\.sunshineonaranneyday\\.com/#messages/write/${saved.id}$`));
   const got = data(await call('get_written_email', { id: saved.id }));
   assert.equal(got.blocks.length, 3);
   assert.equal(got.stands, 'not drafted');

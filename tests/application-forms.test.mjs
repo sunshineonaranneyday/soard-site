@@ -385,7 +385,7 @@ test('the Spanish: still behind after four tries, Slack hears once, and the post
   const card = renderSlack(posts[0]);
   assert.match(card, /^⚠️ The Spanish application is behind the English\nThe website couldn’t translate one change to the application after 4 tries, so Spanish-speaking families still get the older Spanish there\./);
   assert.match(card, /Where.*Denied email/s);
-  assert.deepEqual(slackButtons(posts[0]).map(b => b.url), ['https://sunshineonaranneyday.com/admin/#applications/form/spanish']);
+  assert.deepEqual(slackButtons(posts[0]).map(b => b.url), ['https://admin.sunshineonaranneyday.com/#applications/form/spanish']);
   const ts = `${w.world.slack.indexOf(posts[0]) + 1}.0001`;
 
   env.AI.run = async (model, { messages }) => ({ response: Object.fromEntries(Object.entries(JSON.parse(messages.at(-1).content)).map(([p, x]) => [p, `ES ${x}`])) });

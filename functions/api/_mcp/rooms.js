@@ -7,9 +7,9 @@
 import { checkinView, orderReads } from '../_kid-checkin.js';
 import { findBox, likelyBoxes } from '../_kid-scan.js';
 import { revealsAdminView } from '../reveals-admin.js';
-import { done, refuse, adminUrl, SITE_URL, dollars, words, isoDay, READ } from './core.js';
+import { done, refuse, adminUrl, SITE_URL, ADMIN_ORIGIN, dollars, words, isoDay, READ } from './core.js';
 
-const CHECKIN = `${SITE_URL}/admin/checkin/`;
+const CHECKIN = `${ADMIN_ORIGIN}/checkin/`;
 const STATUS = { not: 'not ordered yet', ordered: 'ordered', partly: 'some came', here: 'here, on a shelf', out: 'gone out to the house', house: 'went straight to the house' };
 
 const itemRow = (i) => ({

@@ -46,6 +46,7 @@
 import { logAudit } from './_audit.js';
 import { alertAdmins } from './_broadcast-notify.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const FB_GRAPH = 'https://graph.facebook.com/v25.0';
 const STATE_KEY = 'fb-archive';
 const BROADCAST_CONFIG_KEY = 'broadcast-config';    // alert recipients live here (see _broadcast.js)
@@ -494,7 +495,7 @@ async function alertNeedsKid(env, entry, reason) {
       ? `The replay is safe in Cloudflare Stream, but ${entry.matchedName || 'that kid'}'s page already has a reveal link, so it was not replaced.`
       : 'The replay is safe in Cloudflare Stream, but the post did not name exactly one of this year’s kids.';
     const fix = `Open Admin → Broadcast → History → Lives that went straight to Facebook and pick the kid next to the video${reason === 'has-link' ? ' to swap it' : ''}.`;
-    await alertAdmins(env, config, { level: 'warn', icon: '🎞️', title: `Reveal replay saved but not on a kid page: ${entry.name}`, detail, fix, url: `${SITE_ORIGIN}/admin/` });
+    await alertAdmins(env, config, { level: 'warn', icon: '🎞️', title: `Reveal replay saved but not on a kid page: ${entry.name}`, detail, fix, url: `${ADMIN_ORIGIN}/` });
   } catch { /* alerts never break the sweep */ }
 }
 

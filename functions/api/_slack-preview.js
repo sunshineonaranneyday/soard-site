@@ -23,6 +23,7 @@ import { staffSlack, stuckCard } from './_applications.js';
 import { giftMessage } from './_zeffy.js';
 import { slackText as goNoGo } from './_broadcast-preflight.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export const SLACK_PREVIEW = '2026-10-21-cards'; // the second look: one line per fact
 export const SLACK_PREVIEW_KEY = 'slack-preview';
 // The good-news alerts again, as real posts in the good-news channel (Peter asked, Oct 20 2026)
@@ -33,8 +34,8 @@ const LEASE_MS = 90e3;
 const GAP_MS = 1100; // about one post a second, as Slack asks
 const MAX_TRIES = 5;
 
-const ADMIN = `${SITE_ORIGIN}/admin/#broadcast`;
-const CONTROL = `${SITE_ORIGIN}/admin/#broadcast/control-room`;
+const ADMIN = `${ADMIN_ORIGIN}/#broadcast`;
+const CONTROL = `${ADMIN_ORIGIN}/#broadcast/control-room`;
 const JT = 'https://app.jobtread.com';
 
 /**
@@ -63,7 +64,7 @@ export function previewSamples() {
     items: [...Array.from({ length: 14 - open.length }, () => ({ status: 'ok' })), ...open],
   });
   const silent = { level: 'error', title: 'Reveal audio is silent', detail: 'No sound reaching the site, Facebook or YouTube.', fix: 'Check the mic: receiver plugged into the phone, transmitter switched on and unmuted, Larix not muted.', url: CONTROL };
-  const unstuck = slackCard({ icon: '✅', title: 'Unstuck: Maya Lopez’s application', lead: 'It loaded into JobTread on its own after 6 tries. Nothing to do.', buttons: [{ label: 'Open the application', url: `${SITE_ORIGIN}/admin/#applications` }] });
+  const unstuck = slackCard({ icon: '✅', title: 'Unstuck: Maya Lopez’s application', lead: 'It loaded into JobTread on its own after 6 tries. Nothing to do.', buttons: [{ label: 'Open the application', url: `${ADMIN_ORIGIN}/#applications` }] });
   const resolved = (title, summary) => slackCard({ icon: '✅', title: `Resolved: ${title}`, lead: summary });
   // Good news posts are marked; everything else needs attention
   const NEWS = new Set(['New application', 'Applications open on schedule', 'Applications close on schedule', 'Waitlist email going out', 'Gift', 'Monthly gift from a company', 'Major gift ($1,000 and up)', 'Countdown is up', 'Reveal moved', 'Live now', 'Ended', 'Instagram Reel posted']);
@@ -74,9 +75,9 @@ export function previewSamples() {
     s('Applications', 'Stuck, then fixes itself', stuckCard(app, { attempts: 4, error: 'account: JobTread answered 503', again: false }), null, 'post', 'stuck'),
     s('Applications', 'Stuck, then fixes itself', unstuck, 'it got through: the reply, in its thread and the channel', 'reply', 'stuck'),
     s('Applications', 'Stuck, then fixes itself', resolved('Maya Lopez’s application was stuck', 'It got through on its own.'), 'and the stuck post, edited', 'edit', 'stuck'),
-    s('Applications', 'Applications open on schedule', slackCard({ icon: '📬', title: 'Applications are open for 2027', lead: 'They opened on schedule, so families can apply now.', buttons: [{ label: 'See the form', url: `${SITE_ORIGIN}/apply/form/` }, { label: 'Open Applications', url: `${SITE_ORIGIN}/admin/#applications` }] })),
-    s('Applications', 'Applications close on schedule', slackCard({ icon: '📪', title: 'Applications are closed for 2027', lead: 'They closed on schedule. Families who already started can still finish.', buttons: [{ label: 'Open Applications', url: `${SITE_ORIGIN}/admin/#applications` }] })),
-    s('Applications', 'Waitlist email going out', slackCard({ icon: '📨', title: 'The applications-open email is going out to 214 families', lead: '2027 applications are open and the families who asked are being told (188 in English, 26 in Spanish). 214 families through Kit.', buttons: [{ label: 'Open the waitlist', url: `${SITE_ORIGIN}/admin/#applications/settings` }], footer: 'Applications waitlist' })),
+    s('Applications', 'Applications open on schedule', slackCard({ icon: '📬', title: 'Applications are open for 2027', lead: 'They opened on schedule, so families can apply now.', buttons: [{ label: 'See the form', url: `${SITE_ORIGIN}/apply/form/` }, { label: 'Open Applications', url: `${ADMIN_ORIGIN}/#applications` }] })),
+    s('Applications', 'Applications close on schedule', slackCard({ icon: '📪', title: 'Applications are closed for 2027', lead: 'They closed on schedule. Families who already started can still finish.', buttons: [{ label: 'Open Applications', url: `${ADMIN_ORIGIN}/#applications` }] })),
+    s('Applications', 'Waitlist email going out', slackCard({ icon: '📨', title: 'The applications-open email is going out to 214 families', lead: '2027 applications are open and the families who asked are being told (188 in English, 26 in Spanish). 214 families through Kit.', buttons: [{ label: 'Open the waitlist', url: `${ADMIN_ORIGIN}/#applications/settings` }], footer: 'Applications waitlist' })),
     s('Gifts', 'Gift', giftMessage(gift())),
     s('Gifts', 'Monthly gift from a company', giftMessage(gift({ amount: 2500, recurring: { interval: 'month' }, buyer: { first_name: 'Ann', last_name: 'Lee', is_corporate: true, company_name: 'Pulte Homes' } }))),
     s('Gifts', 'Major gift ($1,000 and up)', giftMessage(gift({ amount: 250000, buyer: { first_name: 'Ben', last_name: 'Wood' }, description: 'Golf Classic 2026' }))),
@@ -87,7 +88,7 @@ export function previewSamples() {
     s('Reveals', 'Can’t put the countdown up, then fixed', slackCard({ icon: '✅', title: 'Countdown unblocked: Adrian Scala (2025)', lead: 'JobTread and the site agree now, so the countdown goes up when it’s the next reveal.' }), 'fixed: the reply, in its thread and the channel', 'reply', 'countdown'),
     s('Reveals', 'Reveal invite problem', slackCard({ icon: '⚠️', title: 'Reveal invite problem: Isla', lead: 'The calendar invite for Isla couldn’t be updated. Google or JobTread said: Google Calendar answered 503', fix: 'Open Reveals in the admin, open this reveal under Upcoming reveals and press Retry. If it keeps failing, check the job in JobTread.', buttons: [{ label: 'Open Reveals', url: ADMIN }, { label: 'JobTread schedule', url: JT }], footer: 'Reveal calendar invites' })),
     s('Reveals', 'Invite still out', slackCard({ icon: '📅', title: 'Isla’s reveal invite is still out', lead: 'JobTread says: the job is closed. The calendar invite hasn’t been cancelled; the site never cancels one on its own.', fix: 'If the reveal is off, delete the event in the organizer’s Google Calendar and choose to email the guests. If the reveal is still on, there is nothing to do.', buttons: [{ label: 'Open Reveals', url: ADMIN }, { label: 'JobTread schedule', url: JT }], footer: 'Reveal calendar invites' })),
-    s('Reveals', 'Kid profile hidden', slackCard({ icon: '⚠️', title: 'Max’s profile is hidden', lead: 'JobTread marks Max’s job Denied, so the site took their profile off Meet the Kids. Everything is kept in the admin.', fix: 'If that’s a mistake, change the job’s Status in JobTread and the profile comes back by itself.', buttons: [{ label: 'Open the job in JobTread', url: JT }, { label: 'Open Kids', url: `${SITE_ORIGIN}/admin/#kids-hub` }] })),
+    s('Reveals', 'Kid profile hidden', slackCard({ icon: '⚠️', title: 'Max’s profile is hidden', lead: 'JobTread marks Max’s job Denied, so the site took their profile off Meet the Kids. Everything is kept in the admin.', fix: 'If that’s a mistake, change the job’s Status in JobTread and the profile comes back by itself.', buttons: [{ label: 'Open the job in JobTread', url: JT }, { label: 'Open Kids', url: `${ADMIN_ORIGIN}/#kids-hub` }] })),
     s('Live broadcast', 'Go/no-go: all clear', adminCard({ ...goNoGo(checks([]), state, {}), url: CONTROL, context: 'Automatic check an hour before' })),
     s('Live broadcast', 'Go/no-go: no-go', adminCard({ ...goNoGo(checks([{ status: 'fail', label: 'The phone isn’t streaming yet', fix: 'Open Larix on the reveal phone and press record.' }, { status: 'warn', label: 'No mic check today', fix: 'Do a 30-second rehearsal stream.' }]), state, {}), url: CONTROL, context: 'Automatic check 10 minutes before' })),
     s('Live broadcast', 'Live now', adminCard({ level: 'info', icon: '📡', title: 'Live now: Max’s room reveal', detail: 'The site, Facebook and YouTube are all showing it.', facts: [['Started from', 'The phone']], url: `${SITE_ORIGIN}/live/`, links: [{ label: 'Open the control room', url: CONTROL }] })),
@@ -95,11 +96,11 @@ export function previewSamples() {
     s('Live broadcast', 'Live problem, reminder, then fixed', adminCard({ ...silent, title: `Still: ${silent.title}`, detail: `${silent.detail} Going on 3 min.`, context: 'Max’s room reveal · live 9 min' }), 'three minutes later: the reminder, in its thread and the channel', 'reply', 'silent'),
     s('Live broadcast', 'Live problem, reminder, then fixed', resolved(silent.title, 'Reveal audio is back. It lasted 4 min.'), 'sound is back: the first post, edited', 'edit', 'silent'),
     s('Live broadcast', 'Live problem, reminder, then fixed', adminCard({ level: 'info', title: 'Reveal audio is back', detail: 'It lasted 4 min.', url: CONTROL, context: 'Max’s room reveal · live 10 min', resolves: 'preview' }), 'sound is back: the reply, in its thread and the channel', 'reply', 'silent'),
-    s('Live broadcast', 'Ended', adminCard({ level: 'info', icon: '🎬', title: 'Ended: Max’s room reveal', detail: 'Ran 42 minutes.\nReplay will attach to the kid’s page when Stream finishes processing.', url: `${SITE_ORIGIN}/admin/` })),
+    s('Live broadcast', 'Ended', adminCard({ level: 'info', icon: '🎬', title: 'Ended: Max’s room reveal', detail: 'Ran 42 minutes.\nReplay will attach to the kid’s page when Stream finishes processing.', url: `${ADMIN_ORIGIN}/` })),
     s('Live broadcast', 'Instagram Reel posted', adminCard({ level: 'info', icon: '📱', title: 'Instagram Reel posted: Max’s room reveal', detail: 'Cut 12:40 to 13:35 of the recording (picked by loudness).', url: 'https://www.instagram.com/' })),
-    s('Live broadcast', 'Health check failed', adminCard({ level: 'error', title: 'Reveal-day check found problems', detail: '• Facebook token failed: the token expired\n• Real-time hub unreachable: timeout', url: `${SITE_ORIGIN}/admin/` })),
-    { ...s('Setup', 'Good news channel picked in the admin', helloCard({ role: 'news', who: personName('peter@soardcharity.com'), adminUrl: `${SITE_ORIGIN}/admin/` })), kind: 'news' },
-    s('Setup', 'Needs attention channel picked in the admin', helloCard({ role: 'attention', who: personName('peter@soardcharity.com'), adminUrl: `${SITE_ORIGIN}/admin/` })),
+    s('Live broadcast', 'Health check failed', adminCard({ level: 'error', title: 'Reveal-day check found problems', detail: '• Facebook token failed: the token expired\n• Real-time hub unreachable: timeout', url: `${ADMIN_ORIGIN}/` })),
+    { ...s('Setup', 'Good news channel picked in the admin', helloCard({ role: 'news', who: personName('peter@soardcharity.com'), adminUrl: `${ADMIN_ORIGIN}/` })), kind: 'news' },
+    s('Setup', 'Needs attention channel picked in the admin', helloCard({ role: 'attention', who: personName('peter@soardcharity.com'), adminUrl: `${ADMIN_ORIGIN}/` })),
   ];
 }
 

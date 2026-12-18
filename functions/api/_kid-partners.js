@@ -41,13 +41,14 @@ import { sendEmails, emailConfigured } from './_broadcast-notify.js';
 import { cfId, kidUsage, nameKey, wordsKey, domainOf, nearPartners } from '../../public/admin/partners-shared.js';
 import { isPartnerRole, TRADE_ROLE } from './_partner-roles.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 /** JobTread roles whose company's logo belongs on the page: the partner roles but Trade Partner */
 export const isLogoRole = (role) => isPartnerRole(role) && String(role).trim().toLowerCase() !== TRADE_ROLE.toLowerCase();
 export const DEFAULT_EMAILS = ['linzi@soardcharity.com'];
 const SWEEP_EVERY_MS = 10 * 60 * 1000;
 const MAX_PAGES = 8;
 const SITE = 'https://sunshineonaranneyday.com';
-const WAITING_URL = `${SITE}/admin/#partners?waiting`;
+const WAITING_URL = `${ADMIN_ORIGIN}/#partners?waiting`;
 // A website on one of these isn't the company's own
 export const FREE_MAIL = new Set(['gmail.com', 'googlemail.com', 'yahoo.com', 'ymail.com', 'hotmail.com', 'outlook.com', 'live.com', 'msn.com', 'icloud.com', 'me.com',
   'mac.com', 'aol.com', 'comcast.net', 'att.net', 'bellsouth.net', 'verizon.net', 'sbcglobal.net', 'charter.net', 'cox.net', 'earthlink.net', 'protonmail.com', 'proton.me',
@@ -346,7 +347,7 @@ export function pageHas(record, c, logo, partners) {
 // ── The email ────────────────────────────────────────────────────────
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 const pageOf = (rec) => (isProject(rec) ? `the ${rec.name} page` : `${rec.name}’s page`);
-const editorOf = (rec) => `${SITE}/admin/#kids/${isProject(rec) ? 'community/' : ''}${encodeURIComponent(rec.slug)}`;
+const editorOf = (rec) => `${ADMIN_ORIGIN}/#kids/${isProject(rec) ? 'community/' : ''}${encodeURIComponent(rec.slug)}`;
 const listOf = (words) => (words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`);
 
 /**

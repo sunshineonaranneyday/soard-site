@@ -21,6 +21,7 @@ import { clientIp } from './_secure.js';
 import { isStaffEmail, boardMemberFor, advisorFor, routesFor, BOARD_PAGE, ADVISORY_PAGE } from './_board-roles.js';
 import { staffStanding, refusedText } from './_staff-access.js';
 import { mediaPersonFor, MEDIA_ROUTES, MEDIA_PAGE } from './_media-people.js';
+import { SITE_ORIGIN, ADMIN_ORIGIN, isAdminHost } from '../_admin-host.js';
 
 // Cache JWKS keys in module scope (persists across requests within same isolate)
 let _cachedKeys = null;
@@ -34,8 +35,9 @@ const KEYS_REFETCH_MIN_MS = 30 * 1000;
 // Clock difference allowed between Access and this isolate for exp, nbf and iat
 const CLOCK_SKEW_S = 60;
 
-// CORS: public endpoints allow any origin, authenticated endpoints restrict to our domain.
-const ALLOWED_ORIGIN = 'https://sunshineonaranneyday.com';
+// CORS: public endpoints allow any origin, authenticated endpoints restrict to our domains.
+const ALLOWED_ORIGIN = SITE_ORIGIN;
+const ALLOWED_ORIGINS = [SITE_ORIGIN, ADMIN_ORIGIN];
 const publicCors = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
@@ -58,7 +60,7 @@ function accessOrigin(env) {
 
 export function isAllowedOrigin(origin, teamOrigin, selfUrl = ALLOWED_ORIGIN) {
   if (!origin) return false;
-  if (origin === ALLOWED_ORIGIN) return true;
+  if (ALLOWED_ORIGINS.includes(origin)) return true;
   // Only the team's own Access domain — not any *.cloudflareaccess.com tenant.
   if (teamOrigin && origin === teamOrigin) return true;
   // A local page (astro dev on another port) only for a server that is itself
@@ -73,8 +75,9 @@ export function isAllowedOrigin(origin, teamOrigin, selfUrl = ALLOWED_ORIGIN) {
 function authedCors(request, env) {
   const origin = request.headers.get('Origin') || '';
   const teamOrigin = accessOrigin(env);
+  const fallbackOrigin = isAdminHost(request.url) ? ADMIN_ORIGIN : ALLOWED_ORIGIN;
   return {
-    'Access-Control-Allow-Origin': isAllowedOrigin(origin, teamOrigin, request.url) ? origin : ALLOWED_ORIGIN,
+    'Access-Control-Allow-Origin': isAllowedOrigin(origin, teamOrigin, request.url) ? origin : fallbackOrigin,
     'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, CF-Access-JWT-Assertion',
     'Access-Control-Allow-Credentials': 'true',
@@ -386,7 +389,7 @@ async function handle(context) {
 
   // A change to admin data must come from the admin itself, never from another
   // website riding a signed-in admin's Access cookie (see _origin-guard.js)
-  const crossSite = crossSiteChange(context.request, [ALLOWED_ORIGIN, accessOrigin(context.env)].filter(Boolean));
+  const crossSite = crossSiteChange(context.request, [...ALLOWED_ORIGINS, accessOrigin(context.env)].filter(Boolean));
   if (crossSite) {
     return Response.json(
       { success: false, error: 'Refused: changes to the admin must come from the admin itself' },
@@ -437,7 +440,8 @@ async function handle(context) {
   // anyone else Access somehow let in reaches nothing (see _board-roles.js)
   // Someone on Admin → Photos & Videos → Who can sign in (./_media-people.js) reaches Photos & Videos only, whatever
   // their address: an outside one, or a soardcharity.com one staff have limited to it
-  const mediaOnly = (person) => Response.json({ success: false, error: 'This sign-in opens Photos & Videos only.', media: MEDIA_PAGE }, { status: 403, headers: cors });
+  const pageFor = (p) => (isAdminHost(url) ? p.replace(/^\/admin(?=\/|$)/, '') || '/' : p);
+  const mediaOnly = (person) => Response.json({ success: false, error: 'This sign-in opens Photos & Videos only.', media: pageFor(MEDIA_PAGE) }, { status: 403, headers: cors });
   if (!isStaffEmail(context.data.userEmail)) {
     // (a read that failed is said as that, never as "not on the list": a board member told the board page isn't theirs
     // during a moment the database didn't answer. Board QA round 8, Nov 22 2026)
@@ -456,9 +460,9 @@ async function handle(context) {
       if (media && !member && !advisor) return mediaOnly(media);
       return Response.json(
         member
-          ? { success: false, error: 'This sign-in opens the board page only.', board: BOARD_PAGE }
+          ? { success: false, error: 'This sign-in opens the board page only.', board: pageFor(BOARD_PAGE) }
           : advisor
-            ? { success: false, error: 'This sign-in opens the Advisory Board page only.', advisory: ADVISORY_PAGE }
+            ? { success: false, error: 'This sign-in opens the Advisory Board page only.', advisory: pageFor(ADVISORY_PAGE) }
             : { success: false, error: 'This sign-in isn’t on SOARD’s team or board list.' },
         { status: 403, headers: cors }
       );

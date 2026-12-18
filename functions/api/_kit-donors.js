@@ -38,6 +38,7 @@ import { listPayments, screenPayment } from './_zeffy.js';
 import { kitConfigured, kitFindSubscribers, kitUpsertSubscriber, kitTagId, kitTagSubscriberId } from './_kit.js';
 import { isEmail, SITE_ORIGIN } from './_broadcast-notify.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export const DONOR_TAG = 'Donors';
 export const START = '2026-09-01T04:00:00Z'; // September 1, 2026, midnight Eastern
 export const MAX_PEOPLE = 20;
@@ -50,7 +51,7 @@ const GIVE_UP = 12; // tries for one person (three hours of runs) before a perso
 const ALERT_AFTER_MS = 60 * MIN;
 const CONFIG_KEY = 'kit-donors';
 const ISSUE = 'kit-donors';
-const AUTOMATIONS_URL = `${SITE_ORIGIN}/admin/#automations`;
+const AUTOMATIONS_URL = `${ADMIN_ORIGIN}/#automations`;
 const PAYMENT_ID = /^[A-Za-z0-9_-]{6,64}$/;
 // Kit states that mean "don't email": never tagged, never touched
 const LEFT_OUT = new Set(['cancelled', 'bounced', 'complained']);

@@ -32,6 +32,7 @@
 
 import { limit } from './_rate-limit.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const RESEND_API = 'https://api.resend.com';
 export const WEBHOOK_PATH = '/api/resend-webhook';
 const SITE = 'https://sunshineonaranneyday.com';
@@ -368,7 +369,7 @@ export async function followUp(env, rec, { alert = null, now = Date.now() } = {}
       title: `An email didn’t reach ${rec.to}`,
       detail: `${rec.row?.subject ? `“${rec.row.subject}”. ` : ''}${rec.row?.detail || 'It couldn’t be delivered.'}`,
       fix,
-      url: `${SITE}/admin/#messages/sent`, urlLabel: 'What went out',
+      url: `${ADMIN_ORIGIN}/#messages/sent`, urlLabel: 'What went out',
     });
     return { alerted: true };
   } catch {

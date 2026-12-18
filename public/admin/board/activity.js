@@ -14,7 +14,7 @@
  */
 
 // The advisors' page reports to its own route, and the server keeps it for an advisor only
-const API = typeof location !== 'undefined' && location.pathname.startsWith('/admin/advisory') ? '/api/advisory-portal' : '/api/board-portal';
+const API = typeof location !== 'undefined' && /^\/(?:admin\/)?advisory\b/.test(location.pathname) ? '/api/advisory-portal' : '/api/board-portal';
 // Reading a long page can go a while without a touch
 const IDLE_MS = 3 * 60_000;
 const FLUSH_MS = 60_000;

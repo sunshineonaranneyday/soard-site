@@ -271,7 +271,7 @@ test('second look: the families the copy couldn’t place get their files from t
   for (const a of Object.values(w.world.accounts).filter((x) => x.name === 'Sam Lee')) assert.equal(a.files.length, 0);
 
   // No Application URL points at Jotform: the family's page in the admin, cleared off the board
-  assert.equal(milo.fields[APP_URL], `https://sunshineonaranneyday.com/admin/#applications/applicants/${milo.id}`);
+  assert.equal(milo.fields[APP_URL], `https://admin.sunshineonaranneyday.com/#applications/applicants/${milo.id}`);
   assert.equal(ben.fields[APP_URL] ?? null, null);
   assert.ok(Object.values(w.world.accounts).every((a) => !/jotform/i.test(String(a.fields[APP_URL] || ''))));
   const kept = JSON.parse((await env.DB.prepare("SELECT value FROM jotform_backfill_state WHERE key = 'second_look_result'").first('value')));

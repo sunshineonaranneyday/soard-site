@@ -164,7 +164,7 @@ test('the thank-you follows the intake: steps as they finish, the links, and the
   assert.equal(st.submitted, true);
   assert.equal(st.id, id);
   assert.match(st.name, /^TEST /);
-  assert.match(st.adminUrl, new RegExp(`/admin/#applications/submissions/${id}$`), 'its Submissions row, which opens even once the account is archived');
+  assert.match(st.adminUrl, new RegExp(`^https://admin\\.sunshineonaranneyday\\.com/#applications/submissions/${id}$`), 'its Submissions row, which opens even once the account is archived');
   assert.match(st.jobtreadUrl, /^https:\/\/app\.jobtread\.com\/customers\//);
   assert.equal(st.steps.account, true);
   assert.equal(st.steps.familyMessage, true);

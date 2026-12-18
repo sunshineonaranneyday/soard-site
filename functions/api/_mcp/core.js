@@ -9,11 +9,12 @@
  */
 
 import { SITE_URL } from '../_reveal-invite-email.js';
+import { ADMIN_ORIGIN } from '../../_admin-host.js';
 
-export { SITE_URL };
+export { SITE_URL, ADMIN_ORIGIN };
 export const VIA = ' (via Claude)';
 export const SLUG = /^[a-z0-9][a-z0-9-]{0,120}$/;
-export const adminUrl = (hash) => `${SITE_URL}/admin/${hash}`;
+export const adminUrl = (hash) => `${ADMIN_ORIGIN}/${hash}`;
 export const isoDay = (iso) => (iso ? String(iso).slice(0, 10) : null);
 export const dollars = (cents) => (Number.isFinite(Number(cents)) ? Math.round(Number(cents)) / 100 : null);
 export const words = (s, max = 400) => {

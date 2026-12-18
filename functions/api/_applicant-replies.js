@@ -26,6 +26,7 @@ import * as mail from './_email-shell.js';
 import { getLiveForm } from './_application-forms.js';
 import { resolveForm } from './_application-form.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const ALERT_EMAILS = ['peter@soardcharity.com'];
 const RECENT_MS = 2 * 24 * 60 * 60 * 1000;
 const SLACK_CHARS = 280;
@@ -67,7 +68,7 @@ export function replyAlert(row, applicant) {
   const text = replyText(row.body) || '(The reply had no text; it may be an attachment.)';
   const thread = threadIdOf(row);
   // Opens the family's page with the box already answering in this thread
-  const page = `${SITE_ORIGIN}/admin/#applications/applicants/${applicant.id}${thread ? `/reply/${thread}` : ''}`;
+  const page = `${ADMIN_ORIGIN}/#applications/applicants/${applicant.id}${thread ? `/reply/${thread}` : ''}`;
   const jt = `https://app.jobtread.com/customers/${applicant.id}`;
   const test = isTest(family);
   const where = [applicant.status || null, applicant.year ? `${applicant.year} season` : null].filter(Boolean).join(' · ');
@@ -87,7 +88,7 @@ export function replyAlert(row, applicant) {
     intro: `About ${esc(family)}${where ? ` (${esc(where)})` : ''}. JobTread filed it on the family’s account.`,
     bodyHtml: mail.panel(`<div style="font-family:${mail.SANS};font-size:15px;line-height:1.55;white-space:pre-wrap;">${esc(clip(text, 4000))}</div>`, { accent: true })
       + `<div style="margin-top:16px;">${mail.button('Reply', page, 'primary')}${mail.button('Open in JobTread', jt, 'outline')}</div>`,
-    footerHtml: `Reply opens the family’s page with your answer going back to them in the same JobTread conversation. This goes to the staff list in ${mail.link('Applications settings', `${SITE_ORIGIN}/admin/#applications/settings`)}.`,
+    footerHtml: `Reply opens the family’s page with your answer going back to them in the same JobTread conversation. This goes to the staff list in ${mail.link('Applications settings', `${ADMIN_ORIGIN}/#applications/settings`)}.`,
   });
   return {
     card,

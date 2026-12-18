@@ -15,15 +15,15 @@
   <link rel="preload" href="/fonts/libre-baskerville-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="modulepreload" href="/admin/vendor.js" />
   <link rel="modulepreload" href="/admin/board-shared.js" />
-  <link rel="stylesheet" href="../board/portal.css" />
-  <link rel="stylesheet" href="./advisory.css" />
+  <link rel="stylesheet" href="/admin/board/portal.css" />
+  <link rel="stylesheet" href="/admin/advisory/advisory.css" />
 </head>
 <body>
   <!-- The Advisory Board's own page, signed in with the same emailed code as staff. Advisors, the
        board member who runs the group and its committee reach /api/advisory-portal. See ./portal.js. -->
   <div id="advisory-app"><div class="bp-boot"><img src="/cdn-cgi/imagedelivery/ROYFuPmfN2vPS6mt5sCkZQ/brand-logo-admin/w=128" alt="" width="56" height="56" /><p>Opening the Advisory Board page…</p></div></div>
-  <script type="module" src="./portal.js"></script>
+  <script type="module" src="/admin/advisory/portal.js"></script>
   <!-- What an advisor looks at, for Members (on its own: it only watches the page) -->
-  <script type="module" src="../board/activity.js"></script>
+  <script type="module" src="/admin/board/activity.js"></script>
 </body>
 </html>

@@ -362,7 +362,7 @@ test('the emails read well without the site: plain text and the staff list defau
   assert.match(mine.text, /^Thank you, Jo\./);
   assert.match(mine.text, /YOUR INTEREST/);
   const staff = staffEmail(app);
-  assert.match(staff.text, /Read the application: https:\/\/sunshineonaranneyday\.com\/admin\/#advisory-applications\/adv-test-0001/);
+  assert.match(staff.text, /Read the application: https:\/\/admin\.sunshineonaranneyday\.com\/#advisory-applications\/adv-test-0001/);
   assert.ok(staffSlack(app).blocks.length >= 3);
   assert.deepEqual((await getAdvisorySettings(env.DB)).staffEmails, ['info@soardcharity.com']);
   assert.deepEqual(answerSections({}), []);
@@ -552,7 +552,7 @@ test('Add to Advisory Board, emails on: the sign-in list takes them first, then 
   const [w] = welcomes();
   assert.deepEqual(w.to, ['jordan@example.org']);
   assert.match(w.html, /Welcome, Jo</, 'the name they asked to be called on their application, as their thank-you says');
-  assert.match(w.html, /\/admin\/advisory\//, 'the button opens their page');
+  assert.match(w.html, /https:\/\/admin\.sunshineonaranneyday\.com\/advisory\//, 'the button opens their page');
   // Linked again (pressed twice, or another application of theirs): not emailed twice
   const again = await admin('POST', { person: { id: app.id, slug: 'jordan-avery' } });
   assert.deepEqual(again.welcome, { already: true });

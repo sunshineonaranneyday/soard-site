@@ -8,11 +8,13 @@
 
 import { finishLink } from './_field.js';
 import { logAudit } from './_audit.js';
-import { SITE_ORIGIN } from './_broadcast-notify.js';
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 
 const back = (result, to = '') => {
-  const page = to && to.startsWith('/admin/') ? to : '/admin/photos/';
-  const url = new URL(page, SITE_ORIGIN);
+  const clean = typeof to === 'string' && /^\/(?:admin\/)?(?:photos|board|advisory|checkin|media)(?:\/|\?|$)|^\/(?:admin\/)?(?:\?|#|$)/.test(to)
+    ? (to.replace(/^\/admin(?=\/|$)/, '') || '/')
+    : '/photos/';
+  const url = new URL(clean, ADMIN_ORIGIN);
   url.searchParams.set('jobtread', result);
   return new Response(null, { status: 302, headers: { Location: url.toString(), 'Cache-Control': 'no-store' } });
 };

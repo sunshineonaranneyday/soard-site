@@ -37,6 +37,7 @@ import { brokenLogos, kidPageReady, kitInviteSettings, reviewersOf, kitDraftUrl,
 import { readConfig, alertList } from './_reveal-invites.js';
 import { readWords, wordsKey } from './_email-words.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const KINDS = {
   kickoff: { what: 'kickoff email', render: projectKickoffEmail },
   reveal: { what: 'Project Reveal email', render: projectRevealEmail },
@@ -49,7 +50,7 @@ const GIVE_UP_AFTER_MS = 90 * DAY_MS;
 const CLAIM_MS = 10 * 60 * 1000;
 const DRAFTS_PER_LOOK = 5;
 const SEEDED = '__seeded__';
-const KIDS_URL = `${SITE_URL}/admin/#kids`;
+const KIDS_URL = `${ADMIN_ORIGIN}/#kids`;
 const isEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || ''));
 const iso = (ms) => new Date(ms).toISOString();
 

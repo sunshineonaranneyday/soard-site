@@ -73,6 +73,7 @@ import { viaGateway, aiCapped, AI_REST_MS, AI_WAIT_NOTE, READERS, runReader } fr
 import { emailShell, esc as escHtml } from './_email-shell.js';
 import { REMINDER_SCHEMA, noteReminder, settleReminders, reminderStatus } from './_mercury-reminders.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const EVERY_MS = 3 * 60 * 1000;
 const BUSY_MS = 60 * 1000;          // while there's a backlog
 const READ_MS = 8 * 1000;           // the heartbeat's other jobs share its ~30 seconds: reading the inboxes stops here,
@@ -643,7 +644,7 @@ async function tellHeld(env, ctx, accountId, n, born) {
     icon: '✋',
     title: `${name}’s emails are waiting`,
     lead: `${name} is a new JobTread account, and ${n} emails in staff inboxes matched it at once. That usually means a test, so none of them are on the account. If it’s a test, delete it in JobTread and they never will be. If it’s real, they go on ${until}, each one checked first.`,
-    buttons: [{ label: 'Open in JobTread', url: `https://app.jobtread.com/customers/${accountId}` }, { label: 'Open the applicant', url: `${SITE_ORIGIN}/admin/#applications/applicants/${accountId}` }],
+    buttons: [{ label: 'Open in JobTread', url: `https://app.jobtread.com/customers/${accountId}` }, { label: 'Open the applicant', url: `${ADMIN_ORIGIN}/#applications/applicants/${accountId}` }],
     footer: 'Staff inboxes sweep',
   }), { title: `${name}’s emails waiting`, kind: 'attention', area: 'applications' }).catch((err) => console.error('[mail-sweep] held alert', err.message));
 }

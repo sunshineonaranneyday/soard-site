@@ -7,6 +7,7 @@
  * board's routes for nothing. Only whoever runs the group opens this: /api/advisory-admin refuses anyone else.
  */
 
+import { adminPath } from '../../admin-origin.js';
 import { h, htm, render, useState, useEffect } from '../../vendor.js';
 import { Screen } from '../../board/screen.js';
 import { isFilled } from '../../board-shared.js';
@@ -31,7 +32,7 @@ function draftView(m, was) {
 function goBack(id) {
   if (window.opener && !window.opener.closed) { window.opener.focus(); window.close(); return; }
   const from = document.referrer && new URL(document.referrer).origin === location.origin ? document.referrer : '';
-  location.href = from || `/admin/advisory/#/meetings/${encodeURIComponent(id)}`;
+  location.href = from || `${adminPath('/advisory/')}#/meetings/${encodeURIComponent(id)}`;
 }
 
 function App() {

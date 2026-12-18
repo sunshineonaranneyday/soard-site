@@ -21,11 +21,12 @@
 import { useState, useEffect, useRef } from './vendor.js';
 import { openDoc, partsOf, coverOf, keptOf } from './board/docs.js';
 
+import { adminPath } from './admin-origin.js';
 export const CHANNEL = 'soard-board-screen';
 /** The presentation (./board/screen.js PRESENT): it moves itself, from the cover or the slide `at` (a stop's key) */
-export const screenUrl = (id, at = '') => `/admin/board/?present${at ? `&at=${encodeURIComponent(at)}` : ''}#/meetings/${encodeURIComponent(id)}/screen`;
+export const screenUrl = (id, at = '') => `${adminPath('/board/')}?present${at ? `&at=${encodeURIComponent(at)}` : ''}#/meetings/${encodeURIComponent(id)}/screen`;
 /** The same screen as a small copy in the chair's During (it follows, but isn't a screen window: ./board/screen.js MIRROR) */
-export const mirrorUrl = (id) => `/admin/board/?mirror#/meetings/${encodeURIComponent(id)}/screen`;
+export const mirrorUrl = (id) => `${adminPath('/board/')}?mirror#/meetings/${encodeURIComponent(id)}/screen`;
 
 const windows = new Map();
 /**

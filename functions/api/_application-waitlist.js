@@ -59,6 +59,7 @@ import { logAudit } from './_audit.js';
 import { limit } from './_rate-limit.js';
 import { logSent, markCanceled } from './_email-log.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export const WAITLIST_TAG = 'Application Waitlist';
 const REHEARSAL_TAG = 'Application Waitlist rehearsal';
 export const COUNTDOWN_MS = 10 * 60 * 1000;
@@ -81,7 +82,7 @@ const FORM_CHECKS = 5;                            // minutes of "the form still 
 export const LANGS = { en: 'English', es: 'Español' };
 const BAD_KIT_STATES = ['cancelled', 'bounced', 'complained'];
 const ACTIVE = ['countdown', 'held', 'preparing', 'sending'];
-const ADMIN_URL = `${SITE_ORIGIN}/admin/#applications/settings`;
+const ADMIN_URL = `${ADMIN_ORIGIN}/#applications/settings`;
 const TZ = 'America/New_York';
 
 const iso = (ms) => new Date(ms).toISOString();

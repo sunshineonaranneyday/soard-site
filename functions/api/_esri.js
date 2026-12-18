@@ -22,6 +22,7 @@ import { sendEmails, slackIssue, slackResolved, slackOpenPost, SITE_ORIGIN } fro
 import { slackCard } from './_slack-cards.js';
 import { ALERT_EMAILS } from './_applications.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const TOKEN_URL = 'https://www.arcgis.com/sharing/rest/oauth2/token';
 const GEOCODE_URL = 'https://geocode-api.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates';
 export const ESRI_MONTHLY = 1000; // stored lookups a month: about $4 at most
@@ -229,7 +230,7 @@ export function refusingCard(err) {
     title: 'Esri isn’t finding homes',
     lead: `Esri turned down the website’s lookup of a family’s home: “${err}”. Until it answers again, the Census finds where homes are, and it misses some houses.`,
     fix: 'Esri’s words say what to fix. “Invalid Token”: the keys or the credential’s website address (Referrer URLs) in ArcGIS changed. “User does not have permissions to store geocoding results”: pay-as-you-go or the credential’s stored-geocoding privilege is off in ArcGIS. Anything else, a dropped connection, usually clears by itself. This post turns ✅ when Esri answers again.',
-    buttons: [{ label: 'Open Automations', url: `${SITE_ORIGIN}/admin/#automations` }],
+    buttons: [{ label: 'Open Automations', url: `${ADMIN_ORIGIN}/#automations` }],
   });
 }
 

@@ -47,13 +47,14 @@ import { readLedgers, costCodes } from './_job-ledger.js';
 import { billDocs, askForBill } from './_vendors.js';
 import { clearRampFlags } from './_ramp.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export const KEY = 'bill-pay';
 export const PAY_MODES = ['off', 'request', 'send'];
 const DAY = 86400e3;
 const RECIPIENTS_EVERY_MS = 60 * 60 * 1000;
 const REASK_AFTER_MS = 3 * DAY;       // no answer in 3 days: the agent asks again
 const RECORD_LOOK_BACK_DAYS = 60;
-const ADMIN = `${SITE_ORIGIN}/admin/#job-costs/bills`;
+const ADMIN = `${ADMIN_ORIGIN}/#job-costs/bills`;
 
 export const DEFAULTS = { approvers: [], bigBillCents: 1000000, bigApprovers: [], payMode: 'off', payFromAccountId: null, dailyCapCents: 2500000, startsOn: null };
 const TZ = 'America/New_York';

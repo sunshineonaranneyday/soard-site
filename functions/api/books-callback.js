@@ -7,9 +7,9 @@
 
 import { finishConnect } from './_quickbooks.js';
 import { logAudit } from './_audit.js';
-import { SITE_ORIGIN } from './_broadcast-notify.js';
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 
-const back = (result) => new Response(null, { status: 302, headers: { Location: `${SITE_ORIGIN}/admin/?books=${result}#settings`, 'Cache-Control': 'no-store' } });
+const back = (result) => new Response(null, { status: 302, headers: { Location: `${ADMIN_ORIGIN}/?books=${result}#settings`, 'Cache-Control': 'no-store' } });
 
 export async function onRequestGet({ env, request }) {
   const q = new URL(request.url).searchParams;

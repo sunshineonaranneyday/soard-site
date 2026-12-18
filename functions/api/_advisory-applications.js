@@ -37,6 +37,7 @@ import { slackCard } from './_slack-cards.js';
 import * as mail from './_email-shell.js';
 import { readDown, PEOPLE_DOWN, signInWhy } from './_board-roles.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export const STATUSES = [
   { id: 'new', label: 'New' },
   { id: 'talking', label: 'In conversation' },
@@ -45,7 +46,7 @@ export const STATUSES = [
 ];
 const STATUS_IDS = new Set(STATUSES.map((s) => s.id));
 export const DEFAULT_STAFF_EMAILS = ['info@soardcharity.com'];
-export const adminUrl = (id) => `${SITE_ORIGIN}/admin/#advisory-applications${id ? `/${id}` : ''}`;
+export const adminUrl = (id) => `${ADMIN_ORIGIN}/#advisory-applications${id ? `/${id}` : ''}`;
 const iso = (t = Date.now()) => new Date(t).toISOString();
 const parse = (s, d = null) => { try { return s == null ? d : JSON.parse(s); } catch { return d; } };
 export const isApplicationId = (s) => /^adv-[0-9a-z-]{8,40}$/.test(String(s || ''));

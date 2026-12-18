@@ -26,6 +26,7 @@
  * Server: /api/board-portal (and /api/board-file for files).
  */
 
+import { adminPath } from '../admin-origin.js';
 import { h, htm, render, useState, useEffect, useRef, useMemo } from '../vendor.js';
 import { Icon, PageNav, Avatar, Faces, DateTile, WindowTile, windowStart, SecHead, More, openFoldsAround, kept, keep, useKept, hueOf, noon, partsOf, together, nbw, mapsHref, shortDate, longDate, dayText } from './parts.js';
 import { pageKept, useFirstPage, FileBadge, Cover, coverWord } from './covers.js';
@@ -690,7 +691,7 @@ function App() {
       <p>${fail.status === 403
         ? 'It opens for the email address SOARD has on file for each board member. If that should be you, reply to any board email and we’ll check the address we have.'
         : beforeTryAgain(fail.error)}</p>
-      <p class="bp-btns bp-btns--center">${staff ? html`<a class="bp-btn bp-btn--primary" href="/admin/">Go to the admin</a>` : null}<button type="button" class="bp-btn" onClick=${load}>Try again</button><a class="bp-btn bp-btn--quiet" href="/cdn-cgi/access/logout">Sign out</a></p>
+      <p class="bp-btns bp-btns--center">${staff ? html`<a class="bp-btn bp-btn--primary" href=${adminPath('/')}>Go to the admin</a>` : null}<button type="button" class="bp-btn" onClick=${load}>Try again</button><a class="bp-btn bp-btn--quiet" href="/cdn-cgi/access/logout">Sign out</a></p>
     </div>`;
   }
   if (!data) return html`<div class="bp-boot"><img src=${LOGO} alt="" width="56" height="56" /><p>Opening the board page…</p></div>`;
@@ -781,7 +782,7 @@ function Account({ data, d }) {
     </button>
     <div class=${`bp-menu ${open ? 'is-open' : ''}`} role="menu" hidden=${!open}>
       <div class="bp-menu__who"><strong>${name}</strong>${email ? html`<span>${email}</span>` : data.me.title ? html`<span>${data.me.title}</span>` : null}</div>
-      ${data.me.admin ? html`<a role="menuitem" href="/admin/#board"><${Icon} name="back" size=${18} />Back to the Board area</a>` : null}
+      ${data.me.admin ? html`<a role="menuitem" href=${adminPath('/#board')}><${Icon} name="back" size=${18} />Back to the Board area</a>` : null}
       <a role="menuitem" href="/cdn-cgi/access/logout"><${Icon} name="logout" size=${18} />Sign out</a>
     </div>
   </div>`;
@@ -3264,8 +3265,8 @@ function MeetingDetail({ m, ctx, notes = null, lv = null }) {
         ${theirs ? html`<p class="bp-aghero__note">The board sees this meeting once it’s shared. Until then, only the items you present show here.</p>` : upcoming && !over && m.inviteNote ? html`<p class="bp-aghero__note">${m.inviteNote}</p>` : null}
         <div class="bp-aghero__actions bp-noprint">
           ${video && m.date === data.today ? html`<a class="bp-btn bp-btn--primary" href=${video} target="_blank" rel="noopener"><${Icon} name="video" />${joinLabel(video)}</a>` : null}
-          ${data.me.admin && !AS_BOARD && !PREVIEW && upcoming && hasAgenda ? html`<a class="bp-btn bp-btn--primary" href=${`/admin/board/?present#/meetings/${encodeURIComponent(m.id)}/screen`} target=${`soard-screen-${m.id}`} rel="noopener" title="The presentation in its own window: → and ← or a clicker move it"><${Icon} name="present" />Present</a>` : null}
-          ${adminHere(ctx) && !m.practice ? html`<a class="bp-btn" href=${`/admin/#board/meeting/${encodeURIComponent(m.id)}`}><${Icon} name="edit" />Edit the agenda</a>` : null}
+          ${data.me.admin && !AS_BOARD && !PREVIEW && upcoming && hasAgenda ? html`<a class="bp-btn bp-btn--primary" href=${`${adminPath('/board/')}?present#/meetings/${encodeURIComponent(m.id)}/screen`} target=${`soard-screen-${m.id}`} rel="noopener" title="The presentation in its own window: → and ← or a clicker move it"><${Icon} name="present" />Present</a>` : null}
+          ${adminHere(ctx) && !m.practice ? html`<a class="bp-btn" href=${adminPath(`/#board/meeting/${encodeURIComponent(m.id)}`)}><${Icon} name="edit" />Edit the agenda</a>` : null}
           ${printable ? html`<${PrintAll} m=${m} ctx=${ctx} />` : null}
           ${upcoming && !over && !theirs && (!m.pending || m.onCalendar) ? html`<${OnCalendar} m=${m} data=${data} />` : null}
         </div>

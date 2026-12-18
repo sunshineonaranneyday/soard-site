@@ -716,7 +716,7 @@ async function noteMovedBack(env, now) {
 const FOLLOW = 'invite-follow';
 const FOLLOW_MS = 5 * 60 * 1000;
 const TELL_AFTER_MS = 24 * 60 * 60 * 1000;
-const BOARD_ADMIN = 'https://sunshineonaranneyday.com/admin/#board';
+const BOARD_ADMIN = 'https://admin.sunshineonaranneyday.com/#board';
 
 /** A board invite job that can't do its work, once, in Needs attention and by email: nobody watches a page for years */
 export async function sayInviteProblem(env, key, { title, detail, fix }) {

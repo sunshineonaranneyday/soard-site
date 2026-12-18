@@ -33,7 +33,7 @@ import { slackCard } from './_slack-cards.js';
 import { TZ } from './_reveals.js';
 
 export const STATE_KEY = 'finance';
-export const BOARD_URL = `${SITE_ORIGIN}/admin/#board`;
+export const BOARD_URL = `${ADMIN_ORIGIN}/#board`;
 export const COLUMNS = ['job', 'store', 'operating'];
 export const COLUMN_NAMES = { job: 'Makeovers', store: 'Sunny & Ranney store', operating: 'Operating' };
 export const INCOME_KINDS = ['donations', 'store', 'other', 'interest'];
@@ -608,4 +608,5 @@ export async function boardFinance(env, { now = Date.now() } = {}) {
 
 // The board portal reads boardFinance through a hook (Board never imports this file)
 import { provideBoardFinance } from './_board.js';
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 provideBoardFinance(boardFinance);

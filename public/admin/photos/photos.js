@@ -9,13 +9,14 @@
  * /api/field-admin, as the person signed in. ?job=<JobTread job id>&date=YYYY-MM-DD.
  */
 
+import { adminPath } from '../admin-origin.js';
 import { mountPhotoBox } from '/mcp-app/photo-box-1.js';
 
 const $ = (id) => document.getElementById(id);
 const q = new URLSearchParams(location.search);
 const job = q.get('job') || '';
 const date = q.get('date') || '';
-const here = `/admin/photos/${job ? `?job=${encodeURIComponent(job)}${date ? `&date=${encodeURIComponent(date)}` : ''}` : ''}`;
+const here = `${adminPath('/photos/')}${job ? `?job=${encodeURIComponent(job)}${date ? `&date=${encodeURIComponent(date)}` : ''}` : ''}`;
 
 const say = (text, strong = '') => {
   const n = $('note');

@@ -63,7 +63,7 @@ test('someone not signed in asking for the real-time view goes to sign in, and c
   for (const [path, to] of [['/live/colin/?realtime', '/live/colin/'], ['/live/?realtime', '/live/'], ['/live/colin/?realtime&src=qr', '/live/colin/']]) {
     const { res, passed } = await page(path);
     assert.equal(res.status, 302, path);
-    assert.equal(res.headers.get('location'), `https://sunshineonaranneyday.com/admin/realtime?to=${encodeURIComponent(to)}`, path);
+    assert.equal(res.headers.get('location'), `https://admin.sunshineonaranneyday.com/realtime?to=${encodeURIComponent(to)}`, path);
     assert.equal(res.headers.get('cache-control'), 'no-store');
     assert.equal(passed, false, `${path}: the page itself never goes out`);
   }
@@ -90,12 +90,13 @@ test('/admin/realtime: staff on to the live page asked for (only ever a live pag
   for (const bad of ['https://evil.example/', '//evil.example/live/', '/admin/', '/live/../admin/', '/live/a/b/', '/live/colin', 'javascript:alert(1)']) {
     assert.equal(admin.realtimeTarget(bad), '/live/?realtime', bad);
   }
-  const res = await admin.onRequestGet({ request: new Request('https://sunshineonaranneyday.com/admin/realtime?to=%2Flive%2Fcolin%2F'), env: {} });
+  const res = await admin.onRequestGet({ request: new Request('https://admin.sunshineonaranneyday.com/realtime?to=%2Flive%2Fcolin%2F'), env: {} });
   assert.equal(res.status, 302);
-  assert.equal(res.headers.get('location'), 'https://sunshineonaranneyday.com/admin/');
+  assert.equal(res.headers.get('location'), 'https://admin.sunshineonaranneyday.com/');
 });
 
 test('a shared link from the real-time view is the public one', () => {
+  assert.equal(shareable('https://admin.sunshineonaranneyday.com/live/colin/?realtime'), 'https://sunshineonaranneyday.com/live/colin/');
   assert.equal(shareable('https://sunshineonaranneyday.com/live/colin/?realtime'), 'https://sunshineonaranneyday.com/live/colin/');
   assert.equal(shareable('https://sunshineonaranneyday.com/live/?realtime&src=qr'), 'https://sunshineonaranneyday.com/live/');
 });

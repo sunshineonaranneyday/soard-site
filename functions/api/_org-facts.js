@@ -36,6 +36,7 @@ import {
   einDigits, irsRecord, exempt, rulingText, PUBLIC_CHARITY, manualMission, problemsFor, hasMailing, sameName, sameAddress, csvCells, SITE_HOST,
 } from '../../public/admin/org-facts-shared.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export const CHECK_KEY = 'org-check';
 export const ISSUE_KEY = 'org-facts';
 const EVERY_MS = 6 * 3600e3;                    // the check, at most this often
@@ -45,7 +46,7 @@ const RETRY_MS = 24 * 3600e3;                   // a W-9 that couldn't be read (
 const CLAIM_MS = 3 * 60e3;                      // one run's hold on the check: a run cut off lets go this soon
 const W9_TRIES = 3;                             // a W-9 read this many times without an answer (each cut off) is said as unreadable
 const VISION = '@cf/meta/llama-4-scout-17b-16e-instruct'; // as ./_vendor-read.js reads vendors' W-9s
-const ADMIN_URL = `${SITE_ORIGIN}/admin/#site/org`;
+const ADMIN_URL = `${ADMIN_ORIGIN}/#site/org`;
 const irsUrl = (state) => `https://www.irs.gov/pub/irs-soi/eo_${String(state || 'ga').toLowerCase()}.csv`;
 const parse = (s, fb) => { try { return s ? JSON.parse(s) : fb; } catch { return fb; } };
 const iso = (ms = Date.now()) => new Date(ms).toISOString();

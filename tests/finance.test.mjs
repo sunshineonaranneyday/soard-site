@@ -171,7 +171,7 @@ test('cash under the floor posts once to the Finance channel, and clears when it
   const posts = () => world.slack.filter((s) => /below the floor/.test(JSON.stringify(s)));
   assert.equal(posts().length, 1);
   assert.equal(posts()[0].channel, 'CFIN');
-  assert.match(JSON.stringify(posts()[0]), /admin\/#board/, 'the button opens the board page, not an admin Finance tab');
+  assert.match(JSON.stringify(posts()[0]), /admin\.sunshineonaranneyday\.com\/#board/, 'the button opens the board page, not an admin Finance tab');
   const f = await cashForecast(env, { now: NOW });
   assert.equal(f.owedCents, 120000);
   assert.equal(f.startCents, 2000000, 'external accounts aren’t SOARD’s cash');

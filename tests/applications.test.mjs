@@ -234,7 +234,7 @@ test('submit loads everything into JobTread; the video follows once Stream is do
   assert.equal(w.world.emails.length, 1);
   assert.deepEqual(w.world.emails[0].to, ['selection@soardcharity.com']);
   assert.match(w.world.emails[0].subject, /New makeover application: Avery/);
-  assert.match(w.world.emails[0].html, new RegExp(`href="https://sunshineonaranneyday\\.com/admin/#applications/applicants/${acct.id}"[^>]*>Open in Applicants<`));
+  assert.match(w.world.emails[0].html, new RegExp(`href="https://admin\\.sunshineonaranneyday\\.com/#applications/applicants/${acct.id}"[^>]*>Open in Applicants<`));
   assert.match(w.world.emails[0].html, new RegExp(`href="https://app\\.jobtread\\.com/customers/${acct.id}"[^>]*>Open in JobTread<`));
   assert.match(w.world.emails[0].html, />Spina bifida</, 'staff email carries the diagnosis (Slack never does)');
   assert.equal(w.world.slack.length, 1);
@@ -246,7 +246,7 @@ test('submit loads everything into JobTread; the video follows once Stream is do
   assert.ok(facts && !w.world.slack[0].blocks.some((b) => b.fields), 'one line per fact, never Slack’s two-column fields (they stack in a thread or on a phone)');
   assert.match(card, /\nService area: /);
   assert.deepEqual(slackButtons(w.world.slack[0]), [
-    { label: 'Open the application', url: `https://sunshineonaranneyday.com/admin/#applications/${sub.id}` },
+    { label: 'Open the application', url: `https://admin.sunshineonaranneyday.com/#applications/${sub.id}` },
     { label: 'Open in JobTread', url: `https://app.jobtread.com/customers/${acct.id}` },
   ]);
   assert.doesNotMatch(post, /Spina bifida|mom@example\.com/);

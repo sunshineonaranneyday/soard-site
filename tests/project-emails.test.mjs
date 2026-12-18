@@ -724,7 +724,7 @@ test('the reviewer’s notes read right', () => {
   assert.match(start.text, /Nothing goes out until you do/);
   const waiting = projectNote('waiting', { kind: 'reveal', name: 'Rowan', missing: ['at least 3 photos', 'the reveal video'] });
   assert.match(waiting.text, /still needs at least 3 photos and the reveal video/);
-  assert.match(waiting.html, /admin\/#kids/);
+  assert.match(waiting.html, /admin\.sunshineonaranneyday\.com\/#kids/);
 });
 
 // ─── Found by the second independent review, with the Gmail phone app modeled from Peter's screenshot ───

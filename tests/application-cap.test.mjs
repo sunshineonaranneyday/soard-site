@@ -148,7 +148,7 @@ test('the team hears once when it nears the limit, in Good news and by email to 
   assert.match(p.text, /2 families are partway through the form right now/);
   assert.match(p.text, /Still filling it out: 2 families/);
   assert.match(p.text, /To take more, raise the limit in Applications → Settings\./);
-  assert.deepEqual(slackButtons(p.body).map(b => b.url), ['https://sunshineonaranneyday.com/admin/#applications/settings', 'https://sunshineonaranneyday.com/admin/#applications']);
+  assert.deepEqual(slackButtons(p.body).map(b => b.url), ['https://admin.sunshineonaranneyday.com/#applications/settings', 'https://admin.sunshineonaranneyday.com/#applications']);
   assert.equal(emails().length, 1);
   assert.deepEqual(emails()[0].to, ['selection@soardcharity.com'], 'the staff list in Settings');
   assert.equal(emails()[0].subject, '8 of 10 applications are in for 2027');

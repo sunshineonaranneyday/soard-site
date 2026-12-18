@@ -176,7 +176,11 @@ function createClient() {
     try {
       const res = await fetch(STATE_URL, { cache: 'no-store' });
       // A rehearsal for someone not signed in (or signed out since): the admin signs them in and brings them back
-      if (rehearsal && (res.status === 401 || res.status === 403) && window.top === window) { location.replace('/admin/rehearsal'); return; }
+      if (rehearsal && (res.status === 401 || res.status === 403) && window.top === window) {
+        const to = /^(?:admin\.|www\.)?sunshineonaranneyday\.com$/i.test(location.hostname) ? 'https://admin.sunshineonaranneyday.com/rehearsal' : '/admin/rehearsal';
+        location.replace(to);
+        return;
+      }
       if (!res.ok) { failed(); return; }
       const data = await res.json();
       if (data?.state) {

@@ -35,14 +35,15 @@ import * as mail from './_email-shell.js';
 import { formFor } from './_application-forms.js';
 import { COMMUNITY_PROJECT_LIKE } from './_application-constants.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export const CAP_USER = 'limit'; // who closed it, in the log and the "since" line
 export const MAX_LIMIT = 10000;
 const WARN_SHARE = 0.8;
 const DAY_MS = 24 * 3600 * 1000;
 const FILLING_DAYS = 14; // the Insights tab's "still working on it"
 const TZ = 'America/New_York';
-const SETTINGS_URL = `${SITE_ORIGIN}/admin/#applications/settings`;
-const APPLICANTS_URL = `${SITE_ORIGIN}/admin/#applications`;
+const SETTINGS_URL = `${ADMIN_ORIGIN}/#applications/settings`;
+const APPLICANTS_URL = `${ADMIN_ORIGIN}/#applications`;
 
 const iso = (t) => new Date(t).toISOString();
 const num = (n) => Number(n).toLocaleString('en-US');

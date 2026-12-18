@@ -523,7 +523,7 @@ test('can’t sign it as written: why is kept and the admins told once; Declined
   await call(MEMBER, '/api/board-portal', { method: 'POST', body: { action: 'decline', docId: d.id, reason: 'The giving minimum, this year', as: 'alex-rivera', year: YEAR }, handler: portal.onRequestPost });
   await settle();
   assert.ok(sent.length >= 1 && sent.every((m) => /The giving minimum, this year/.test(m.text)), 'the new words go to the admins');
-  assert.ok(sent.every((m) => m.html.includes('/admin/#board/documents')), 'their button opens Board → Documents');
+  assert.ok(sent.every((m) => m.html.includes('https://admin.sunshineonaranneyday.com/#board/documents')), 'their button opens Board → Documents');
   sent = [];
   await call(MEMBER, '/api/board-portal', { method: 'POST', body: { action: 'decline', docId: d.id, reason: 'The giving minimum, this year', as: 'alex-rivera', year: YEAR }, handler: portal.onRequestPost });
   await settle();

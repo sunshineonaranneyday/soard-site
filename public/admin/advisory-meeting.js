@@ -19,10 +19,10 @@ import { viewerLink, sizeText } from './file-viewer.js';
 import { longDate, shortDate, timeRange, todayEastern, isDate, uid, mergeMeeting, cleanMeeting, followAddresses } from './board-shared.js';
 
 const html = htm.bind(h);
+import { adminPath } from './admin-origin.js';
 const fileUrl = (f) => `/api/advisory-file?id=${encodeURIComponent(f.id)}`;
 const viewerFiles = (files) => files.map((f) => ({ name: f.name, type: f.type, size: f.size, at: f.at, url: fileUrl(f) }));
-const SCREEN = '/admin/advisory/screen/';
-const screenUrl = (id, mode, at = '') => `${SCREEN}?${mode}${at ? `&at=${encodeURIComponent(at)}` : ''}#/meetings/${encodeURIComponent(id)}/screen`;
+const screenUrl = (id, mode, at = '') => `${adminPath('/advisory/screen/')}?${mode}${at ? `&at=${encodeURIComponent(at)}` : ''}#/meetings/${encodeURIComponent(id)}/screen`;
 const RECAP_KIND = 'minutes';
 const FILE_OK = '.pdf,.jpg,.jpeg,.png,.webp,.heic,.docx,.xlsx,.pptx,.doc,.xls';
 const ANSWERS = { accepted: 'Coming', tentative: 'Maybe', declined: 'Can’t come', invited: 'Hasn’t answered' };

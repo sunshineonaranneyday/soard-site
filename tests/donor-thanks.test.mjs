@@ -320,7 +320,7 @@ test('a record split off a person: the notes and owner stay with the person', as
 test('the Slack “Major gift” post opens the gift in Donors; smaller gifts and the self-test have no button', () => {
   const button = (card) => card.blocks.find((b) => b.type === 'actions')?.elements?.[0];
   const big = giftMessage(pay({ id: 'pay_big_1', amount: 250000 }));
-  assert.equal(button(big).url, 'https://sunshineonaranneyday.com/admin/#donors/gift/pay_big_1');
+  assert.equal(button(big).url, 'https://admin.sunshineonaranneyday.com/#donors/gift/pay_big_1');
   assert.equal(button(big).text.text, 'Open in Donors');
   assert.equal(button(giftMessage(pay({ id: 'pay_small_1', amount: 5000 }))), undefined);
   assert.equal(button(giftMessage({ ...pay({ id: 'pay_test_1', amount: 250000 }), metadata: { soardSelfTest: true } })), undefined);

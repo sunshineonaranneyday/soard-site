@@ -28,6 +28,8 @@ const RESEND_API = 'https://api.resend.com';
 export const EMAIL_FROM = 'Sunshine on a Ranney Day <sunshine@comms.sunshineonaranneyday.com>';
 /** Where a reply goes when an email names no one: the sending address has no inbox, so a reply to it would bounce */
 export const REPLY_TO = 'info@soardcharity.com';
+import { ADMIN_ORIGIN } from '../_admin-host.js';
+export { ADMIN_ORIGIN };
 export const SITE_ORIGIN = 'https://sunshineonaranneyday.com';
 
 // ─── Small utils ────────────────────────────────────────────────────
@@ -864,7 +866,7 @@ const TEXT_MAX = 306; // two segments
 export const TEXT_LINK = `${SITE_ORIGIN}/control-room/`;
 /** The contact card for the alert number (functions/alert-contact.js), sent with the hello text */
 export const ALERT_CONTACT_URL = `${SITE_ORIGIN}/alert-contact`;
-const textLink = (url) => (url && url.startsWith(`${SITE_ORIGIN}/admin/`) ? TEXT_LINK : url);
+const textLink = (url) => (url && (url.startsWith(`${SITE_ORIGIN}/admin/`) || url.startsWith(`${ADMIN_ORIGIN}/`) || url === ADMIN_ORIGIN) ? TEXT_LINK : url);
 
 // What a lock screen shows first: a picture, then a problem, a fix, or news.
 // Any emoji makes the whole text Unicode (70 characters a segment, not 160):
@@ -1315,8 +1317,8 @@ export const LEVEL_ICON = { error: '🚨', warn: '⚠️', info: '📣' };
 function urlLabelFor(url) {
   if (!url) return null;
   if (url.includes('#broadcast/control-room')) return 'Open the control room';
-  if (/\/admin\/#broadcast(\/|$)/.test(url)) return 'Open Reveals';
-  if (url.includes('/admin/')) return 'Open the admin';
+  if (/(?:\/admin\/|^https:\/\/admin\.sunshineonaranneyday\.com\/)#broadcast(\/|$)/.test(url)) return 'Open Reveals';
+  if (url.includes('/admin/') || url.startsWith(`${ADMIN_ORIGIN}/`) || url === ADMIN_ORIGIN) return 'Open the admin';
   if (/\/live\/?(\?|#|$)/.test(url)) return 'Watch live';
   if (url.includes('instagram.com')) return 'Open on Instagram';
   return 'Open';

@@ -54,6 +54,7 @@ import { sendEmails, SITE_ORIGIN } from './_broadcast-notify.js';
 import { emailShell, panel, pill, button, link, esc, MUTED, SANS } from './_email-shell.js';
 import { limitAll } from './_rate-limit.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const KIND = { Applied: 'welcome', 'In Review': 'inReview', Approved: 'approved', Denied: 'denied' };
 const STATUS_OF = Object.fromEntries(Object.entries(KIND).map(([s, k]) => [k, s]));
 export const PAUSE_MAX_MIN = 120;
@@ -421,7 +422,7 @@ async function postMoveBackNotes(env, { fetchImpl, now }) {
 // ─── The summary to whoever made the changes ────────────────────────
 
 const actionUrl = (tok, act) => `${SITE_ORIGIN}/api/applicant-email-action?t=${tok}&do=${act}`;
-const adminUrl = (id) => `${SITE_ORIGIN}/admin/#applications/applicants/${id}`;
+const adminUrl = (id) => `${ADMIN_ORIGIN}/#applications/applicants/${id}`;
 
 /** A family message as the summary quotes it: no greeting line, no *bold* markers, about 190 characters */
 export function previewSnippet(text) {
@@ -552,7 +553,7 @@ ${quote}
     heading: headline,
     intro,
     bodyHtml: cards,
-    footerHtml: `You’re getting this because ${staff ? 'statuses were changed in JobTread by an integration' : 'you changed statuses in JobTread'}. ${quietLine} status that’s changed back before its email goes sends nothing. ${link('Email timing', `${SITE_ORIGIN}/admin/#applications/settings`)}`,
+    footerHtml: `You’re getting this because ${staff ? 'statuses were changed in JobTread by an integration' : 'you changed statuses in JobTread'}. ${quietLine} status that’s changed back before its email goes sends nothing. ${link('Email timing', `${ADMIN_ORIGIN}/#applications/settings`)}`,
   });
   const text = `${headline}\n\n${staff ? `${who} changed ${one ? 'this' : 'these'} in JobTread.` : `You changed ${one ? 'this' : 'these'} in JobTread.`} Nothing to do if ${one ? 'it is' : 'they are'} right.\n\n${sorted.map(r => {
     const when = whenText(r.due_at, now);
@@ -671,10 +672,10 @@ export function pauseEndedEmail(held) {
       eyebrow: 'Applicants · Status emails',
       heading: 'Family emails are back on',
       intro: `The pause you started has ended. While it was on, these ${n === 1 ? 'status change was' : `${n} status changes were`} held, and ${n === 1 ? 'it won’t' : 'they won’t'} be emailed unless someone sends ${n === 1 ? 'it' : 'them'}.`,
-      bodyHtml: `${rows}<div style="margin-top:6px;">${button('Decide in the admin', `${SITE_ORIGIN}/admin/#applications/applicants`)}</div>`,
+      bodyHtml: `${rows}<div style="margin-top:6px;">${button('Decide in the admin', `${ADMIN_ORIGIN}/#applications/applicants`)}</div>`,
       footerHtml: 'You’re getting this because you paused family emails from the admin.',
     }),
-    text: `The pause ended. Held: ${held.map(h => `${h.name} (${h.status})`).join(', ')}. Decide in the admin: ${SITE_ORIGIN}/admin/#applications/applicants`,
+    text: `The pause ended. Held: ${held.map(h => `${h.name} (${h.status})`).join(', ')}. Decide in the admin: ${ADMIN_ORIGIN}/#applications/applicants`,
   };
 }
 

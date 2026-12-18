@@ -37,9 +37,10 @@ import { stateReady } from './_board-roles.js';
 import { syncBoardAccess, canSignIn, accessStatus } from './_board-access.js';
 import { greetName } from './_advisory-form.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const LOG = 'advisory-mail';
 const FROM = EMAIL_FROM.replace(/^[^<]*/, 'SOARD Advisory Board ');
-const PAGE = `${SITE_ORIGIN}/admin/advisory/`;
+const PAGE = `${ADMIN_ORIGIN}/advisory/`;
 // Run it, by a link that survives the sign-in (a #/ link lands on Home)
 const RUN = `${SITE_ORIGIN}/advisory/run`;
 const FALLBACK = 'info@soardcharity.com';

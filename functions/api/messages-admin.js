@@ -73,6 +73,7 @@ import { eventRecapEmail, monthlyImpactEmail, recapParts, recapImageUrls, monthl
 import { monthlyFacts, monthBefore, newsletterNote } from './_newsletter-drafts.js';
 import { SERIES, seriesOf, isOver, dayIn } from '../../public/admin/events-shared.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const { SITE_ORIGIN, EMAIL_FROM } = notify;
 const DAY = 864e5;
 const TZ = 'America/New_York';
@@ -428,7 +429,7 @@ async function jobtreadPreview(env, kind, lang, { formKind = 'family' } = {}) {
 const liveAlertSample = (now) => ({
   title: 'Scheduled reveal never went live',
   detail: `${SAMPLE.childFirst}'s room reveal was scheduled for ${notify.formatWhen(new Date(sampleReveal(now).at).toISOString(), TZ)} and no stream arrived. The countdown has been cleared.`,
-  links: [{ label: 'Open the admin', url: `${SITE_ORIGIN}/admin/` }],
+  links: [{ label: 'Open the admin', url: `${ADMIN_ORIGIN}/` }],
 });
 
 const TEXT_FROM = 'SOARD’s alert number, through Twilio';
@@ -472,11 +473,11 @@ export function revealDayTexts(now, which) {
   }
   const notReady = [...checks.slice(0, 1), { status: 'fail', label: 'No live input for the phone', fix: 'Settings → Phones → Create the live input, then scan its code with the phone.' }, ...checks.slice(2)];
   return [
-    { when: 'Reveal morning · the health check finds a problem', text: notify.alertText({ title: 'Reveal-day check found problems', detail: '• Facebook token failed: the session has expired', url: `${SITE_ORIGIN}/admin/`, tone: 'alert' }) },
+    { when: 'Reveal morning · the health check finds a problem', text: notify.alertText({ title: 'Reveal-day check found problems', detail: '• Facebook token failed: the session has expired', url: `${ADMIN_ORIGIN}/`, tone: 'alert' }) },
     { when: `${clock(-60)} · the check an hour before fails`, text: goText(result(notReady), state, { timezone: TZ }) },
     { when: 'While live · Stream refuses the phone’s settings', text: errorAlert('live', { error: { code: 'ERR_GOP_OUT_OF_RANGE' } }).text },
     { when: 'While live · Facebook never shows it', text: notify.alertText({ title: 'Facebook isn\'t showing the reveal (post not live)', fix: 'Open Live Producer. The preview should show the feed; press Go Live.', url: CONTROL_ROOM, tone: 'alert', icon: '⚠️' }) },
-    { when: `${clock(240)} · it never went live`, text: notify.alertText({ title: 'Scheduled reveal never went live', detail: `${title} was scheduled for ${notify.formatWhen(at, TZ)} and no stream arrived. The countdown has been cleared.`, url: `${SITE_ORIGIN}/admin/`, tone: 'alert', icon: '⏰' }) },
+    { when: `${clock(240)} · it never went live`, text: notify.alertText({ title: 'Scheduled reveal never went live', detail: `${title} was scheduled for ${notify.formatWhen(at, TZ)} and no stream arrived. The countdown has been cleared.`, url: `${ADMIN_ORIGIN}/`, tone: 'alert', icon: '⏰' }) },
   ];
 }
 
@@ -604,7 +605,7 @@ export async function buildPreview(env, id, { lang = 'en', me = '', now = Date.n
         links: [{ label: 'Live page', url: `${SITE_ORIGIN}/live/` }],
       }), { to: STAFF_ALERTS_TO, note: 'The same kind of note says when a reveal moves, when the countdown comes down, when it can’t follow JobTread, and when a confirmed reveal can’t have a countdown yet (and why).' });
     case 'staff-kit-live':
-      return email(notify.alertEmail({ title: 'Kit "we\'re live" email did not send', detail: 'Kit answered 500. Use "Email the list now" in Admin → Broadcast to retry.', links: [{ label: 'Open the admin', url: `${SITE_ORIGIN}/admin/` }] }), {
+      return email(notify.alertEmail({ title: 'Kit "we\'re live" email did not send', detail: 'Kit answered 500. Use "Email the list now" in Admin → Broadcast to retry.', links: [{ label: 'Open the admin', url: `${ADMIN_ORIGIN}/` }] }), {
         to: STAFF_ALERTS_TO, note: 'Also when Kit’s email is held: the stream went live more than 30 minutes early, the site can’t tell which kid it is, or it’s too late to send.',
       });
     case 'staff-replay':
@@ -612,11 +613,11 @@ export async function buildPreview(env, id, { lang = 'en', me = '', now = Date.n
         to: STAFF_ALERTS_TO, note: 'Also when the Reel needs setup or fails, and when a reveal’s replay is saved but can’t go on a kid page by itself.',
       });
     case 'staff-text-missed':
-      return email(notify.alertEmail({ title: 'A staff text didn’t arrive: (678) 555-0123', detail: 'Twilio says the phone is switched off or out of range.', fix: 'Check the number in Reveals → Settings → Alerts, and the text in Twilio’s message log.', links: [{ label: 'Open Reveals → Settings', url: `${SITE_ORIGIN}/admin/#broadcast/settings` }] }), {
+      return email(notify.alertEmail({ title: 'A staff text didn’t arrive: (678) 555-0123', detail: 'Twilio says the phone is switched off or out of range.', fix: 'Check the number in Reveals → Settings → Alerts, and the text in Twilio’s message log.', links: [{ label: 'Open Reveals → Settings', url: `${ADMIN_ORIGIN}/#broadcast/settings` }] }), {
         to: STAFF_ALERTS_TO, note: 'Never by text: texting is what failed. Once a day per number at most.',
       });
     case 'staff-email-lost':
-      return email(notify.alertEmail({ title: 'An email didn’t reach jordan@exmaple.com', detail: '“Your SOARD application: pick up where you left off”. The address doesn’t exist (the mail server said no such mailbox).', fix: 'The family typed this address on the application. Their answers are saved; reach them another way for a working address.', links: [{ label: 'What went out', url: `${SITE_ORIGIN}/admin/#messages/sent` }] }), {
+      return email(notify.alertEmail({ title: 'An email didn’t reach jordan@exmaple.com', detail: '“Your SOARD application: pick up where you left off”. The address doesn’t exist (the mail server said no such mailbox).', fix: 'The family typed this address on the application. Their answers are saved; reach them another way for a working address.', links: [{ label: 'What went out', url: `${ADMIN_ORIGIN}/#messages/sent` }] }), {
         to: STAFF_ALERTS_TO, note: 'A staff address that bounces says which list to fix instead. A reveal-reminder address that bounces or reports spam is simply unsubscribed, with no email. Once a week per address at most.',
       });
     case 'board-packet':

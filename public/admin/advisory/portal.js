@@ -19,6 +19,7 @@
  */
 
 import './links.js';
+import { adminPath } from '../admin-origin.js';
 import { h, htm, render, useState, useEffect, useRef, qrcode } from '../vendor.js';
 import { viewerLink, sizeText } from '../file-viewer.js';
 import { shortDate, isDate } from '../board-shared.js';
@@ -153,7 +154,7 @@ function App() {
       <img src=${LOGO} alt="" width="64" height="64" />
       <h1>${fail.status === 403 ? 'This page is for SOARD’s Advisory Board' : 'The Advisory Board page didn’t open'}</h1>
       <p>${fail.status === 403 ? `It opens for the email address SOARD has on file for each Advisory Board member. If that should be you, write to ${QUESTIONS} and we’ll check the address we have.` : fail.error}</p>
-      <p class="bp-btns bp-btns--center">${staff ? html`<a class="bp-btn" href="/admin/board/">Go to the board page</a>` : null}<button type="button" class="bp-btn" onClick=${() => load()}>Try again</button><a class="bp-btn bp-btn--quiet" href="/cdn-cgi/access/logout">Sign out</a></p>
+      <p class="bp-btns bp-btns--center">${staff ? html`<a class="bp-btn" href=${adminPath('/board/')}>Go to the board page</a>` : null}<button type="button" class="bp-btn" onClick=${() => load()}>Try again</button><a class="bp-btn bp-btn--quiet" href="/cdn-cgi/access/logout">Sign out</a></p>
     </div>`;
   }
   if (!data) return html`<div class="bp-boot"><img src=${LOGO} alt="" width="56" height="56" /><p>Opening the Advisory Board page…</p></div>`;
@@ -221,7 +222,7 @@ function Account({ data }) {
     </button>
     <div class=${`bp-menu ${open ? 'is-open' : ''}`} role="menu" hidden=${!open}>
       <div class="bp-menu__who"><strong>${card.name}</strong><span>${{ advisor: 'Advisory Board', lead: 'Runs the Advisory Board', committee: 'Advisory Board committee', admin: 'SOARD staff' }[data.me.kind]}</span></div>
-      ${admin ? html`<a role="menuitem" href="/admin/#board/advisory"><${Icon} name="back" size=${18} />Back to Board</a>` : data.me.kind !== 'advisor' ? html`<a role="menuitem" href="/admin/board/"><${Icon} name="back" size=${18} />Back to the board page</a>` : null}
+      ${admin ? html`<a role="menuitem" href=${adminPath('/#board/advisory')}><${Icon} name="back" size=${18} />Back to Board</a>` : data.me.kind !== 'advisor' ? html`<a role="menuitem" href=${adminPath('/board/')}><${Icon} name="back" size=${18} />Back to the board page</a>` : null}
       <a role="menuitem" href="/cdn-cgi/access/logout"><${Icon} name="logout" size=${18} />Sign out</a>
     </div>
   </div>`;

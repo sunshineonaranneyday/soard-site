@@ -12,6 +12,7 @@
  * when the connection is back (each has its own id, so it's never counted twice).
  */
 
+import { adminPath } from '../admin-origin.js';
 import qrcode from './qr.js';
 
 const DAY = 86400e3;
@@ -843,7 +844,7 @@ async function printed(kid, it, { units = 1, boxes = 1, other = null, tap = newT
     ${priceHtml(unpriced([it]))}
     <div class="after"><button class="btn btn-primary btn-big" type="button" id="next" data-focus>Scan the next box</button>
       <div class="btn-row"><button class="btn btn-text" type="button" id="done">Done</button><button class="btn btn-text" type="button" id="undo">Undo</button></div></div>`, { keep: true });
-  document.querySelectorAll('canvas[data-qr]').forEach((c) => drawQr(c, `${location.origin}/admin/checkin/?r=${encodeURIComponent(tap)}&b=${c.dataset.qr}`));
+  document.querySelectorAll('canvas[data-qr]').forEach((c) => drawQr(c, `${location.origin}${adminPath('/checkin/')}?r=${encodeURIComponent(tap)}&b=${c.dataset.qr}`));
   const started = Date.now();
   const track = state.scanTrack ? { track: state.scanTrack } : {};
   const body = other ? { tap, jobId: kid.jobId, ...other, units, boxes, ...track } : { tap, jobId: kid.jobId, itemId: it.itemId, partKey: it.partKey, name: it.name, line: it.line, units, boxes, ...track };
@@ -1294,7 +1295,7 @@ async function read(image, preview) {
 async function ownLabel(dataUrl) {
   const img = await new Promise((resolve) => { const i = new Image(); i.onload = () => resolve(i); i.onerror = () => resolve(null); i.src = dataUrl; });
   if (!img) return null;
-  const parse = (raw) => { const m = /\/admin\/checkin\/\?r=([^&#\s]+)(?:&b=(\d+))?/.exec(String(raw || '')); return m ? { r: decodeURIComponent(m[1]), b: Number(m[2]) || null } : null; };
+  const parse = (raw) => { const m = /\/(?:admin\/)?checkin\/\?r=([^&#\s]+)(?:&b=(\d+))?/.exec(String(raw || '')); return m ? { r: decodeURIComponent(m[1]), b: Number(m[2]) || null } : null; };
   try {
     if ('BarcodeDetector' in window) {
       // The code nearest the middle of the photo (a neighbour's label at its edge isn't the box)
@@ -2522,7 +2523,7 @@ async function openLabels(scope) {
     if (last && nowMs - last < 800) return;
     let url = null;
     try { url = new URL(data); } catch { /* not a link */ }
-    const ours = url?.pathname.startsWith('/admin/checkin');
+    const ours = /^\/(?:admin\/)?checkin(?=\/|$)/.test(url?.pathname || '');
     const ref = ours ? url.searchParams.get('r') : null;
     const box = ours ? Number(url.searchParams.get('b')) || null : null;
     const shelf = ours ? url.searchParams.get('shelf') : null;

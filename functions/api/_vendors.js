@@ -60,12 +60,13 @@ import { maybeRunRamp, rampConfigured } from './_ramp.js';
 import { settlePapers, settleMany, savePapers, markSent, keepFile, readPapers, isSiteVendor, importJobTread, findPayees, papersFacts, ensurePapersSchema, FOLDER, otherKindOf } from './_vendor-files.js';
 import { DEFAULTS } from './_vendor-defaults.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export { FOLDER, isSiteVendor };
 export const STATE_KEY = 'vendors';
 export const UPLOAD_PAGE = `${SITE_ORIGIN}/trade-partners/account/`;
 export const PARTNERS_PAGE = `${SITE_ORIGIN}/trade-partners/`;
 /** A company's W-9s and insurance in the admin: Job Costs → W-9s & insurance */
-export const papersUrl = (id) => `${SITE_ORIGIN}/admin/#job-costs/papers/${encodeURIComponent(id)}`;
+export const papersUrl = (id) => `${ADMIN_ORIGIN}/#job-costs/papers/${encodeURIComponent(id)}`;
 
 const MIN = 60 * 1000;
 const DAY = 24 * 60 * MIN;

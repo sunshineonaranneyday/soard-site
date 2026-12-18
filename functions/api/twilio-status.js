@@ -21,6 +21,7 @@ import { readConfig } from './_broadcast.js';
 import { safeEqual } from './_secure.js';
 import { limit } from './_rate-limit.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const MAX_BODY = 16 * 1024;
 const enc = new TextEncoder();
 
@@ -60,7 +61,7 @@ export async function onRequestPost(context) {
         title: `A staff text didn’t arrive: ${notify.formatPhone(num)}`,
         detail: `Twilio says ${rec.error || 'it couldn’t be delivered'}.`,
         fix: fixFor(rec.code),
-        url: `${notify.SITE_ORIGIN}/admin/#broadcast/settings`,
+        url: `${ADMIN_ORIGIN}/#broadcast/settings`,
       });
     })().catch(() => {});
     if (context.waitUntil) context.waitUntil(work); else await work;

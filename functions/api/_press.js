@@ -41,6 +41,7 @@ import { readPage, checkLink, archiveLookup, archiveSave, archiveRaw, saveImage,
 import { browserGet, hasBrowser } from './_press-browser.js';
 import { viaGateway } from './_ai.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export const PRESS_USER = 'Press monitor (automatic)';
 const PASSING = 'SOARD only comes up in passing';
 export const SETTINGS_KEY = 'press-monitor';
@@ -973,7 +974,7 @@ async function deploy(env, state, now) {
   await logAudit(env.DB, { userEmail: PRESS_USER, action: 'deployed', entityType: 'site', entityName: 'Press monitor' });
   return true;
 }
-const adminLink = (hash) => `${SITE}/admin/#${hash}`;
+const adminLink = (hash) => `${ADMIN_ORIGIN}/#${hash}`;
 const fmtDate = (d) => { const t = Date.parse(`${d}T12:00:00Z`); return Number.isFinite(t) ? new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }) : ''; };
 /** Post a card (the look every site alert shares): new coverage is good news, the rest needs attention */
 async function tell(env, card, kind = 'attention') { try { await slackPost(env, slackCard({ footer: 'Press monitor', ...card }), { kind }); } catch { /* Slack is a nicety */ } }

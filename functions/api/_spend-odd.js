@@ -18,10 +18,11 @@ import { slackIssue, slackResolved, SITE_ORIGIN } from './_broadcast-notify.js';
 import { slackCard } from './_slack-cards.js';
 import { vendorKey, dollars, LIVE_STATUSES } from './_spend-match.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const DAY = 86400e3;
 const LOOK_BACK_DAYS = 120;
 const RISKY = new Set(['AlcoholAndBars', 'Gambling', 'Political']);
-const ADMIN = `${SITE_ORIGIN}/admin/#job-costs/charges`;
+const ADMIN = `${ADMIN_ORIGIN}/#job-costs/charges`;
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS spend_odd (
