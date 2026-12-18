@@ -75,7 +75,9 @@ const SCHEMA = (table) => `CREATE TABLE IF NOT EXISTS ${table} (
 // reviewer (see noteFor). alarmed: the problem staff really heard about. held: why JobTread says it may be off.
 // design: the EMAIL_DESIGN the site last wrote, so a new design reaches an untouched draft by itself.
 // words: the staff words it last wrote (./_email-words.js wordsHash, '' for the site's own), the same way.
-const ADDED = ['content_hash', 'audience_ref', 'told', 'alarmed', 'held', 'design', 'words'];
+// sent_when: JSON { date, start } of what went into the invite, so post-send time moves can detect a real date/time shift.
+// update_id / update_hash: one tracked post-send update draft in Kit (Reveal Emails only), updated in place if moved again.
+const ADDED = ['content_hash', 'audience_ref', 'told', 'alarmed', 'held', 'design', 'words', 'sent_when', 'update_id', 'update_hash'];
 const _ready = new WeakSet();
 export async function ensureKitSchema(DB) {
   if (_ready.has(DB)) return;
@@ -99,12 +101,63 @@ export async function readKitRow(DB, jobId, kind = 'invite') {
 
 async function writeKitRow(DB, row, kind = 'invite') {
   await DB.prepare(`INSERT OR REPLACE INTO ${kindOf(kind).table}
-    (job_id, broadcast_id, slug, reveal_date, hash, state, audience, reviewer, notified, error, updated_at, content_hash, audience_ref, told, alarmed, held, design, words)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    (job_id, broadcast_id, slug, reveal_date, hash, state, audience, reviewer, notified, error, updated_at, content_hash, audience_ref, told, alarmed, held, design, words, sent_when, update_id, update_hash)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .bind(row.job_id, row.broadcast_id ?? null, row.slug ?? null, row.reveal_date ?? null, row.hash ?? null, row.state ?? null,
       row.audience ?? null, row.reviewer ?? null, row.notified ?? null, row.error ?? null, new Date().toISOString(), row.content_hash ?? null,
-      row.audience_ref ?? null, row.told ?? null, row.alarmed ?? null, row.held ?? null, row.design ?? null, row.words ?? null)
+      row.audience_ref ?? null, row.told ?? null, row.alarmed ?? null, row.held ?? null, row.design ?? null, row.words ?? null,
+      row.sent_when ?? null, row.update_id ?? null, row.update_hash ?? null)
     .run();
+}
+
+const clockMin = (t) => {
+  const m = String(t || '').match(/^(\d{1,2}):(\d{2})/);
+  return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+};
+
+/**
+ * Did the reveal's date or time move enough after sending to warrant a short update draft?
+ * True for any day change, or a same-day shift of 2+ hours (never for notes/address edits alone).
+ */
+export function significantWhenChange(wasWhen, nowWhen) {
+  const toDate = String(nowWhen?.date || '').trim();
+  const fromDate = String(wasWhen?.date || '').trim();
+  if (!toDate || !fromDate) return false;
+  if (fromDate !== toDate) return true;
+  const fromMin = clockMin(wasWhen?.start);
+  const toMin = clockMin(nowWhen?.start);
+  return fromMin !== null && toMin !== null && Math.abs(toMin - fromMin) >= 120;
+}
+
+/** Short post-send update email for the private Reveal Emails group (in-person guests, includes address). */
+export function revealUpdateEmail({ name, was, f, slug = '' }) {
+  const wasLabel = revealWhen(was?.date, was?.start);
+  const nowLabel = revealWhen(f?.date, f?.start);
+  const newDay = !!(was?.date && f?.date && was.date !== f.date);
+  const subject = `${newDay ? 'New date' : 'Time update'}: ${name}’s room reveal`;
+  const preview = `Now ${nowLabel}.`;
+  const intro = newDay
+    ? `${name}’s room reveal has moved to a new date. Here are the updated details:`
+    : `${name}’s room reveal time has changed. Here are the updated details:`;
+  const liveUrl = `${SITE_URL}/live/${slug ? `${encodeURIComponent(slug)}/` : ''}`;
+  const rows = [
+    ['New time', nowLabel],
+    wasLabel ? ['Previously', wasLabel] : null,
+    ['Where', cleanAddress(f?.address) || null],
+    f?.details ? ['Notes', f.details] : null,
+  ].filter(Boolean).map(([k, v]) => [k, esc(v).replace(/\n/g, '<br>')]);
+  const bodyHtml = factRows(rows)
+    + `<div style="margin:20px 0 6px;">${button('Watch live on our website', liveUrl)}</div>`
+    + `<p class="muted" style="margin:14px 0 0;font-size:13px;line-height:1.55;">The calendar invite has been updated too. We look forward to celebrating with you.</p>`;
+  const html = emailShell({
+    preheader: preview,
+    eyebrow: newDay ? 'New date' : 'Time update',
+    heading: `${name}’s reveal ${newDay ? 'has a new date' : 'has a new time'}`,
+    intro: esc(intro),
+    bodyHtml,
+    footerHtml: 'Sunshine on a Ranney Day · Reveal update',
+  });
+  return { subject, preview, html };
 }
 
 /** Kit's "Reveal Emails" group: a segment by that name first, else a tag */
@@ -240,10 +293,10 @@ const factsHash = (f) => sha([f.date, f.start, f.address, f.details, f.room]);
  * email: 'invite' (Reveal Emails, with the address) or 'watch' (the whole-list invite).
  * wholeList: Kit's copy of the whole-list invite still goes to everyone, so it can say so.
  */
-export function reviewNote(kind, { name, f = {}, id, audienceName, count, reason, went = null, firm = true, noTime = false, edited = false, email = 'invite', wholeList = false }) {
+export function reviewNote(kind, { name, f = {}, id, updateDraftId = null, audienceName, count, reason, went = null, firm = true, noTime = false, edited = false, email = 'invite', wholeList = false }) {
   const v = kindOf(email);
   const when = revealWhen(f.date, f.start);
-  const url = id ? kitDraftUrl(id) : null;
+  const url = kind === 'after-send' && updateDraftId ? kitDraftUrl(updateDraftId) : (id ? kitDraftUrl(id) : null);
   const group = audienceName || 'Reveal Emails';
   const toGroup = v.private ? `the ${group} group` : 'the whole list';
   const goesTo = !v.private ? (wholeList ? 'The whole newsletter list in Kit' : null)
@@ -285,7 +338,9 @@ export function reviewNote(kind, { name, f = {}, id, audienceName, count, reason
     'after-send': {
       subject: `${name}’s reveal changed after the ${v.private ? 'invite' : v.it} went out`,
       heading: `${name}’s reveal changed after the ${v.email} went out`,
-      intro: `The ${v.email} already went out from Kit, and JobTread has changed the reveal. If what went out doesn’t match what’s below, send ${toGroup} a short update from Kit.`,
+      intro: updateDraftId
+        ? `The ${v.email} already went out from Kit, and JobTread has changed the reveal. A short update email is drafted in Kit for ${toGroup}: look it over and send it from Kit.`
+        : `The ${v.email} already went out from Kit, and JobTread has changed the reveal. If what went out doesn’t match what’s below, send ${toGroup} a short update from Kit.`,
     },
     held: went === 'sent' ? {
       subject: `${name}’s reveal may be off, after the ${v.private ? 'invite' : v.it} went out`,
@@ -323,7 +378,7 @@ export function reviewNote(kind, { name, f = {}, id, audienceName, count, reason
     ? `${v.private ? `It has the family’s address, so it only goes to the ${group} group.` : 'It has no address, so it goes to your whole newsletter list.'} Check the photo, the story and the partners. Make any changes right in the draft: edits to ${name}’s page don’t reach it.`
     : '';
   const bodyHtml = factRows(rows)
-    + (url ? `<div style="margin:18px 0 6px;">${button(kind === 'after-send' || went === 'sent' ? 'Open Kit' : 'Open the draft in Kit', url)}</div>` : '')
+    + (url ? `<div style="margin:18px 0 6px;">${button(kind === 'after-send' && updateDraftId ? 'Open the update draft in Kit' : (kind === 'after-send' || went === 'sent' ? 'Open Kit' : 'Open the draft in Kit'), url)}</div>` : '')
     + (reminder ? `<p class="muted" style="margin:14px 0 0;font-size:13px;line-height:1.55;">${esc(reminder)}</p>` : '');
   const html = emailShell({ preheader: t.intro, eyebrow: v.eyebrow, heading: t.heading, intro: esc(t.intro), bodyHtml, footerHtml: `Sent by the website when JobTread changes a reveal. <a href="${esc(ADMIN_URL)}" style="color:inherit;">Reveals in the admin</a>` });
   const text = [t.heading, '', t.intro, '', ...facts.filter(([, x]) => x).map(([k, x]) => `${k}: ${x}`), '', url && `Kit: ${url}`, reminder].filter((l) => l !== null && l !== undefined).join('\n');
@@ -478,7 +533,7 @@ export async function syncKitInvite(env, { jobId, plan = null, hold = null, who,
         if (!c.ok || !id) return await trouble(`Kit didn’t take the draft: ${c.error || `HTTP ${c.status}`}`);
         made = true;
       }
-      row = { ...base, broadcast_id: id, hash: made ? hash : null, state: 'draft', audience: group ? group.name : WHOLE_LIST, audience_ref: group ? audienceRef(group) : null, design: made ? EMAIL_DESIGN : null, words: made ? own.hash : null };
+      row = { ...base, broadcast_id: id, hash: made ? hash : null, state: 'draft', audience: group ? group.name : WHOLE_LIST, audience_ref: group ? audienceRef(group) : null, design: made ? EMAIL_DESIGN : null, words: made ? own.hash : null, sent_when: made ? JSON.stringify({ date: f.date, start: f.start }) : null };
       await writeKitRow(DB, row, v.kind); // kept first: a draft Kit has is never made twice
       seen = await kitReadBroadcast(env, id);
       if (!seen.ok) seen = await kitReadBroadcast(env, id); // a blip isn't an alarm
@@ -544,7 +599,7 @@ export async function syncKitInvite(env, { jobId, plan = null, hold = null, who,
           return { kit: 'check', id: row.broadcast_id, error: `Kit’s copy couldn’t be read yet (${after.error})` };
         }
         b = after.broadcast;
-        row = { ...row, hash, content_hash: await copyHash(b), design: EMAIL_DESIGN, words: own.hash };
+        row = { ...row, hash, content_hash: await copyHash(b), design: EMAIL_DESIGN, words: own.hash, sent_when: JSON.stringify({ date: f.date, start: f.start }) };
         wrote = true;
         wrongAim = aimedWrong(b);
       }
@@ -561,10 +616,47 @@ export async function syncKitInvite(env, { jobId, plan = null, hold = null, who,
     const ready = /^(ready|early):/.test(level);
     // "Ready" is only said of a draft aimed right; every other note still needs saying
     const kind = wrongAim && ready ? null : noteFor(level, told, hash, behind);
+    // Post-send significant date/time change on the private in-person invite: draft one short update in Kit,
+    // aimed only at the verified Reveal Emails group, and read back to confirm safety before linking to it.
+    let updateDraftId = null;
+    if (v.private && went === 'sent' && !hold && !wrongAim && audience) {
+      let wasWhen = null;
+      try { wasWhen = row.sent_when ? JSON.parse(row.sent_when) : (row.reveal_date ? { date: row.reveal_date, start: '' } : null); } catch { wasWhen = null; }
+      if (significantWhenChange(wasWhen, f)) {
+        const uHash = await sha([wasWhen?.date || '', wasWhen?.start || '', f.date, f.start, f.address, f.details]);
+        if (row.update_id && row.update_hash === uHash) {
+          updateDraftId = row.update_id;
+        } else {
+          try {
+            const mail = revealUpdateEmail({ name, was: wasWhen, f, slug: who?.slug || row.slug || '' });
+            const desc = `[auto] ${name} reveal invite update · ${jobId} · ${short(uHash)}`;
+            let candId = null;
+            if (row.update_id) {
+              const curUpd = await kitReadBroadcast(env, row.update_id);
+              if (curUpd.ok && curUpd.broadcast && !wentOut(curUpd.broadcast)) {
+                const u = await kitUpdateDraft(env, row.update_id, { subject: mail.subject, previewText: mail.preview, description: desc, html: mail.html, audience, keepPublic: false });
+                if (u.ok) candId = row.update_id;
+              }
+            }
+            if (!candId) {
+              const c = await kitCreateBroadcast(env, { subject: mail.subject, previewText: mail.preview, description: desc, html: mail.html, audience });
+              if (c.ok && c.broadcast?.id) candId = String(c.broadcast.id);
+            }
+            if (candId) {
+              const check = await kitReadBroadcast(env, candId);
+              if (check.ok && draftIsSafe(check.broadcast, audience)) {
+                updateDraftId = candId;
+                row = { ...row, update_id: candId, update_hash: uHash };
+              }
+            }
+          } catch { /* fall back to standard after-send alert without a draft link */ }
+        }
+      }
+    }
     let delivered = false;
     if (kind) {
       const count = hold || !v.private ? null : await findAudience(env, row.audience).then((a) => a?.count ?? null).catch(() => null);
-      delivered = await notify(env, kind, s, { name, f, id: row.broadcast_id, audienceName: audience && draftIsSafe(b, audience) ? row.audience : null, count, reason: hold, went, firm, noTime, edited: handEdited, email: v.kind, wholeList: !v.private && toEveryone(b) });
+      delivered = await notify(env, kind, s, { name, f, id: row.broadcast_id, updateDraftId, audienceName: audience && draftIsSafe(b, audience) ? row.audience : null, count, reason: hold, went, firm, noTime, edited: handEdited, email: v.kind, wholeList: !v.private && toEveryone(b) });
     }
     const alarmed = wrongAim ? await problem(env, everyone, row, { name, error: wrongAim, check: true, email: v.kind, ...(went === 'sent' ? { fix: 'It has already gone out, so check in Kit who received it.' } : {}) }) : false;
     const settled = kind ? delivered : !(wrongAim && ready);

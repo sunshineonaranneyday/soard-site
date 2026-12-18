@@ -47,7 +47,7 @@
  * Last result: D1 site_config "broadcast-schedule".
  */
 
-import { FIELD_REVEAL_DATE, FIELD_REVEAL_CONFIRMED, easternParts, todayEastern, matchKid, matchProject, isProject, parseJobName, fetchJobs, longDay, clockTime, loadProjects } from './_reveals.js';
+import { FIELD_REVEAL_DATE, FIELD_REVEAL_CONFIRMED, easternParts, todayEastern, matchKid, matchProject, isProject, parseJobName, fetchJobs, longDay, clockTime, loadProjects, refreshRevealsCache } from './_reveals.js';
 import { SANDBOX_JOB_ID, isTestJob } from './_reveal-invites.js';
 import { adminAction, readState, readConfig, ensureSchema, SITE_ORIGIN } from './_broadcast.js';
 import { alertAdmins, slackResolved } from './_broadcast-notify.js';
@@ -72,6 +72,7 @@ const BY = 'JobTread';
 // A confirmed reveal this close that can't have a countdown gets one alert per problem
 const STUCK_ALERT_DAYS = 21;
 const ADMIN_URL = `${SITE_ORIGIN}/admin/#broadcast`;
+const FB_PRODUCER_URL = 'https://www.facebook.com/live/producer';
 const jtSchedule = (jobId) => `https://app.jobtread.com/jobs/${jobId}/schedule`;
 
 /** Every kid, drafts too, so a reveal can say "the kid page isn't published" */
@@ -249,6 +250,37 @@ export function stuckText(r) {
   return { detail: `"${r.jobName}" is confirmed for ${when}, but no published kid page matches that job name, so the countdown can't go up.`, fix: 'The job name needs the kid\'s name and year, like "Max Sample (2026)". A room for an organization has no kid page and no countdown.' };
 }
 
+/** Build the Slack/email alert for a reveal time move (shared by JobTread sync and Admin Move time). */
+export function buildMovedAlert({ name, jobId, fromIso, toIso, test = false, source = 'JobTread', config = null, now = Date.now() }) {
+  const from = fromIso ? easternParts(fromIso) : null;
+  const to = toIso ? easternParts(toIso) : null;
+  const fromText = from ? `${longDay(from.date)}${from.time ? ` at ${clockTime(from.time)}` : ''}` : 'its old time';
+  const toText = to ? `${longDay(to.date)}${to.time ? ` at ${clockTime(to.time)}` : ''}` : 'its new time';
+  const newDay = !!(from && to && from.date !== to.date);
+  const diffMin = fromIso && toIso ? Math.round(Math.abs(Date.parse(toIso) - Date.parse(fromIso)) / 60e3) : 0;
+  const today = todayEastern(now);
+  const onRevealDay = !!(to && from && (to.date === today || from.date === today));
+  let viewerNote = '';
+  if (newDay) viewerNote = ' Everyone who signed up for reminders hears about the new date, and the day-before and hour-before reminders re-arm for it.';
+  else if (onRevealDay && diffMin >= 30) viewerNote = ' Everyone who signed up for reminders gets a time-update email and browser alert in about 2 minutes.';
+  else if (onRevealDay && diffMin >= 15) viewerNote = ' Subscribers with browser alerts get a time-update push in about 2 minutes.';
+  const fbPersistent = !test && config?.facebook?.mode !== 'api';
+  const fbNote = fbPersistent ? ' Facebook is on persistent stream key mode: reschedule the Live Producer post for the new time so it does not auto-cancel.' : '';
+  const links = [];
+  if (jobId) links.push({ label: 'JobTread schedule', url: jtSchedule(jobId) });
+  if (fbPersistent) links.push({ label: 'Facebook Live Producer', url: FB_PRODUCER_URL });
+  const tag = test ? 'TEST · ' : '';
+  return {
+    level: fbPersistent && onRevealDay ? 'warn' : 'info',
+    kind: test || (fbPersistent && onRevealDay) ? 'attention' : 'news',
+    icon: '📅',
+    title: `${tag}Reveal moved: ${name || 'the reveal'}`,
+    detail: `From ${fromText} to ${toText}, changed in ${source}. The countdown follows.${viewerNote}${fbNote}`,
+    url: ADMIN_URL,
+    links,
+  };
+}
+
 /** Tell staff what the countdown did on its own, and about reveals it can't follow. Never throws. */
 async function tellStaff(env, { plan, before, result, reveals, alerted, now }) {
   const config = await readConfig(env.DB).catch(() => null);
@@ -259,10 +291,7 @@ async function tellStaff(env, { plan, before, result, reveals, alerted, now }) {
   if (result?.success && plan.action === 'schedule') {
     sends.push({ level: 'info', kind: t.test ? 'attention' : 'news', icon: '⏳', title: `${tag(t)}Countdown is up: ${t.name}'s reveal`, detail: `${whenText(t)}. It's confirmed in JobTread, so the site put up the countdown and reminder signup. Reminders go out the day before and an hour before.${t.test ? rehearsal : ''}${before.phase === 'scheduled' || before.phase === 'armed' ? ` It replaces ${before.kidName || 'the reveal'} planned before it.` : ''}`, url: ADMIN_URL, links: [{ label: 'Live page', url: `${SITE_ORIGIN}/live/${t.slug}/` }, { label: 'JobTread schedule', url: jtSchedule(t.jobId) }] });
   } else if (result?.success && plan.action === 'update' && before.scheduledAt !== t.startsAt) {
-    const from = easternParts(before.scheduledAt);
-    const fromText = from ? `${longDay(from.date)}${from.time ? ` at ${clockTime(from.time)}` : ''}` : 'its old time';
-    const newDay = from?.date !== t.date;
-    sends.push({ level: 'info', kind: before.test ? 'attention' : 'news', icon: '📅', title: `${tag(before)}Reveal moved: ${t.name}`, detail: `From ${fromText} to ${whenText(t)}, as changed in JobTread. The countdown follows.${newDay ? ' Everyone who signed up for reminders hears about the new date, and the day-before and hour-before reminders go out for it.' : ''}`, url: ADMIN_URL, links: [{ label: 'JobTread schedule', url: jtSchedule(t.jobId) }] });
+    sends.push(buildMovedAlert({ name: t.name, jobId: t.jobId, fromIso: before.scheduledAt, toIso: t.startsAt, test: !!before.test, source: 'JobTread', config, now }));
   } else if (result?.success && plan.action === 'cancel') {
     sends.push({ level: before.test ? 'info' : 'warn', title: `${tag(before)}Countdown taken down: ${before.kidName || 'the reveal'}`, detail: 'It is no longer confirmed with a time in JobTread, so the countdown and reminder signup came off the site. Reminders already sent can\'t be recalled.', url: ADMIN_URL, links: before.jobId ? [{ label: 'JobTread schedule', url: jtSchedule(before.jobId) }] : [] });
   }
@@ -331,6 +360,8 @@ export async function syncBroadcastSchedule(env, { fetchImpl = fetch, now = Date
       DB.prepare('SELECT kid_slug, live_at FROM broadcasts WHERE live_at IS NOT NULL AND live_at >= ?').bind(new Date(now - 2 * 86400e3).toISOString()).all(),
     ]);
     const reveals = confirmedReveals(jobs, kids, now, projects);
+    // Keep D1's public reveals cache fresh from the jobs we already fetched (zero extra JobTread calls)
+    await refreshRevealsCache(env, jobs, null, now).catch(() => {});
     const happened = (recent.results || []).map((r) => ({ kidSlug: r.kid_slug, liveAt: r.live_at }));
     const plan = planBroadcast(state, reveals, { now, happened });
 

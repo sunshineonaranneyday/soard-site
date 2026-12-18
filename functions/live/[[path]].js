@@ -303,7 +303,8 @@ function rewrite(res, { kid, party, messages, design, partnerList }) {
         .on('#live-hero [data-stage]', setAttrs({ 'data-today': w.today ? '' : null }))
         .on('#live-hero [data-s="when"]', setAttrs({ hidden: null }))
         .on('#live-hero [data-s="when-when"]', { element(e) { e.setInnerContent(w.when); } })
-        .on('#live-hero [data-s="when-sub"]', { element(e) { e.setInnerContent(w.sub); } });
+        .on('#live-hero [data-s="when-sub"]', { element(e) { e.setInnerContent(w.sub); } })
+        .on('#live-hero [data-s="when-upd"]', { element(e) { const u = w.update || ''; e.setInnerContent(u); if (u) e.removeAttribute('hidden'); else e.setAttribute('hidden', ''); } });
     }
     // A child's own past reveal (_past-reveal.js): the page script starts from it, as the page was drawn
     if (party.past) rw = rw.on('#live-hero', setAttrs({ 'data-past': JSON.stringify(party.past) }));
@@ -452,7 +453,9 @@ export function firstView({ state, pub, pageKid = '', party = null, rows = null,
   // (the watch card before a reveal, in place of the status sentence: watchWords, as drawPage shows it)
   if (phase === 'scheduled' || phase === 'armed') {
     const scheduledAt = state.scheduledAt || null;
-    return { view: 'upcoming', ...momentWords({ view: 'upcoming', scheduledAt, hasPlayer: false, tz, now }), watch: watchWords({ view: 'upcoming', scheduledAt, pageKid, tz, now }) };
+    const movedFrom = state.movedFrom || null;
+    const delayNote = state.delayNote || null;
+    return { view: 'upcoming', ...momentWords({ view: 'upcoming', scheduledAt, hasPlayer: false, tz, now }), watch: watchWords({ view: 'upcoming', scheduledAt, movedFrom, delayNote, pageKid, tz, now }) };
   }
   if (phase === 'live' || phase === 'ending' || phase === 'replay') return null;
   return { view: 'idle', eyebrow: null, status: rows ? betweenText(rows, pageKid, tz) : '', badge: '', watch: rows ? watchWords({ view: 'idle', scheduledAt: null, pageKid, upcoming: rows, tz, now }) : null };
@@ -524,11 +527,13 @@ export async function addFirstView(res, first, messages = null, ctaFacts = null)
   if (first.status) rw = rw.on('#live-hero [data-live="status"]', text(first.status));
   // The watch card in place of the sentence (LivePage drawPage)
   if (first.watch) {
+    const upd = first.watch.update || '';
     rw = rw
       .on('#live-hero [data-live="status"]', setAttrs({ hidden: '' }))
       .on('#live-hero [data-live="watch"]', setAttrs({ hidden: null, 'data-today': first.watch.today ? '' : null }))
       .on('#live-hero [data-live="watch-when"]', text(first.watch.when))
-      .on('#live-hero [data-live="watch-sub"]', text(first.watch.sub));
+      .on('#live-hero [data-live="watch-sub"]', text(first.watch.sub))
+      .on('#live-hero [data-live="watch-upd"]', { element(e) { e.setInnerContent(upd); if (upd) e.removeAttribute('hidden'); else e.setAttribute('hidden', ''); } });
   }
   if (moved) {
     const name = String(messages.kidName || '').trim();
@@ -716,7 +721,7 @@ export async function onRequest(context) {
       party.words = momentWords({ view, scheduledAt: pub.scheduledAt || null, hasPlayer, source: pub.source, endedAt: pub.endedAt, party: true, tz: visitorZone(request) });
       party.ctas = { display: party.mode, view, scheduledAt: pub.scheduledAt || null, remindUsable, pageKid, inSchedule: false, pastOnPage: false, hasPlayer, source: pub.source };
       // (before the reveal: when it goes live, the watch card's words, as drawPage gives the stage)
-      if (party.waiting) party.when = watchWords({ view: 'upcoming', scheduledAt: pub.scheduledAt || null, pageKid, tz: visitorZone(request) });
+      if (party.waiting) party.when = watchWords({ view: 'upcoming', scheduledAt: pub.scheduledAt || null, movedFrom: pub.movedFrom || null, delayNote: pub.delayNote || null, pageKid, tz: visitorZone(request) });
     }
     // The messages box moves first (it needs the page's text); the rest are streamed rewrites
     const ctaFacts = first ? {

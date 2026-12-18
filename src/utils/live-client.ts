@@ -28,6 +28,7 @@ export interface LiveState {
   kidSlug: string | null; kidName: string | null;
   title: string | null; message: string | null; image: string | null;
   scheduledAt: string | null; liveAt: string | null; endedAt: string | null; replayUntil: string | null;
+  movedFrom?: string | null; delayNote?: string | null;
   url: string; liveUrl: string;
   player: LivePlayer | null;
   facebookUrl: string | null; youtubeUrl: string | null; instagramUrl: string | null;

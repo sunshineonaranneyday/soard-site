@@ -474,6 +474,30 @@ export async function cachedReveals(env, now = Date.now()) {
 }
 
 /**
+ * Write D1's reveals cache from jobs already fetched (e.g. inside syncBroadcastSchedule),
+ * so public pages and /api/reveals.ics see a JobTread time change right away with zero extra API calls.
+ * `kids` may be omitted (loaded from D1). Never throws.
+ */
+export async function refreshRevealsCache(env, jobs, kids = null, now = Date.now()) {
+  if (!env?.DB || !Array.isArray(jobs)) return null;
+  try {
+    const today = todayEastern(now);
+    const [publishedKids, previous, endedSlugs] = await Promise.all([
+      kids ? Promise.resolve(kids) : loadKids(env.DB),
+      readCache(env.DB).catch(() => null),
+      endedTodaySlugs(env.DB, today),
+    ]);
+    const built = buildSchedule(jobs, publishedKids, now);
+    const { reveals, upcoming, past } = splitEndedToday(built.reveals, built.upcoming, carryPast(previous, today, endedSlugs), endedSlugs, today);
+    const result = { reveals, upcoming, past, updatedAt: new Date(now).toISOString() };
+    await writeCache(env.DB, result);
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Fresh from JobTread when possible, else the last good copy (re-filtered so
  * reveals that have since passed drop off). Never throws.
  * → { reveals, upcoming, past, updatedAt, source, error? }; past is for the

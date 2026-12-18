@@ -118,7 +118,7 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
            (Peter, Nov 19 2026: "Push the card only") -->
       <p class="hero-watch" data-live="watch" hidden>
         <span class="hero-watch__play"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z" fill="currentColor"/></svg></span>
-        <span class="hero-watch__txt"><span class="hero-watch__k">Watch it live, right here</span> <span class="hero-watch__when" data-live="watch-when"></span> <span class="hero-watch__in" data-live="watch-sub"></span></span>
+        <span class="hero-watch__txt"><span class="hero-watch__k">Watch it live, right here</span> <span class="hero-watch__when" data-live="watch-when"></span> <span class="hero-watch__in" data-live="watch-sub"></span><span class="hero-watch__upd" data-live="watch-upd" hidden></span></span>
       </p>
       <!-- The reveals after this one, on a child's page or while /live/ follows one: "After Dylan: Max on Friday, November 20 and Colin in early December" -->
       <p class="hero-next" data-live="next-line" hidden><span data-live="next-text"></span> <a href="#up-next">See every reveal</a></p>
@@ -333,6 +333,8 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
   .hero-watch__in { color: rgba(254, 252, 245, 0.66); white-space: nowrap; }
   .hero-watch__in::before { content: '· '; }
   .hero-watch__in:empty { display: none; }
+  .hero-watch__upd { display: block; margin-top: 6px; font-size: 13px; font-weight: 600; line-height: 1.45; color: var(--c-yellow); }
+  .hero-watch__upd[hidden], .hero-watch__upd:empty { display: none; }
   .hero-next { margin: -16px 0 28px; font-size: 15px; line-height: 1.6; color: var(--c-text-muted); max-width: 520px; }
   .hero-next[hidden] { display: none; }
   .hero-next a { color: var(--c-dark); font-weight: 600; text-decoration: underline; text-decoration-color: var(--c-yellow); text-decoration-thickness: 2px; text-underline-offset: 3px; white-space: nowrap; }
@@ -1540,15 +1542,20 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
       }
       // The watch card before a reveal, in place of the sentence (watchWords: the server wrote the same)
       // (between reveals only from the schedule as it is now, never the build's copy: refreshUpcoming draws again when it's in)
-      const ww = party || (view === 'idle' && !upcomingLoaded) ? null : watchWords({ view, scheduledAt: s.scheduledAt || null, pageKid, upcoming });
+      const ww = party || (view === 'idle' && !upcomingLoaded) ? null : watchWords({ view, scheduledAt: s.scheduledAt || null, movedFrom: s.movedFrom || null, delayNote: s.delayNote || null, pageKid, upcoming });
       const watch = q<HTMLElement>('watch');
       if (watch) {
         setHidden(watch, !ww);
         if (ww) {
           setAttr(watch, 'data-today', ww.today);
-          const wWhen = q<HTMLElement>('watch-when'); const wSub = q<HTMLElement>('watch-sub');
+          const wWhen = q<HTMLElement>('watch-when'); const wSub = q<HTMLElement>('watch-sub'); const wUpd = q<HTMLElement>('watch-upd');
           if (wWhen && wWhen.textContent !== ww.when) wWhen.textContent = ww.when;
           if (wSub && wSub.textContent !== ww.sub) wSub.textContent = ww.sub;
+          if (wUpd) {
+            const upd = ww.update || '';
+            if (wUpd.textContent !== upd) wUpd.textContent = upd;
+            setHidden(wUpd, !upd);
+          }
         }
       }
       setHidden(status, !!ww);
@@ -1602,7 +1609,7 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
         replaySoon: after.replaySoon,
         broadcastId: s.id,
         // (when it goes live, under the photo: the watch card's words, as the server wrote them)
-        waiting: waiting ? watchWords({ view: 'upcoming', scheduledAt: s.scheduledAt || null, pageKid, upcoming }) : null,
+        waiting: waiting ? watchWords({ view: 'upcoming', scheduledAt: s.scheduledAt || null, movedFrom: s.movedFrom || null, delayNote: s.delayNote || null, pageKid, upcoming }) : null,
       });
       messages?.update({ active: forThisKid && !!s.id && view !== 'idle', broadcastId: s.id, kidName: s.kidName, party, archive });
       if (!party) { give?.close(); closeSponsors(); }

@@ -148,7 +148,10 @@ function quickSig(state, config) {
 
 /** When to look again with nothing changed */
 function nextLook(want, cur, { now, error }) {
-  if (error) return now + (want?.kind === 'live' ? 60e3 : 10 * 60e3);
+  if (error) {
+    const close = want?.kind === 'upcoming' && want.scheduledAt && Date.parse(want.scheduledAt) - now <= 2 * 3600e3;
+    return now + (want?.kind === 'live' || close ? 60e3 : 10 * 60e3);
+  }
   if (!want) return null;
   if (want.kind === 'live') return now + (cur && ON_AIR.has(cur.status) ? 10 * 60e3 : cur?.autoStart === false ? 8e3 : 20e3);
   const until = Date.parse(want.scheduledAt) - now;

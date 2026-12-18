@@ -89,6 +89,11 @@ const KIT_SEND_DELAY_MS = 60 * 1000;
 // minutes, and most people arrived as it ended). With no plan there is no start to wait for: three minutes, as before.
 const KIT_LIVE_STEADY_MS = 60 * 1000;
 const KIT_LIVE_STEADY_UNPLANNED_MS = 3 * 60 * 1000;
+// Same-day reveal time changes wait this long before emailing/pushing viewers, so a typo or quick second edit never double-sends
+const MOVE_DEBOUNCE_MS = 2 * 60 * 1000;
+const MOVE_PUSH_MIN_MS = 15 * 60 * 1000;
+const MOVE_EMAIL_MIN_MS = 30 * 60 * 1000;
+const MOVE_REARM_HOUR_LEAD_MS = 90 * 60 * 1000;
 // Past this far into a broadcast a "come watch" email is too late to send by itself.
 const KIT_LIVE_LATE_MS = 30 * 60 * 1000;
 // How often to look for clues about which kid an unscheduled reveal is for.
@@ -228,6 +233,9 @@ export function defaultState() {
     test: false,           // a rehearsal from a JobTread "TEST …" job: invisible to the public, reminders to the test address only
     title: null, message: null, image: null,
     scheduledAt: null, armedAt: null, liveAt: null, endedAt: null, disconnectedAt: null,
+    movedFrom: null,       // previous scheduledAt when a planned reveal moved (shown on /live while upcoming)
+    delayNote: null,       // optional short staff note shown on /live while upcoming (max 160 chars)
+    pendingMove: null,     // debounced same-day viewer update: { from, to, dueAt, channels } (never exposed publicly)
     liveVideoUid: null, replayUid: null, replayReadyAt: null, replayUntil: null,
     endedVideoUid: null,   // the last recording that ended: a lifecycle still reporting it live starts nothing (sensePhone)
     endedVideoAt: null,    // when it ended: a phone connected after that is a new one
@@ -542,6 +550,8 @@ export function publicState(state, config, { includeTest = false } = {}) {
     kidSlug: state.kidSlug, kidName: state.kidName,
     title: state.title, message: state.message, image: state.image,
     scheduledAt: state.scheduledAt, liveAt: state.liveAt, endedAt: state.endedAt, replayUntil: state.replayUntil,
+    movedFrom: upcoming ? (state.movedFrom || null) : null,
+    delayNote: upcoming ? (state.delayNote || null) : null,
     url: state.manual?.url || liveUrl,
     liveUrl,
     player,
@@ -883,6 +893,9 @@ export function tStartLive(state, { videoUid, source = 'stream', by }, config) {
   s.source = source;
   s.liveAt = s.liveAt || nowIso();
   s.disconnectedAt = null;
+  s.movedFrom = null;
+  s.delayNote = null;
+  s.pendingMove = null;
   if (videoUid) s.liveVideoUid = videoUid;
   s.recordings = withRecording(s.recordings, videoUid);
   s.updatedBy = by || null;
@@ -969,6 +982,9 @@ export function tEnd(state, config, { by, rejoin = false } = {}) {
   s.replayOut = false;
   s.replayUntil = new Date(Date.now() + hours * 3600e3).toISOString();
   s.manual = null;
+  s.movedFrom = null;
+  s.delayNote = null;
+  s.pendingMove = null;
   return s;
 }
 
@@ -1264,7 +1280,13 @@ async function settleSignupsTags(DB, broadcastId, kind, tags) {
 }
 
 async function signupsAim(env, state, kind) {
-  if (kind === 'scheduled' || kind === 'moved') return oneRevealFilter(env, state.kidSlug);
+  if (kind === 'scheduled') return oneRevealFilter(env, state.kidSlug);
+  if (kind === 'moved') {
+    // A short-notice postponement (the old date was today or tomorrow, so the whole-list invite isn't re-sent automatically)
+    // reaches every reveal sign-up; far-ahead moves still go only to one-reveal-only sign-ups
+    const shortNotice = !!state.movedFrom && (Date.parse(state.movedFrom) - Date.now() <= 36 * 3600e3);
+    return shortNotice ? signupsFilter(env, state.kidSlug) : oneRevealFilter(env, state.kidSlug);
+  }
   return signupsFilter(env, state.kidSlug);
 }
 
@@ -1288,8 +1310,14 @@ async function claimKitSignups(DB, broadcastId, kind) {
   return (r?.meta?.changes || 0) > 0 ? 'again' : null;
 }
 
-/** How a sign-ups' Kit email is told from any other in Kit, so a try whose answer was lost is never made twice */
-const signupsMark = (state, kind) => `${kind} · reveal sign-ups · ${state.broadcastId}`;
+/** How a sign-ups' Kit email is told from any other in Kit, so a try whose answer was lost is never made twice.
+ *  After a reveal moves (or for a same-day time-update), include scheduledAt so a re-armed reminder or second update
+ *  never collides with an earlier Kit broadcast on retry. */
+const signupsMark = (state, kind) => {
+  const timed = (kind === 'time-update' || (['moved', 'day', 'hour'].includes(kind) && !!state?.movedFrom)) && state?.scheduledAt;
+  const atKey = timed ? ` · ${String(state.scheduledAt).slice(0, 16)}` : '';
+  return `${kind}${atKey} · reveal sign-ups · ${state.broadcastId}`;
+};
 
 /**
  * Which tags the whole list's own copy of a kind leaves out, because those
@@ -1312,13 +1340,14 @@ async function signupsCovered(env, config, state, kind) {
  * sends batches for up to `budgetMs`, and the next tick (dueReminderKinds)
  * carries on until everyone has it. Returns this call's summary; never throws.
  */
-export async function sendReminders(env, config, state, kind, work, { budgetMs = REMINDER_TICK_BUDGET_MS } = {}) {
+export async function sendReminders(env, config, state, kind, work, { budgetMs = REMINDER_TICK_BUDGET_MS, allowedChannels = null } = {}) {
   const { DB } = env;
   const summary = { kind, email: null, push: null };
+  const allow = (ch) => !Array.isArray(allowedChannels) || allowedChannels.includes(ch);
   // A test on the main feed (test mode) emails nobody
   if (!config.reminders?.enabled || !state.broadcastId || state.quiet) return summary;
   // A rehearsal follows the same switches as a real reveal, but only the test address hears it
-  if (state.test) return sendTestReminder(env, state, kind, config, work, summary);
+  if (state.test) return allow('kit-signups') ? sendTestReminder(env, state, kind, config, work, summary) : summary;
   let open;
   try {
     await ensureReminderTables(DB);
@@ -1401,9 +1430,9 @@ export async function sendReminders(env, config, state, kind, work, { budgetMs =
   };
 
   await Promise.all([
-    kitSignups(),
+    allow('kit-signups') ? kitSignups() : Promise.resolve(),
     // Push: a dead subscription (404/410, or not a browser push service) is dropped
-    channel('push', !!(config.reminders?.push && config.vapid?.privateJwk), async (rows) => {
+    channel('push', allow('push') && !!(config.reminders?.push && config.vapid?.privateJwk), async (rows) => {
       const subs = rows.map(r => { try { return { id: r.id, subscription: JSON.parse(r.subscription) }; } catch { return null; } }).filter(Boolean);
       const r = await notify.sendPushBatch(subs, notify.reminderPush({ ...common, liveUrl: liveLinkFor(state, 'push'), replayUrl: liveLinkFor(state, 'push') }), config.vapid, { ttl: kind === 'live' ? 2 * 3600 : 24 * 3600, urgency: kind === 'live' ? 'high' : 'normal', topic: `reveal-${kind}` });
       for (const id of r.gone) await DB.prepare('UPDATE broadcast_reminders SET unsubscribed_at = ? WHERE id = ?').bind(nowIso(), id).run();
@@ -1419,7 +1448,9 @@ export async function sendReminders(env, config, state, kind, work, { budgetMs =
 function stillOnTime(kind, state, now = Date.now()) {
   if (!reminderStillNews(kind, state)) return false;
   const lead = state.scheduledAt ? Date.parse(state.scheduledAt) - now : null;
-  if (kind === 'scheduled' || kind === 'moved') return lead !== null && lead > 26 * 3600e3;
+  if (kind === 'scheduled') return lead !== null && lead > 26 * 3600e3;
+  if (kind === 'moved') return lead !== null && lead > 2 * 3600e3;
+  if (kind === 'time-update') return lead !== null && lead > 5 * 60e3;
   if (kind === 'day') return lead !== null && lead > 2 * 3600e3;
   if (kind === 'hour') return lead !== null && lead > 5 * 60e3;
   if (kind === 'live') return !!state.liveAt && now - liveNewsFrom(state) <= 30 * 60e3;
@@ -1501,6 +1532,7 @@ export function reminderArgs(state, kind, config = {}) {
   const url = liveLinkFor(state, 'email');
   return {
     kind, kidName: state.kidName, kidSlug: state.kidSlug || null, scheduledAt: state.scheduledAt,
+    movedFrom: state.movedFrom || null, delayNote: state.delayNote || null,
     tz: config.timezone || 'America/New_York',
     liveUrl: url, replayUrl: url,
     image: state.image ? cfImg(state.image, HERO_TRANSFORM) : null,
@@ -2617,6 +2649,15 @@ async function tick(env, { source, force, by, keepLease = async () => true, answ
     async () => { if (state.phase === 'scheduled' || state.phase === 'armed') await preflight.auto(env, config, state, health, work, { hubStatus }).catch((e) => work.push(`preflight-error: ${e.message}`)); },
     async () => { if (!live() && await monitor.watchRehearsal(env, config, health).catch(() => false)) work.push('mic-check'); },
     async () => { state = await kitAutoLive(env, config, state, work); },
+    // Debounced same-day viewer time-update: fires once the move has settled (MOVE_DEBOUNCE_MS)
+    async () => {
+      const pm = state.pendingMove;
+      if (!pm || !['scheduled', 'armed'].includes(state.phase)) return;
+      if (Date.now() < Date.parse(pm.dueAt || 0)) return;
+      state = { ...state, pendingMove: null };
+      if (state.scheduledAt && Date.parse(state.scheduledAt) - Date.now() <= 5 * 60e3) return;
+      await sendReminders(env, config, { ...state, movedFrom: pm.from || state.movedFrom }, 'time-update', work, { allowedChannels: pm.channels });
+    },
     async () => { for (const kind of await dueReminderKinds(DB, state, config, { kit: kitConfigured(env) })) await sendReminders(env, config, state, kind, work); },
     async () => { state = await checkReplayReady(env, config, state, health, work); },
     // A test's end on the website: its recording as the replay once Stream has it
@@ -2841,12 +2882,55 @@ async function runAdminAction(env, action, body, userEmail) {
       if (body.message !== undefined) s.message = String(body.message).trim().slice(0, 200) || s.message;
       if (body.image !== undefined) { const img = sanitizeImage(body.image); if (img === undefined) return fail('bad image'); s.image = img; }
       if (JOB_ID.test(String(body.jobId || ''))) s.jobId = String(body.jobId);
+      if (body.delayNote !== undefined && ['scheduled', 'armed'].includes(s.phase)) {
+        const clean = body.delayNote === null ? '' : String(body.delayNote).replace(/\s+/g, ' ').trim().slice(0, 160);
+        s.delayNote = clean || null;
+      }
       let movedFrom = null;
+      let sameDayMove = null;
+      let rearmHour = false;
+      let resetPreflight = false;
+      const nowMs = Date.now();
       if (body.scheduledAt !== undefined && ['scheduled', 'armed'].includes(s.phase)) {
         const at = isoOrNull(body.scheduledAt); if (!at) return fail('scheduledAt is not a valid date');
-        // A new day re-arms the reminders; a new time on the same day keeps what already went out
-        if (s.scheduledAt && dayIn(s.scheduledAt, config.timezone) !== dayIn(at, config.timezone)) movedFrom = s.scheduledAt;
-        s.scheduledAt = at; s.phase = Date.parse(at) - Date.now() <= ARM_WINDOW_MS ? 'armed' : 'scheduled';
+        const prevAt = s.scheduledAt;
+        if (prevAt && prevAt !== at) {
+          const sameDay = dayIn(prevAt, config.timezone) === dayIn(at, config.timezone);
+          const diffMs = Math.abs(Date.parse(at) - Date.parse(prevAt));
+          const anchor = s.movedFrom || prevAt;
+          const totalDiffMs = Math.abs(Date.parse(at) - Date.parse(anchor));
+          // Keep the original pre-delay time across chained same-day moves; clear if moved back to it
+          if (totalDiffMs < 5 * 60e3) s.movedFrom = null;
+          else if (!sameDay || totalDiffMs >= MOVE_PUSH_MIN_MS) s.movedFrom = anchor;
+          if (!sameDay) {
+            movedFrom = prevAt;
+            s.pendingMove = null;
+            resetPreflight = Date.parse(at) - nowMs > 60 * 60e3;
+          } else {
+            sameDayMove = { from: prevAt, to: at, diffMs };
+            const today = dayIn(new Date(nowMs).toISOString(), config.timezone);
+            const onRevealDay = dayIn(prevAt, config.timezone) === today || dayIn(at, config.timezone) === today;
+            const sentDayOrHour = !onRevealDay && !!(await DB.prepare("SELECT 1 FROM broadcast_sends WHERE broadcast_id = ? AND kind IN ('day', 'hour') AND error IS NULL LIMIT 1").bind(s.broadcastId).first().catch(() => null));
+            if (onRevealDay || sentDayOrHour) {
+              const pFrom = s.pendingMove?.from || prevAt;
+              const pDiff = Math.abs(Date.parse(at) - Date.parse(pFrom));
+              if (pDiff < MOVE_PUSH_MIN_MS) {
+                s.pendingMove = null;
+              } else {
+                s.pendingMove = {
+                  from: pFrom,
+                  to: at,
+                  dueAt: new Date(nowMs + MOVE_DEBOUNCE_MS).toISOString(),
+                  channels: pDiff >= MOVE_EMAIL_MIN_MS ? ['kit-signups', 'push'] : ['push'],
+                };
+              }
+            }
+            if (diffMs >= MOVE_EMAIL_MIN_MS && Date.parse(at) - nowMs > MOVE_REARM_HOUR_LEAD_MS) rearmHour = true;
+            // Only re-arm pre-flight SMS checks when pushed out by 2+ hours and still over an hour away
+            if (diffMs >= 2 * 3600e3 && Date.parse(at) - nowMs > 60 * 60e3) resetPreflight = true;
+          }
+        }
+        s.scheduledAt = at; s.phase = Date.parse(at) - nowMs <= ARM_WINDOW_MS ? 'armed' : 'scheduled';
         if (s.phase === 'armed' && !s.armedAt) s.armedAt = nowIso();
       }
       if (body.kidSlug !== undefined && ['scheduled', 'armed'].includes(s.phase)) {
@@ -2869,11 +2953,24 @@ async function runAdminAction(env, action, body, userEmail) {
       if (movedFrom) {
         // Moved to another day: the day-before and hour-before reminders go out again for the new date,
         // and people who could have seen the old date hear about the new one (Kit's whole-list invite follows JobTread by itself)
-        await DB.prepare("DELETE FROM broadcast_sends WHERE broadcast_id = ? AND (kind IN ('moved', 'day', 'hour') OR (kind = 'scheduled' AND channel = 'kit-signups' AND error IS NOT NULL))").bind(state.broadcastId).run();
+        await DB.prepare("DELETE FROM broadcast_sends WHERE broadcast_id = ? AND (kind IN ('moved', 'time-update', 'day', 'hour') OR (kind = 'scheduled' AND channel = 'kit-signups' AND error IS NOT NULL))").bind(state.broadcastId).run();
         await recordEvent(DB, state.broadcastId, 'moved', { from: movedFrom, to: state.scheduledAt });
-        if (Date.parse(state.scheduledAt) - Date.now() > 26 * 3600e3) await sendReminders(env, config, state, 'moved', []);
+        const shortNotice = Date.parse(movedFrom) - Date.now() <= 36 * 3600e3;
+        if (Date.parse(state.scheduledAt) - Date.now() > (shortNotice ? 2 * 3600e3 : 26 * 3600e3)) {
+          await sendReminders(env, config, { ...state, movedFrom }, 'moved', []);
+        }
+      } else if (sameDayMove) {
+        if (state.pendingMove) await DB.prepare("DELETE FROM broadcast_sends WHERE broadcast_id = ? AND kind = 'time-update'").bind(state.broadcastId).run().catch(() => {});
+        if (rearmHour) await DB.prepare("DELETE FROM broadcast_sends WHERE broadcast_id = ? AND kind = 'hour'").bind(state.broadcastId).run().catch(() => {});
+        await recordEvent(DB, state.broadcastId, 'time_moved', { from: sameDayMove.from, to: sameDayMove.to, sameDay: true });
       }
-      await logAudit(DB, { userEmail, action: 'updated', entityType: 'live-status', entitySlug: state.broadcastId, entityName: state.title, ...(movedFrom ? { changes: [{ field: 'scheduledAt', from: movedFrom, to: state.scheduledAt }] } : {}), gitStatus: 'ok' });
+      if (resetPreflight) {
+        const health = await readHealth(DB).catch(() => null);
+        if (health?.preflight?.broadcastId === state.broadcastId) {
+          await writeHealthField(DB, 'preflight', { ...health.preflight, posted: {} }).catch(() => {});
+        }
+      }
+      await logAudit(DB, { userEmail, action: 'updated', entityType: 'live-status', entitySlug: state.broadcastId, entityName: state.title, ...(movedFrom ? { changes: [{ field: 'scheduledAt', from: movedFrom, to: state.scheduledAt }] } : sameDayMove ? { changes: [{ field: 'scheduledAt', from: sameDayMove.from, to: sameDayMove.to }] } : {}), gitStatus: 'ok' });
       break;
     }
     case 'cancel': {

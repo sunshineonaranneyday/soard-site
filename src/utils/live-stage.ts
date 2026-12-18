@@ -48,7 +48,7 @@ export interface StageView {
    * will be, and when to watch under it, never on it. Upcoming mode, no player. The page sets it for the child the
    * broadcast is set for (LivePage decide), and the server drew the page that way (functions/live/_watch-party.js)
    */
-  waiting?: { when: string; sub: string; today: boolean } | null;
+  waiting?: { when: string; sub: string; today: boolean; update?: string } | null;
 }
 export interface Stage {
   update(view: StageView): void;
@@ -720,9 +720,14 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
     const waiting = party && view.mode === 'upcoming' && view.waiting ? view.waiting : null;
     setHidden($('when'), !waiting);
     if (waiting) {
-      const ww = $('when-when'); const ws = $('when-sub');
+      const ww = $('when-when'); const ws = $('when-sub'); const wu = $('when-upd');
       if (ww && ww.textContent !== waiting.when) ww.textContent = waiting.when;
       if (ws && ws.textContent !== waiting.sub) ws.textContent = waiting.sub;
+      if (wu) {
+        const upd = waiting.update || '';
+        if (wu.textContent !== upd) wu.textContent = upd;
+        setHidden(wu, !upd);
+      }
       flag('data-today', waiting.today);
     } else flag('data-today', false);
 
