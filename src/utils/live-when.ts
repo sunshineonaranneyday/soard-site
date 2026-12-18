@@ -21,6 +21,12 @@ export function relativeUntil(iso: string | null, now = Date.now(), tz?: string)
   if (ms <= 60_000) return ms > -10 * 60_000 ? 'any minute now' : '';
   const min = Math.round(ms / 60_000);
   if (min < 60) return `in ${min} minute${min === 1 ? '' : 's'}`;
+  if (min < 360) {
+    const h = Math.floor(min / 60);
+    const m = min % 60;
+    if (m === 0) return `in ${h} hour${h === 1 ? '' : 's'}`;
+    return `in ${h} hr ${m} min`;
+  }
   const hrs = Math.round(ms / 3_600_000);
   if (hrs < 36) return `in ${hrs} hour${hrs === 1 ? '' : 's'}`;
   // Calendar days, so it agrees with the day named beside it

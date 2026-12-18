@@ -19,7 +19,7 @@ const LOCALE = 'en-US';          // the sentences around the dates are English, 
 
 export type BannerStage = 'upcoming' | 'today' | 'live' | 'ended' | 'replay';
 export interface NextReveal { slug: string; name: string; startsAt: string; date?: string; time?: string | null }
-type Status = Pick<LiveState, 'id' | 'live' | 'upcoming' | 'replay' | 'kidSlug' | 'kidName' | 'title' | 'message' | 'scheduledAt' | 'endedAt'> & { player?: unknown; source?: string | null };
+type Status = Pick<LiveState, 'id' | 'live' | 'upcoming' | 'replay' | 'kidSlug' | 'kidName' | 'title' | 'message' | 'scheduledAt' | 'endedAt'> & { player?: unknown; source?: string | null; movedFrom?: string | null; delayNote?: string | null };
 
 const midnight = (t: number | string) => { const d = new Date(t); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
 /** Calendar days away, in the viewer's own time zone */
@@ -119,7 +119,22 @@ export function bannerWords(s: Status, stage: BannerStage, next: NextReveal[], {
   // This close, that page is where to wait for the video, so the button says Watch.
   const starting = at - now <= STARTING_MS;
   const cta = starting ? 'Watch →' : `See ${s.kidName ? possessive(s.kidName) : 'the'} reveal →`;
-  return words(stage === 'today' ? 'Reveal day' : 'Coming up', msg, thenLine(s, next, now), cta);
+  const parts: string[] = [];
+  if (!(at <= now) && s.scheduledAt && Number.isFinite(at)) {
+    const fromMs = s.movedFrom ? Date.parse(s.movedFrom) : NaN;
+    const note = String(s.delayNote || '').trim();
+    if (Number.isFinite(fromMs) && Math.abs(at - fromMs) >= 5 * 60_000) {
+      const sameDay = daysAway(s.scheduledAt, now) === daysAway(s.movedFrom!, now);
+      const fromClock = new Intl.DateTimeFormat(LOCALE, { hour: 'numeric', minute: '2-digit' }).format(fromMs);
+      const fromDay = new Intl.DateTimeFormat(LOCALE, { weekday: 'short', month: 'short', day: 'numeric' }).format(fromMs);
+      parts.push(`${sameDay ? `Moved from ${fromClock}` : `Moved from ${fromDay}`}${note ? ` · ${note}` : ''}.`);
+    } else if (note) {
+      parts.push(note);
+    }
+  }
+  const then = thenLine(s, next, now);
+  if (then) parts.push(then);
+  return words(stage === 'today' ? 'Reveal day' : 'Coming up', msg, parts.join(' '), cta);
 }
 
 /**

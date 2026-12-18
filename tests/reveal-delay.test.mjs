@@ -302,3 +302,28 @@ test('moveRevealTime writes JobTread Reveal Date, syncs Reveal task, updates D1 
     globalThis.fetch = realFetch;
   }
 });
+
+test('relativeUntil shows hours + minutes under 6h, and /reveals/ + banner show movedFrom', async () => {
+  const { relativeUntil } = await load('src/utils/live-when.ts');
+  const { revealsWatch } = await load('src/utils/reveals-watch.ts');
+  const { bannerWords, bannerStage } = await load('src/utils/live-banner.ts');
+
+  const tz = 'America/New_York';
+  const at5pm = easternToUtcIso('2026-12-18', '17:00');
+  const at4pm = easternToUtcIso('2026-12-18', '16:00');
+  const now334 = Date.parse('2026-12-18T20:34:00Z'); // 3:34 PM EST = 1 hr 26 min before 5 PM
+
+  assert.equal(relativeUntil(at5pm, now334, tz), 'in 1 hr 26 min');
+  assert.equal(relativeUntil(at5pm, Date.parse('2026-12-18T21:00:00Z'), tz), 'in 1 hour');
+  assert.equal(relativeUntil(at5pm, Date.parse('2026-12-18T20:00:00Z'), tz), 'in 2 hours');
+  assert.equal(relativeUntil(at5pm, Date.parse('2026-12-18T19:45:00Z'), tz), 'in 2 hr 15 min');
+
+  const rev = { slug: 'peter', name: 'Peter', confirmed: true, date: '2026-12-18', time: '17:00', startsAt: at5pm, liveUrl: '/live/peter/' };
+  const w = revealsWatch(rev, { upcoming: true, kidSlug: 'peter', scheduledAt: at5pm, movedFrom: at4pm, delayNote: null }, tz, now334);
+  assert.equal(w.sub, 'in 1 hr 26 min');
+  assert.match(w.update || '', /Time update: moved from 4:00 PM to 5:00 PM/);
+
+  const st = { id: 'live-1', live: false, upcoming: true, replay: false, kidSlug: 'peter', kidName: 'Peter', title: "Peter's room reveal", message: '', scheduledAt: at5pm, movedFrom: at4pm, endedAt: null };
+  const bw = bannerWords(st, bannerStage(st, now334), [], { now: now334 });
+  assert.match(bw.next, /Moved from 4:00\sPM\./);
+});
