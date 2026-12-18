@@ -5954,6 +5954,78 @@
     const bcSpin = html`<span class="spinner" style="width:14px;height:14px" />`;
     const bcSortKids = (kids) => [...kids].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
 
+    // Move / delay the scheduled reveal from here (writes JobTread's Reveal Date field and syncs task, /live, calendar, YouTube)
+    function BcMoveTime({ current, fbPersistent, busy, act, addToast, onMoved, onCancel }) {
+      const toEtParts = (iso) => {
+        if (!iso) return { date: '', time: '' };
+        const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+          timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit',
+          hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+        }).formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
+        return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}` };
+      };
+      const init = useMemo(() => toEtParts(current.scheduledAt), [current.scheduledAt]);
+      const [date, setDate] = useState(init.date);
+      const [time, setTime] = useState(init.time);
+      const [note, setNote] = useState(current.delayNote || '');
+      useEffect(() => { setDate(init.date); setTime(init.time); }, [init.date, init.time]);
+      const clock = (ms) => new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' }).format(new Date(ms));
+      const baseMs = Math.max(Date.parse(current.scheduledAt || '') || 0, Date.now());
+      const plusAt = (mins) => Math.ceil((baseMs + mins * 60e3) / 60e3) * 60e3;
+      const runMove = async (payload, label) => {
+        const d = await act('moveTime', { ...payload, delayNote: note.trim() }, label);
+        if (d.success) {
+          onMoved?.(d);
+          if (payload.deltaMinutes || payload.date) {
+            addToast(`Moved to ${bcFmt(d.to || d.state?.scheduledAt)}. JobTread, /live, calendar, and YouTube updated.`, 'success');
+          } else {
+            addToast(note.trim() ? 'Viewer note updated on /live.' : 'Viewer note cleared.', 'success');
+          }
+        }
+      };
+      const timeChanged = date !== init.date || time !== init.time;
+      const noteChanged = note.trim() !== String(current.delayNote || '').trim();
+      const midnight = time === '00:00';
+      return html`<div class="card bc-form" data-testid="bc-move-time">
+        <div class="bc-card-head">
+          <h3>Move reveal time</h3>
+          <span class="text-sm text-muted">Updates JobTread first, then /live, Google Calendar, and YouTube.</span>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Quick delay (from ${baseMs > Date.parse(current.scheduledAt || '') ? 'now' : clock(baseMs)} ET)</label>
+          <div class="bc-btns">
+            ${[15, 30, 60].map((m) => html`<button class="btn btn-primary btn-sm" type="button" disabled=${!!busy} onClick=${() => runMove({ deltaMinutes: m }, `Delay +${m}m`)}>
+              ${busy === `Delay +${m}m` ? bcSpin : null}+${m === 60 ? '1 hour' : `${m} min`} <span style="opacity:.8;font-weight:500">(${clock(plusAt(m))})</span>
+            </button>`)}
+          </div>
+          <span class="form-hint">Same-day moves of 30+ minutes email and push reminder sign-ups after a 2-minute settle. Moves of 15 to 29 minutes send a browser push.</span>
+        </div>
+        <div class="form-grid">
+          <div class="form-group">
+            <label class="form-label" for="bc-move-date">Or pick date (ET)</label>
+            <input class="form-input" id="bc-move-date" type="date" value=${date} onInput=${(e) => setDate(e.target.value)} />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="bc-move-time">Start time (ET)</label>
+            <input class="form-input" id="bc-move-time" type="time" value=${time} onInput=${(e) => setTime(e.target.value)} />
+            ${midnight ? html`<span class="form-hint ink-warn">Midnight Eastern means "no time yet" in JobTread. Pick a real start time.</span>` : null}
+          </div>
+          <div class="form-group span-2">
+            <label class="form-label" for="bc-move-note">Note for viewers on /live (optional)</label>
+            <input class="form-input" id="bc-move-note" value=${note} maxlength="160" placeholder="Example: Finishing final touches, starting soon!" onInput=${(e) => setNote(e.target.value)} />
+            <span class="form-hint">Shows live under the countdown on /live and in any time-update email. Clears automatically when you go live.</span>
+          </div>
+        </div>
+        ${fbPersistent ? html`<div class="bc-note" role="note" style="margin-bottom:.75rem">${icons.warning}<span>Facebook is on persistent stream key mode: reschedule the scheduled Live Producer post so it does not auto-cancel. <a href="https://www.facebook.com/live/producer" target="_blank" rel="noopener">Open Live Producer ↗</a></span></div>` : null}
+        <div class="bc-btns">
+          <button class="btn btn-primary" type="button" disabled=${!!busy || midnight || (!timeChanged && !noteChanged)} onClick=${() => runMove(timeChanged ? { date, time } : {}, 'Move time')}>
+            ${busy === 'Move time' ? bcSpin : null}${timeChanged ? 'Save new time' : 'Save viewer note'}
+          </button>
+          <button class="btn btn-ghost" type="button" onClick=${onCancel}>Cancel</button>
+        </div>
+      </div>`;
+    }
+
     // What the site says about the reveal JobTread scheduled. The kid, date and
     // time come from JobTread and change only there. Only what changed is sent.
     function BcCustomize({ current, kit, busy, act, addToast, onDone, onCancel }) {
@@ -6041,7 +6113,7 @@
     }
 
     // Reminders that went out for this reveal, folded to one line
-    const BC_SEND_KIND = { scheduled: 'Save the date', day: 'Day before', hour: 'One hour before', live: "We're live", replay: 'Replay ready' };
+    const BC_SEND_KIND = { scheduled: 'Save the date', moved: 'New date', 'time-update': 'Time update', day: 'Day before', hour: 'One hour before', live: "We're live", replay: 'Replay ready' };
     const BC_SEND_CHANNEL = { email: 'email', sms: 'text', push: 'browser alert' };
     function BcSends({ sends }) {
       if (!sends?.length) return null;
@@ -6170,12 +6242,14 @@
       const qt = data.quiet || {};
       const testing = live && !!st.quiet;
       const [editing, setEditing] = useState(false); // the Customize panel
+      const [delaying, setDelaying] = useState(false); // the Move time panel
+      const [moveResult, setMoveResult] = useState(null); // summary after Move time
       const [trackKey, setTrackKey] = useState(0);
       const [micCheck, setMicCheck] = useState(false);
       const [checkKey, setCheckKey] = useState(0);
       const [liveKid, setLiveKid] = useState('');
       useBcTick(live);
-      useEffect(() => { if (!sched) setEditing(false); }, [sched]);
+      useEffect(() => { if (!sched) { setEditing(false); setDelaying(false); setMoveResult(null); } }, [sched]);
 
       const kidsSorted = useMemo(() => bcSortKids(kids), [kids]);
       const kidBySlug = (slug) => (slug ? kids.find((k) => k.slug === slug) : null);
@@ -6212,7 +6286,9 @@
       if (phase === 'replay') meta.push(html`<span>Ended ${bcFmt(pub.endedAt)}</span>`, html`<span>${pub.player ? `On the live page until ${bcFmt(pub.replayUntil)}` : 'Stream is finishing the recording'}</span>`);
       const sub = [];
       if (sched && st.test) sub.push(html`<span><strong>Rehearsal from a JobTread TEST job.</strong> The public site shows nothing, and reminders go only to the test address.</span>`);
-      if (sched && st.jobId) sub.push(html`<span>From JobTread. To move or cancel it, change the Reveal task or Reveal Date Confirmed there.</span>`);
+      if (sched && st.jobId) sub.push(html`<span>From JobTread. Use <strong>Move time</strong> to shift it from here, or change Reveal Date in JobTread.</span>`);
+      if (sched && pub.movedFrom) sub.push(html`<span>Moved from <strong>${bcFmt(pub.movedFrom)}</strong>${pub.delayNote ? ` · Note on /live: "${pub.delayNote}"` : ''}.</span>`);
+      else if (sched && pub.delayNote) sub.push(html`<span>Note on /live: "${pub.delayNote}"</span>`);
       if (kit && sched) sub.push(html`<span>Kit email at go-live: ${kitWanted ? `on (${kit.audience})` : 'off'} <button class="bc-link" type="button" disabled=${!!busy} onClick=${async () => { const d = await act('update', { kitLiveEmail: !kitWanted }, 'Kit email'); if (d.success) addToast(kitWanted ? 'No Kit email for this reveal' : `Kit email on for this reveal (${kit.audience})`, 'success'); }}>${kitWanted ? 'Turn off' : 'Turn on'}</button></span>`);
       if (testing) {
         const back = st.resume && ['scheduled', 'armed'].includes(st.resume.phase) ? `${st.resume.kidName ? `${st.resume.kidName}'s reveal` : 'The reveal'} goes back to ${bcFmt(st.resume.scheduledAt)}` : st.resume?.phase === 'replay' ? 'the replay comes back' : 'the live page goes back to waiting';
@@ -6230,7 +6306,8 @@
       if (st.jobId && (sched || live)) links.push(html`<a href=${`https://app.jobtread.com/jobs/${st.jobId}/schedule`} target="_blank" rel="noopener">Change it in JobTread ↗</a>`);
 
       const actions = sched ? html`
-          <button class="btn btn-ghost" type="button" aria-expanded=${editing} onClick=${() => setEditing(!editing)}>${editing ? 'Close' : 'Customize'}</button>`
+          ${st.jobId ? html`<button class="btn btn-primary" type="button" aria-expanded=${delaying} onClick=${() => { setDelaying(!delaying); setEditing(false); }}>${delaying ? 'Close' : 'Move time'}</button>` : null}
+          <button class="btn btn-ghost" type="button" aria-expanded=${editing} onClick=${() => { setEditing(!editing); setDelaying(false); }}>${editing ? 'Close' : 'Customize'}</button>`
         : testing ? html`
           <button class="btn btn-ghost" type="button" disabled=${!!busy} onClick=${() => setConfirm({ title: 'End the test now?', message: 'The test ends by itself 45 seconds after the phone stops. Use this only if it is stuck.', confirmLabel: 'End the test', cancelLabel: 'Keep going', busyLabel: 'Ending…', fn: () => act('endNow', {}, 'End test') })}>End the test</button>`
         : live ? html`
@@ -6364,7 +6441,15 @@
         ${tracker}
         ${tools}
         <${BcEmergency} kids=${kids} busy=${busy} act=${act} />`;
+      const moveBanner = moveResult ? html`<div class="bc-note" role="status">
+        <span>
+          <strong>Moved to ${bcFmt(moveResult.to)}.</strong> JobTread task: ${moveResult.jobtread?.error ? `error (${moveResult.jobtread.error})` : 'synced'}. Google Calendar: ${moveResult.calendar?.error ? `error (${moveResult.calendar.error})` : `${moveResult.calendar?.action || 'checked'}${moveResult.calendar?.guests ? ` (${moveResult.calendar.guests} guests)` : ''}`}.
+          ${moveResult.facebookPersistent ? html` <strong>Facebook:</strong> reschedule your Live Producer post. <a href=${moveResult.liveProducerUrl} target="_blank" rel="noopener">Open Live Producer ↗</a>` : ''}
+        </span>
+      </div>` : null;
       if (sched) return html`${status}
+        ${moveBanner}
+        ${delaying && st.jobId ? html`<${BcMoveTime} key=${`move-${st.broadcastId}`} current=${{ scheduledAt: pub.scheduledAt, delayNote: pub.delayNote }} fbPersistent=${!st.test && c?.facebook?.mode !== 'api'} busy=${busy} act=${act} addToast=${addToast} onMoved=${(d) => { if (d.to) setMoveResult(d); setDelaying(false); setTrackKey((k) => k + 1); }} onCancel=${() => setDelaying(false)} />` : null}
         ${editing ? html`<${BcCustomize} key=${`edit-${st.broadcastId}`} current=${{ kidSlug: pub.kidSlug, kidName: pub.kidName, title: pub.title, message: pub.message, image: st.image, kitLive: kitWanted, revealAt: st.revealAtSeconds != null ? String(st.revealAtSeconds / 60) : '' }} kit=${kit} busy=${busy} act=${act} addToast=${addToast} onDone=${() => setEditing(false)} onCancel=${() => setEditing(false)} />` : null}
         ${setupNote}${preflight}${micPanel}${liveRoom}${realtimeCard}${tracker}${messages}${tools}`;
       if (live) return html`${status}${liveRoom}${realtimeCard}${messages}<${BcSends} sends=${data.sends} />`;
@@ -7520,6 +7605,8 @@
         : { state: 'wait', text: r.test ? 'Goes out when the countdown goes up, to the test address only' : `Goes from Kit when the countdown goes up, only to people who signed up for ${r.name}'s reveal alone. Everyone else (${rtPeople(signups)} signed up so far) hears the date through the whole-list invite` })) });
       const moved = rtSent(b?.sends, 'moved');
       if (moved) steps.push({ key: 'moved', label: 'New date reminder', state: moved.failed ? 'warn' : 'done', text: said(moved) });
+      const timeUpd = rtSent(b?.sends, 'time-update');
+      if (timeUpd) steps.push({ key: 'time-update', label: 'Time update alert', state: timeUpd.failed ? 'warn' : 'done', text: said(timeUpd) });
       for (const [kind, hours, label] of [['day', 24, 'Day-before reminder'], ['hour', 1, 'Hour-before reminder']]) {
         const sent = rtSent(b?.sends, kind);
         steps.push({ key: kind, label, ...(sent ? { state: sent.failed ? 'warn' : 'done', text: said(sent) }

@@ -58,7 +58,7 @@
  */
 
 import { fieldValues } from './_jt-fields.js';
-import { JT_URL, SOARD_ORG_ID, FIELD_REVEAL_CONFIRMED, todayEastern, easternParts, matchProject, isProject, parseJobName, loadKidsAndProjects } from './_reveals.js';
+import { JT_URL, SOARD_ORG_ID, FIELD_REVEAL_DATE, FIELD_REVEAL_CONFIRMED, todayEastern, easternParts, matchProject, isProject, parseJobName, loadKidsAndProjects } from './_reveals.js';
 import { accessToken, eventIdFor, upsertEvent, cancelEvent, getEvent } from './_google-calendar.js';
 import { sendEmails, slackPost, slackIssue, slackResolved, emailConfigured } from './_broadcast-notify.js';
 import { slackCard } from './_slack-cards.js';
@@ -530,6 +530,24 @@ function addHour(time) {
   const [h, m] = time.split(':').map(Number);
   return `${String(Math.min(h + 1, 23)).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
+function clockMinutes(time) {
+  if (!time) return null;
+  const [h, m] = String(time).split(':').map(Number);
+  return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null;
+}
+/**
+ * The reveal's date and start time as JobTread has them: when confirmed, the
+ * Reveal Date custom field is the authority (same rule as ./_reveal-sync.js),
+ * falling back to the Reveal task when the field is empty. Prevents a same-day
+ * reschedule entered right after the old start time from seeing the stale task
+ * before _reveal-sync finishes moving it.
+ */
+export function effectiveRevealWhen(values, reveal, confirmed) {
+  const fieldIso = confirmed ? values?.[FIELD_REVEAL_DATE] : null;
+  const field = fieldIso && fieldIso !== 'null' ? easternParts(fieldIso) : null;
+  if (field?.date) return { date: field.date, start: field.time || null };
+  return { date: reveal?.startDate || null, start: confirmed ? hhmm(reveal?.startTime) : null };
+}
 function nextDay(date) {
   return new Date(Date.parse(`${date}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
 }
@@ -559,12 +577,13 @@ export function displayName(job, kids) {
  * the afternoon of a morning reveal cancel the invite for a reveal that had
  * already happened.
  */
-export function revealHappened(reveal, now = Date.now()) {
-  if (!reveal?.startDate) return false;
-  if (reveal.progress === 1) return true;
+export function revealHappened(reveal, now = Date.now(), when = null) {
+  if (reveal?.progress === 1) return true;
+  const date = when?.date ?? reveal?.startDate ?? null;
+  if (!date) return false;
   const nowParts = easternParts(new Date(now).toISOString());
-  if (reveal.startDate !== nowParts.date) return reveal.startDate < nowParts.date;
-  const start = hhmm(reveal.startTime);
+  if (date !== nowParts.date) return date < nowParts.date;
+  const start = when ? hhmm(when.start) : hhmm(reveal?.startTime);
   return !start || start <= (nowParts.time || '00:00');
 }
 
@@ -581,23 +600,28 @@ export function planInvite(job, staff, { kids = [], board = [], organizer = DEFA
   const tasks = job.tasks?.nodes || [];
   const reveals = tasks.filter(t => t.taskType?.id === REVEAL_TASK_TYPE);
   const reveal = reveals.find(t => (t.progress ?? 0) < 1) || reveals[0];
-  if (revealHappened(reveal, now)) return { action: 'skip', reason: 'the reveal has already happened' };
-
   const values = fieldValues(job.customFieldValues?.nodes);
+  const confirmed = String(values[FIELD_REVEAL_CONFIRMED] || '').trim().toLowerCase().startsWith('yes');
+  const eff = effectiveRevealWhen(values, reveal, confirmed);
+  if (revealHappened(reveal, now, confirmed && eff.date ? eff : null)) return { action: 'skip', reason: 'the reveal has already happened' };
+
   if (job.closedOn) return { action: 'hold', reason: 'job closed' };
   if (INACTIVE_STATUSES.has(values[FIELD_STATUS])) return { action: 'hold', reason: `status is ${values[FIELD_STATUS]}` };
-  if (!reveal?.startDate) return { action: 'hold', reason: 'no Reveal task date' };
+  if (!eff.date) return { action: 'hold', reason: 'no Reveal task date' };
 
-  const confirmed = String(values[FIELD_REVEAL_CONFIRMED] || '').trim().toLowerCase().startsWith('yes');
   // Construction starting sends the first invite. Once it's out it follows the
   // reveal, so a task un-checked by mistake never takes it back.
   if (!confirmed && !sent && !constructionStarted(job)) return { action: 'skip', reason: NOT_STARTED };
 
   const who = displayName(job, kids);
-  const date = reveal.startDate;
+  const date = eff.date;
   // Until it's confirmed the date is a save-the-date: no time, even when the task has one
-  const start = confirmed ? hhmm(reveal.startTime) : null;
-  const end = start ? (hhmm(reveal.endTime) && hhmm(reveal.endTime) > start && (reveal.endDate || date) === date ? hhmm(reveal.endTime) : addHour(start)) : null;
+  const start = confirmed ? eff.start : null;
+  const taskEnd = hhmm(reveal?.endTime);
+  const taskSameStart = reveal?.startDate === date && hhmm(reveal?.startTime) === start;
+  const durMin = start && taskEnd ? clockMinutes(taskEnd) - clockMinutes(start) : null;
+  const keepTaskEnd = !!(start && taskEnd && taskSameStart && (reveal?.endDate || date) === date && durMin > 0 && durMin <= 180);
+  const end = start ? (keepTaskEnd ? taskEnd : addHour(start)) : null;
 
   const address = job.location?.address || null;
   const t = { ...DEFAULT_TEMPLATE, ...template };
@@ -1257,6 +1281,10 @@ export async function sendTestInvite(env, jobId, testEmail, { date, time, stage 
       if (date) { t.startDate = date; t.endDate = date; }
       if (time !== undefined) { t.startTime = time || null; t.endTime = null; }
     }
+    // Clear the job's Reveal Date field so the test override on the task takes precedence
+    if (job.customFieldValues?.nodes) {
+      job.customFieldValues = { nodes: job.customFieldValues.nodes.filter((v) => v.customField?.id !== FIELD_REVEAL_DATE) };
+    }
   }
   // Pretend construction has started so the test always produces an invite
   if (job) job.demoDone = { count: 1 };
@@ -1334,7 +1362,10 @@ export async function listUpcoming(env, { fetchImpl = fetch, now = Date.now() } 
     if (job.id === SANDBOX_JOB_ID) continue;
     const tasks = job.tasks?.nodes || [];
     const reveal = tasks.filter(t => t.taskType?.id === REVEAL_TASK_TYPE).find(t => (t.progress ?? 0) < 1);
-    if (reveal?.startDate && reveal.startDate >= today) upcoming.push({ job, tasks, reveal });
+    const values = fieldValues(job.customFieldValues?.nodes);
+    const confirmed = String(values[FIELD_REVEAL_CONFIRMED] || '').trim().toLowerCase().startsWith('yes');
+    const eff = effectiveRevealWhen(values, reveal, confirmed);
+    if (eff.date && eff.date >= today) upcoming.push({ job, tasks, reveal, eff });
   }
   await Promise.all(upcoming.map(async ({ job }) => {
     const res = await pave(env.JOBTREAD_GRANT_KEY, {
@@ -1354,10 +1385,11 @@ export async function listUpcoming(env, { fetchImpl = fetch, now = Date.now() } 
   const logs = {};
   for (const l of logRes.results || []) (logs[l.job_id] ||= []).push({ action: l.action, state: l.state, guests: l.guests, date: l.reveal_date, at: l.created_at });
   const out = [];
-  for (const { job, tasks, reveal } of upcoming) {
+  for (const { job, tasks, reveal, eff } of upcoming) {
     const values = fieldValues(job.customFieldValues?.nodes);
     const row = rows[job.id];
     const who = displayName(job, kids);
+    const confirmed = String(values[FIELD_REVEAL_CONFIRMED] || '').trim().toLowerCase().startsWith('yes');
 
     // Preview as it will look once it goes out, even before construction starts, guests named
     const plan = planInvite({ ...job, demoDone: { count: 1 } },
@@ -1383,10 +1415,10 @@ export async function listUpcoming(env, { fetchImpl = fetch, now = Date.now() } 
       ...(isTestJob(job) ? { test: true } : {}),
       kidUrl: who.url,
       jobUrl: `https://app.jobtread.com/jobs/${job.id}`,
-      scheduleUrl: scheduleUrl(job.id, reveal.id),
-      date: reveal.startDate,
-      time: hhmm(reveal.startTime),
-      confirmed: String(values[FIELD_REVEAL_CONFIRMED] || '').trim().toLowerCase().startsWith('yes'),
+      scheduleUrl: scheduleUrl(job.id, reveal?.id),
+      date: eff.date,
+      time: confirmed ? eff.start : hhmm(reveal?.startTime),
+      confirmed,
       constructionStarted: constructionStarted(job),
       status: values[FIELD_STATUS] || null,
       details: String(values[FIELD_INVITE_DETAILS] || ''),

@@ -105,9 +105,42 @@ export interface WatchWords {
   sub: string;
   /** The reveal is today (the card's play mark gets its ring) */
   today: boolean;
+  /** Time-update / delay notice when the reveal moved or staff posted a short note ('' for none) */
+  update?: string;
 }
 
 const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+
+/** Short clock time ("3:00 PM") in the viewer's time zone */
+function clockOnly(iso: string, tz?: string): string {
+  return new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', ...(tz ? { timeZone: tz } : {}) }).format(new Date(iso));
+}
+
+/** Short date ("Fri, Dec 18") in the viewer's time zone */
+function shortDayOnly(iso: string, tz?: string): string {
+  return new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', ...(tz ? { timeZone: tz } : {}) }).format(new Date(iso));
+}
+
+/**
+ * Calm one-line update shown on /live when a scheduled reveal's time moved (by 15+ minutes)
+ * or staff posted a short viewer note. Returns '' when nothing needs saying.
+ */
+export function timeUpdateText(f: { scheduledAt?: string | null; movedFrom?: string | null; delayNote?: string | null; tz?: string; now?: number }): string {
+  const note = String(f.delayNote || '').replace(/\s+/g, ' ').trim();
+  const atMs = f.scheduledAt ? Date.parse(f.scheduledAt) : NaN;
+  const fromMs = f.movedFrom ? Date.parse(f.movedFrom) : NaN;
+  const parts: string[] = [];
+  if (Number.isFinite(atMs) && Number.isFinite(fromMs) && Math.abs(atMs - fromMs) >= 15 * 60e3) {
+    const sameDay = daysUntil(f.movedFrom!, f.tz, f.now ?? Date.now()) === daysUntil(f.scheduledAt!, f.tz, f.now ?? Date.now());
+    if (sameDay) {
+      parts.push(`Time update: moved from ${clockOnly(f.movedFrom!, f.tz)} to ${clockOnly(f.scheduledAt!, f.tz)}`);
+    } else {
+      parts.push(`New date: moved from ${shortDayOnly(f.movedFrom!, f.tz)}`);
+    }
+  }
+  if (note) parts.push(note);
+  return parts.join(' · ');
+}
 
 /**
  * Where and when to watch, before a reveal: "Watch it live, right here" over the day and time, with how long to go on
@@ -117,16 +150,17 @@ const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
  * on a child's own page between reveals once their reveal is on the schedule; null otherwise: the status sentence
  * as before (/live/ between reveals, which lists what's coming up in the frame; during and after a reveal)
  */
-export function watchWords(f: { view: string; scheduledAt: string | null; pageKid: string; upcoming?: UpcomingReveal[] | null; tz?: string; now?: number }): WatchWords | null {
+export function watchWords(f: { view: string; scheduledAt: string | null; movedFrom?: string | null; delayNote?: string | null; pageKid: string; upcoming?: UpcomingReveal[] | null; tz?: string; now?: number }): WatchWords | null {
   const now = f.now ?? Date.now();
+  const update = f.view === 'upcoming' ? timeUpdateText({ scheduledAt: f.scheduledAt, movedFrom: f.movedFrom, delayNote: f.delayNote, tz: f.tz, now }) : '';
   const dated = (iso: string): WatchWords => {
     const today = daysUntil(iso, f.tz, now) === 0;
-    return { when: cap(formatWhen(iso, f.tz, now)), sub: today ? relativeUntil(iso, now, f.tz) : '', today };
+    return { when: cap(formatWhen(iso, f.tz, now)), sub: today ? relativeUntil(iso, now, f.tz) : '', today, ...(update ? { update } : {}) };
   };
   if (f.view === 'upcoming') {
     if (!f.scheduledAt) return null;
     if (Date.parse(f.scheduledAt) > now) return dated(f.scheduledAt);
-    return { when: runningLate(f.scheduledAt, now) ? 'Running a little late' : 'Any moment now', sub: 'Stay right here', today: true };
+    return { when: runningLate(f.scheduledAt, now) ? 'Running a little late' : 'Any moment now', sub: 'Stay right here', today: true, ...(update ? { update } : {}) };
   }
   if (f.view !== 'idle' || !f.pageKid) return null;
   const mine = (f.upcoming || []).find((r) => r.slug === f.pageKid);

@@ -36,7 +36,7 @@ import { word } from './_board-asks.js';
 import { sendEmails, emailConfigured } from './_broadcast-notify.js';
 import { emailShell, facts as factRows, button, esc as escMail } from './_email-shell.js';
 import { cfImg, cleanAddress, roomCounts, roomNames, listJoin, shortStory, stripHtml, galleryPicks, SITE_URL } from './_reveal-invite-email.js';
-import { inviteFacts, kidPageReady } from './_reveal-invite-kit.js';
+import { inviteFacts, kidPageReady, significantWhenChange } from './_reveal-invite-kit.js';
 import { viaGateway, aiCapped } from './_ai.js';
 import { fieldValues } from './_jt-fields.js';
 // Addresses as people paste them, read the same way by the admin
@@ -330,6 +330,40 @@ export function pressRelease({ kid, room = '', date, time, address = '', details
   return { subject: `${called}: ${headline}`, html, text };
 }
 
+/** Short post-send media update for Linzi's Gmail drafts (press list in Bcc) when a reveal moves after the release went out. */
+export function pressUpdateEmail({ name, was, f, settings = PRESS_DEFAULTS, contact = {}, signature = '' }) {
+  const s = { ...PRESS_DEFAULTS, ...settings };
+  const newDay = !!(was?.date && f?.date && was.date !== f.date);
+  const wasLabel = was?.date ? `${dayWords(was.date)}${was.start ? `, at ${pressTime(was.start)}` : ''}` : '';
+  const nowLabel = f?.date ? `${dayWords(f.date)}${f.start ? `, at ${pressTime(f.start)}` : ''}` : '';
+  const subject = `MEDIA UPDATE: ${possessive(name)} Room Reveal (${newDay ? 'New Date' : 'New Time'})`;
+  const intro = newDay
+    ? `Please note that ${possessive(name)} Sunshine on a Ranney Day room reveal has moved to a new date.`
+    : `Please note a time update for ${possessive(name)} Sunshine on a Ranney Day room reveal.`;
+  const where = cleanAddress(f?.address);
+  const who = [contact.name, contact.title].filter(Boolean).join(', ');
+  const e = escMail;
+  const html = `<div style="${FONT}">`
+    + `<p style="margin:0 0 12px;font-weight:700;">MEDIA UPDATE</p>`
+    + `<p style="${P}">${e(intro)}</p>`
+    + `<p style="${P}"><strong>NEW TIME:</strong> ${e(nowLabel)}${wasLabel ? ` (previously ${e(wasLabel)})` : ''}</p>`
+    + (s.arrival ? `<p style="${P}">${e(s.arrival)}</p>` : '')
+    + (where ? `<p style="${P}"><strong>WHERE:</strong> ${e(where)}</p>` : '')
+    + (who || contact.email || contact.phone
+      ? `<p style="${H}">Media Contact:</p><p style="margin:0 0 2px;">${e(who)}</p>${contact.email ? `<p style="margin:0 0 2px;"><a href="mailto:${e(contact.email)}" style="color:#1155CC;">${e(contact.email)}</a></p>` : ''}${contact.phone ? `<p style="margin:0 0 12px;">${e(contact.phone)}</p>` : ''}`
+      : '')
+    + '</div>'
+    + (signature ? `<br><div class="gmail_signature">${signature}</div>` : '');
+  const text = [
+    'MEDIA UPDATE', '', intro, '',
+    `NEW TIME: ${nowLabel}${wasLabel ? ` (previously ${wasLabel})` : ''}`,
+    s.arrival || null,
+    where ? `WHERE: ${where}` : null, '',
+    'Media Contact:', who, contact.email, contact.phone,
+  ].filter((l) => l !== null && l !== undefined).join('\n');
+  return { subject, html, text };
+}
+
 // ─── Gmail ──────────────────────────────────────────────────────────
 
 const b64 = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); };
@@ -391,13 +425,15 @@ export function gmailLink(email, { messageId = '', sent = false } = {}) {
 const SCHEMA = `CREATE TABLE IF NOT EXISTS reveal_press (
   job_id TEXT PRIMARY KEY, slug TEXT, mailbox TEXT, sender TEXT, draft_id TEXT, message_id TEXT, state TEXT,
   hash TEXT, content TEXT, story_by TEXT, told TEXT, error TEXT, alarmed TEXT, count INTEGER,
-  created_at TEXT, sent_at TEXT, updated_at TEXT)`;
+  created_at TEXT, sent_at TEXT, updated_at TEXT, sent_when TEXT, update_draft_id TEXT, update_message_id TEXT, update_hash TEXT)`;
+const PRESS_ADDED = ['sent_when', 'update_draft_id', 'update_message_id', 'update_hash'];
 // The kid's sentences, written once for a story and kept, so a preview and its draft say the same and a new date never rewords them
 const STORY_SCHEMA_SQL = 'CREATE TABLE IF NOT EXISTS reveal_press_story (story_key TEXT PRIMARY KEY, story TEXT, story_by TEXT, at TEXT)';
 const _ready = new WeakSet();
 async function ensurePressSchema(DB) {
   if (_ready.has(DB)) return;
   await DB.prepare(SCHEMA).run();
+  for (const col of PRESS_ADDED) await DB.prepare(`ALTER TABLE reveal_press ADD COLUMN ${col} TEXT`).run().catch(() => {});
   await DB.prepare(STORY_SCHEMA_SQL).run();
   _ready.add(DB);
 }
@@ -405,7 +441,7 @@ export async function readPressRow(DB, jobId) {
   await ensurePressSchema(DB);
   return DB.prepare('SELECT * FROM reveal_press WHERE job_id = ?').bind(jobId).first();
 }
-const COLS = ['job_id', 'slug', 'mailbox', 'sender', 'draft_id', 'message_id', 'state', 'hash', 'content', 'story_by', 'told', 'error', 'alarmed', 'count', 'created_at', 'sent_at', 'updated_at'];
+const COLS = ['job_id', 'slug', 'mailbox', 'sender', 'draft_id', 'message_id', 'state', 'hash', 'content', 'story_by', 'told', 'error', 'alarmed', 'count', 'created_at', 'sent_at', 'updated_at', 'sent_when', 'update_draft_id', 'update_message_id', 'update_hash'];
 async function writePressRow(DB, row) {
   const r = { ...row, updated_at: new Date().toISOString() };
   await DB.prepare(`INSERT OR REPLACE INTO reveal_press (${COLS.join(', ')}) VALUES (${COLS.map(() => '?').join(', ')})`)
@@ -514,19 +550,19 @@ const when = (f) => {
 };
 
 /** The email to the sender → { subject, html, text } */
-export function pressNote(kind, { name, f = {}, count = 0, reason = '', link = '', sent = false }) {
+export function pressNote(kind, { name, f = {}, count = 0, reason = '', link = '', sent = false, hasUpdateDraft = false }) {
   const t = {
     drafted: { subject: `${name}’s press release is in your Gmail drafts`, intro: `JobTread confirmed ${name}’s reveal, so the site drafted the press release in your Gmail${count ? `, with the ${count} people on the press list in Bcc` : ''}. Read it over, make any changes right in the draft, and send it from Gmail when you’re ready.` },
     early: { subject: `${name}’s press release is in your Gmail drafts`, intro: `Someone drafted ${name}’s press release from the admin before JobTread confirmed the reveal, so the time says “to be confirmed”. Hold it until JobTread confirms: the draft fills in the time by itself, as long as it hasn’t been changed in Gmail.` },
     updated: { subject: `${name}’s press release has the new details`, intro: `JobTread changed ${name}’s reveal. The draft in your Gmail had no changes of yours, so the site brought it up to date. It now says:` },
     edited: { subject: `${name}’s reveal changed: please update your press release`, intro: `JobTread changed ${name}’s reveal. You’ve edited the draft in Gmail, so the site left it as you made it. Please change it to match this before you send it:` },
-    'after-send': { subject: `${name}’s reveal changed after the press release went out`, intro: `JobTread changed ${name}’s reveal after the press release was sent. Please send the press a short update with the new details:` },
+    'after-send': { subject: `${name}’s reveal changed after the press release went out`, intro: hasUpdateDraft ? `JobTread changed ${name}’s reveal after the press release was sent. A short media update is drafted in your Gmail (with the press list in Bcc): look it over and send it from Gmail.` : `JobTread changed ${name}’s reveal after the press release was sent. Please send the press a short update with the new details:` },
     held: { subject: `Please hold ${name}’s press release`, intro: sent ? `JobTread says ${name}’s reveal may be off (${reason}), and the press release already went out. If the reveal is off, please let the press know.` : `JobTread says ${name}’s reveal may be off (${reason}). Please don’t send the draft in your Gmail until that’s sorted out.` },
     'back-on': { subject: `${name}’s reveal is back on`, intro: sent ? `JobTread says ${name}’s reveal is back on, and the press release already went out. If you told the press it was off, send them the details below.` : `JobTread says ${name}’s reveal is back on. The press release in your Gmail drafts is ready to look over and send. It says:` },
   }[kind];
   const rows = kind === 'held' ? [['JobTread says', reason]] : [['When', when(f)], ['Where', cleanAddress(f.address) || 'No address in JobTread yet'], ['Notes', f.details || null]];
   const bodyHtml = factRows(rows.map(([k, v]) => [k, v ? escMail(v).replace(/\n/g, '<br>') : null]))
-    + (link ? `<div style="margin:18px 0 6px;">${button(sent ? 'Open it in Gmail' : 'Open the draft in Gmail', link)}</div>` : '')
+    + (link ? `<div style="margin:18px 0 6px;">${button(hasUpdateDraft ? 'Open the update draft in Gmail' : (sent ? 'Open it in Gmail' : 'Open the draft in Gmail'), link)}</div>` : '')
     + `<p class="muted" style="margin:14px 0 0;font-size:13px;line-height:1.55;">The press list and the words every press release carries are in the admin, under Reveals → Invites → Press release.</p>`;
   const html = emailShell({ preheader: t.intro, eyebrow: 'Press release', heading: t.subject, intro: escMail(t.intro), bodyHtml, footerHtml: `Sent by the website when JobTread changes a reveal. <a href="${escMail(ADMIN_URL)}" style="color:inherit;">Reveals in the admin</a>` });
   const text = [t.subject, '', t.intro, '', ...rows.filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`), ...(link ? ['', `Gmail: ${link}`] : [])].join('\n');
@@ -611,10 +647,49 @@ export async function syncPressRelease(env, { jobId, plan = null, hold = null, w
           if (toldAbout !== `held:${hold}`) await told('held', { reason: hold, sent: true, link });
           return { press: 'held', state: 'sent' };
         }
-        // JobTread changed it after it went out: she's told once, to send the press an update. Facts she'd already been
-        // told of (an edited draft's note) went out with it, so they're no news.
+        // JobTread changed it after it went out: she's told once, to send the press an update. On a significant
+        // date/time move (new day or >= 2h same-day), also draft a short media update in her Gmail with Bcc.
         if (toldAbout.startsWith('held:')) await told('back-on', { sent: true, link });
-        else if (hash !== row.hash && toldHash !== hash) await told('after-send', { sent: true, link });
+        else if (hash !== row.hash && toldHash !== hash) {
+          let updLink = link;
+          let hasUpdateDraft = false;
+          let wasWhen = null;
+          try { wasWhen = row.sent_when ? JSON.parse(row.sent_when) : null; } catch { wasWhen = null; }
+          if (significantWhenChange(wasWhen, f)) {
+            try {
+              const uHash = await sha([wasWhen.date, wasWhen.start, f.date, f.start, cleanAddress(f.address)]);
+              if (row.update_draft_id && row.update_message_id && row.update_hash === uHash) {
+                updLink = gmailLink(row.sender || sender.email, { messageId: row.update_message_id, sent: false });
+                hasUpdateDraft = true;
+              } else {
+                const gmailSays = await sendAsOf(token, row.sender || sender.email, fetchImpl);
+                const org = await orgBits(DB);
+                const senderName = gmailSays.name || sender.name || row.sender || sender.email;
+                const contact = { name: settings.contactName || senderName, title: settings.contactTitle, email: row.sender || sender.email, phone: settings.contactPhone || org.phone };
+                const mail = pressUpdateEmail({ name, was: wasWhen, f, settings, contact, signature: gmailSays.signature });
+                const raw = pressMime({ from: { email: row.sender || sender.email, name: senderName }, bcc: settings.list, ...mail });
+                let drafted = null;
+                if (row.update_draft_id) {
+                  const prevUpd = await gmail(token, `/drafts/${encodeURIComponent(row.update_draft_id)}?format=minimal`, { fetchImpl });
+                  if (prevUpd?.message?.id && prevUpd.message.id === row.update_message_id) {
+                    const put = await gmail(token, `/drafts/${encodeURIComponent(row.update_draft_id)}`, { method: 'PUT', body: { id: row.update_draft_id, message: { raw } }, fetchImpl });
+                    if (put?.message?.id) drafted = { id: row.update_draft_id, messageId: put.message.id };
+                  }
+                }
+                if (!drafted) {
+                  const made = await gmail(token, '/drafts', { method: 'POST', body: { message: { raw } }, fetchImpl });
+                  if (made?.id && made?.message?.id) drafted = { id: made.id, messageId: made.message.id };
+                }
+                if (drafted) {
+                  await ok({ update_draft_id: drafted.id, update_message_id: drafted.messageId, update_hash: uHash });
+                  updLink = gmailLink(row.sender || sender.email, { messageId: drafted.messageId, sent: false });
+                  hasUpdateDraft = true;
+                }
+              }
+            } catch { /* fall back to standard after-send alert */ }
+          }
+          await told('after-send', { sent: !hasUpdateDraft, link: updLink, hasUpdateDraft });
+        }
         return { press: 'sent', sentAt: row.sent_at, count: row.count };
       } else if (seen.look === 'edited') {
         await ok({ state: 'edited' });
@@ -641,7 +716,7 @@ export async function syncPressRelease(env, { jobId, plan = null, hold = null, w
           const raw = pressMime({ from: { email: built.sender.email, name: built.sender.name }, bcc: built.bcc, ...built.mail });
           const put = await gmail(token, `/drafts/${encodeURIComponent(row.draft_id)}`, { method: 'PUT', body: { id: row.draft_id, message: { raw } }, fetchImpl });
           if (!put?.message?.id) return fail('Gmail didn’t take the updated draft.');
-          await ok({ state: 'draft', message_id: put.message.id, content, hash, story_by: built.storyBy, count: built.count });
+          await ok({ state: 'draft', message_id: put.message.id, content, hash, story_by: built.storyBy, count: built.count, sent_when: JSON.stringify({ date: f.date, start: f.start }) });
           result = 'updated';
         } else if (row.error) await ok({});
         // She hears when what it says changed (never for a press list or wording change), or that it's back on
@@ -656,7 +731,7 @@ export async function syncPressRelease(env, { jobId, plan = null, hold = null, w
     const built = await buildRelease(env, { who, f, room, child, settings, token, fetchImpl });
     if (built.error) return fail(built.error);
     const content = await sha([built.mail.subject, built.mail.html, built.bcc.map((p) => p.email)]);
-    const base = { job_id: jobId, slug: who.slug, mailbox: built.sender.account, sender: built.sender.email, hash, content, story_by: built.storyBy, told: null, error: null, alarmed: null, count: built.count, created_at: new Date().toISOString(), sent_at: null };
+    const base = { job_id: jobId, slug: who.slug, mailbox: built.sender.account, sender: built.sender.email, hash, content, story_by: built.storyBy, told: null, error: null, alarmed: null, count: built.count, created_at: new Date().toISOString(), sent_at: null, sent_when: JSON.stringify({ date: f.date, start: f.start }) };
     // One already in her drafts with this subject (Gmail took one whose answer never came back, or she started one
     // herself): never a second. It's taken as hers, so the site never rewrites it, and she hears of any change.
     if (!early) {

@@ -18,6 +18,7 @@
  */
 
 import { publicPayload, adminAction, runTick } from './_broadcast.js';
+import { moveRevealTime } from './_reveal-delay.js';
 import { textRepliesStatus, connectTextReplies } from './_broadcast-notify.js';
 import { logAudit } from './_audit.js';
 
@@ -44,6 +45,14 @@ export async function onRequestPost(context) {
     if (connect && r.ok) await logAudit(env.DB, { userEmail, action: 'updated', entityType: 'live-status', entitySlug: 'text-replies', entityName: `Text replies sent to ${r.url || 'the site'}`, gitStatus: 'ok' });
     const { ok, status, ...rest } = r;
     return Response.json({ success: ok, ...rest }, { status: ok ? 200 : (status || 502) });
+  }
+  if (body.action === 'moveTime') {
+    try {
+      const r = await moveRevealTime(env, body, userEmail, { waitUntil: (p) => context.waitUntil(p) });
+      return Response.json(r, { status: r.success ? 200 : (r.status || 400) });
+    } catch (err) {
+      return Response.json({ success: false, error: err.message }, { status: 500 });
+    }
   }
   try {
     const r = await adminAction(env, body.action, body, userEmail);

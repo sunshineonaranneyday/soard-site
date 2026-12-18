@@ -632,7 +632,7 @@ function whenPanel(day, time) {
 }
 
 /**
- * kind: 'scheduled' | 'moved' | 'day' | 'hour' | 'live' | 'replay'
+ * kind: 'scheduled' | 'moved' | 'time-update' | 'day' | 'hour' | 'live' | 'replay'
  * list: true for sends from Kit, which carry Kit's own unsubscribe link.
  *       Alone, it's for the newsletter list: list footer copy instead of "you
  *       asked for reminders", and no promise of notes they didn't ask for.
@@ -640,19 +640,25 @@ function whenPanel(day, time) {
  *       asked" in the footer, and what comes next.
  * Fill it from reminderArgs (_broadcast.js), so a test can't differ from the real thing.
  */
-export function reminderEmail({ kind, kidName, kidSlug = null, scheduledAt, liveUrl, replayUrl, image, unsubscribeUrl, tz, hours = [24, 1], signUpOpen = true, list = false, asked = false, site = SITE_ORIGIN, now = Date.now() }) {
+export function reminderEmail({ kind, kidName, kidSlug = null, scheduledAt, movedFrom = null, delayNote = null, liveUrl, replayUrl, image, unsubscribeUrl, tz, hours = [24, 1], signUpOpen = true, list = false, asked = false, site = SITE_ORIGIN, now = Date.now() }) {
   const name = kidName ? curly(kidName) : '';
   // With no kid named: "the next" until it starts, then "the", because it isn't next any more
   const over = kind === 'live' || kind === 'replay';
   const who = name ? `${name}’s` : over ? 'the' : 'the next';
   const Who = name ? `${name}’s` : over ? 'The' : 'The next';
   const { day, short, time } = whenParts(scheduledAt, tz);
+  const oldParts = movedFrom ? whenParts(movedFrom, tz) : null;
   const when = `${day} at ${time}`;
   // A countdown that goes up on the day itself sends its "day before" reminder the same day
   const today = isRevealToday(scheduledAt, tz, now);
   const cal = kidSlug ? calendarLinks(kidSlug, site, { watch: true }) : null;
   const left = scheduledAt ? Date.parse(scheduledAt) - now : Infinity;
   const ahead = list && !asked ? (signUpOpen ? 'Want a reminder before it starts? Sign up on the reveal page.' : '') : nextNote(hours, left);
+  const noteLine = String(delayNote || '').trim();
+  const timeUpdateIntro = [
+    oldParts?.time ? `${Who} reveal moved from ${oldParts.time} to ${time}.` : `${Who} reveal has a new start time today: ${time}.`,
+    noteLine,
+  ].filter(Boolean).join(' ');
   const map = {
     scheduled: {
       subject: `Save the date: ${who} room reveal`,
@@ -669,10 +675,20 @@ export function reminderEmail({ kind, kidName, kidSlug = null, scheduledAt, live
       preheader: `We now go live ${when}.`,
       eyebrow: `New date · ${short}`,
       heading: `${Who} reveal has a new date`,
-      intro: 'The reveal moved. Here’s the new day and time.',
+      intro: [noteLine || 'The reveal moved. Here’s the new day and time.'].join(' '),
       showWhen: true, calendar: 'Save the new date', calendarFirst: true, signed: true,
       note: `Already saved the old date? Delete that one from your calendar. ${ahead}`.trim(),
       cta: 'See the reveal page', ctaUrl: liveUrl,
+    },
+    'time-update': {
+      subject: `Time update: ${who} reveal is now at ${time}`,
+      preheader: `We now go live at ${time}.`,
+      eyebrow: `Time update · ${today ? 'Today' : short}`,
+      heading: `We now go live at ${time.replace(/ /g, '\u00A0')}`,
+      intro: timeUpdateIntro,
+      showWhen: true,
+      note: 'The page turns into the live video the moment we start. We’ll also email you when we go live.',
+      cta: 'Open the reveal page', ctaUrl: liveUrl,
     },
     day: {
       subject: `${today ? 'Today' : 'Tomorrow'}: ${who} room reveal, live`,
@@ -743,12 +759,15 @@ export function reminderEmail({ kind, kidName, kidSlug = null, scheduledAt, live
   return { subject: t.subject, preheader: t.preheader, html, text };
 }
 
-export function reminderPush({ kind, kidName, scheduledAt, tz, liveUrl, replayUrl, image }) {
+export function reminderPush({ kind, kidName, scheduledAt, movedFrom = null, tz, liveUrl, replayUrl, image }) {
   const who = kidName ? `${kidName}'s` : 'the next';
   const today = isRevealToday(scheduledAt, tz);
+  const { time } = whenParts(scheduledAt, tz);
+  const oldTime = movedFrom ? whenParts(movedFrom, tz).time : '';
   const map = {
     scheduled: { title: 'Reveal scheduled', body: `${who} room reveal has a date. Tap for details.`, url: liveUrl },
     moved: { title: 'New reveal date', body: `${who} room reveal moved. Tap for the new time.`, url: liveUrl },
+    'time-update': { title: 'Reveal time update', body: oldTime ? `${who} reveal is now at ${time} (was ${oldTime}).` : `${who} reveal is now at ${time}.`, url: liveUrl },
     day: today
       ? { title: 'Today is reveal day', body: `${who} reveal streams live today.`, url: liveUrl }
       : { title: 'Tomorrow is reveal day', body: `${who} reveal streams live tomorrow.`, url: liveUrl },

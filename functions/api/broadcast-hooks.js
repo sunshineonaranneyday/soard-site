@@ -19,7 +19,7 @@ import { runTick, verifyHubNonce, publishToHub, publicPayload, readState, readCo
 import { clientIp } from './_secure.js';
 import { maybeRefreshRevealStats } from './_reveal-stats.js';
 import { maybeNudge } from './_reveal-nudges.js';
-import { maybeSweep, maybeCheckGuests, readConfig as readInviteConfig } from './_reveal-invites.js';
+import { maybeSweep, maybeCheckGuests, runOwedWakes, readConfig as readInviteConfig } from './_reveal-invites.js';
 import { maybeCheckDemos } from './_demo-invites.js';
 import { maybeRunRevealDesigns } from './_reveal-design-auto.js';
 import { syncBroadcastSchedule } from './_broadcast-schedule.js';
@@ -145,10 +145,11 @@ export async function onRequestPost(context) {
     const inReveal = onAirOrSlow || livePhase === 'armed';
     // Reveal stats always run (hearts + live viewer samples while live or on replay)
     context.waitUntil(maybeRefreshRevealStats(env, { readState, hubStatus: () => hubStatus(env) }));
-    // Keep reveal sign-ups and JobTread schedule checks alive during armed (30 min pre-show), pausing only while on air
+    // Keep reveal sign-ups, owed calendar wake-ups, and JobTread schedule checks alive during armed (30 min pre-show), pausing only while on air
     if (!onAirOrSlow) {
       context.waitUntil(readConfig(env.DB).then((config) => syncSignups(env, { alert: (o) => alertAdmins(env, config, o) })).catch(() => {}));
       context.waitUntil(syncBroadcastSchedule(env));
+      context.waitUntil(runOwedWakes(env));
     }
     if (!inReveal) {
       context.waitUntil(maybeNudge(env));

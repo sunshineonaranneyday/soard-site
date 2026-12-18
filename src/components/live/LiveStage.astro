@@ -110,7 +110,7 @@ const ICON = {
 
   <!-- Before the reveal, in the Theater: when it goes live, under the photo in the video's place, never on it (Peter, Nov
        20 2026: "why not go ahead and show the theater mode"; live-stage.ts StageView.waiting) -->
-  <p class="stage__when" data-s="when" hidden><span class="stage__when-k">Watch it live, right here</span><span class="stage__when-t"><span data-s="when-when"></span> <span class="stage__when-in" data-s="when-sub"></span></span></p>
+  <p class="stage__when" data-s="when" hidden><span class="stage__when-k">Watch it live, right here</span><span class="stage__when-t"><span data-s="when-when"></span> <span class="stage__when-in" data-s="when-sub"></span></span><span class="stage__when-upd" data-s="when-upd" hidden></span></p>
 
   <!-- During the reveal on a computer: "Live" and the number watching, under the picture, as a phone's bar has them
        (Peter, Nov 21 2026: "why doesnt desktop show live viewer count like mobile and ipad?", then "yes, put it under
@@ -253,7 +253,7 @@ const ICON = {
   @media (min-width: 1101px), (min-width: 961px) and (max-height: 1199px), (min-width: 560px) and (min-aspect-ratio: 7/4) and (max-height: 540px) {
     .stage[data-party][data-orientation='portrait'][data-rail][data-mode='upcoming']:not([data-fullscreen]) {
       --below: calc(var(--line, 48px) + var(--under, 0px));
-      grid-template-rows: auto var(--line, 48px) auto;
+      grid-template-rows: auto minmax(var(--line, 48px), auto) auto;
       grid-template-areas: '. screen . bar .' '. . . . .' 'under under under under under';
     }
     .stage[data-party][data-orientation='portrait'][data-rail][data-mode='upcoming']:not([data-fullscreen]) .stage__when:not([hidden]) { grid-area: auto; grid-row: 2; grid-column: 2; padding-top: 0; }
@@ -279,6 +279,11 @@ const ICON = {
   .stage__when-in { color: var(--c-text-muted); }
   .stage__when-in::before { content: '· '; }
   .stage__when-in:empty { display: none; }
+  .stage__when-upd {
+    display: inline-block; margin-top: 4px; padding: 3px 11px; border-radius: 100px;
+    background: var(--c-yellow-soft); color: var(--c-dark); font-size: 12.5px; font-weight: 600; line-height: 1.35;
+  }
+  .stage__when-upd[hidden], .stage__when-upd:empty { display: none; }
   /* (a narrow picture, a small phone's: the time alone) */
   @container (max-width: 250px) { .stage__when-k { display: none; } }
   .stage__badge-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--c-yellow); }
