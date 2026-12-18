@@ -987,10 +987,19 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
       hero.setAttribute('data-msgs-open', '');
       // (once the card is laid out in its column: before, the box can't take the keyboard)
       requestAnimationFrame(() => {
+        const wall = hero.querySelector<HTMLElement>('.hero-party [data-msgs="wall"]');
+        if (wall && getComputedStyle(wall).flexDirection === 'column-reverse') wall.scrollTop = 0;
+        const nameField = hero.querySelector<HTMLInputElement>('.hero-party input[name="name"]');
         const box = hero.querySelector<HTMLTextAreaElement>('.hero-party textarea[name="body"]');
         const any = !!hero.querySelector('.hero-party [data-msgs="list"] > *');
-        if ((write || !any) && box && box.getClientRects().length) box.focus({ preventScroll: true });
-        else hero.querySelector<HTMLElement>('.hero-party [data-msgs="close"]')?.focus({ preventScroll: true });
+        if ((write || !any) && box && box.getClientRects().length) {
+          // If no first name is saved yet, focus the name field first so typing Name -> Enter -> Message -> Enter
+          // works cleanly without an "Add your first name." bounce
+          if (nameField && !nameField.value.trim() && nameField.getClientRects().length) nameField.focus({ preventScroll: true });
+          else box.focus({ preventScroll: true });
+        } else {
+          hero.querySelector<HTMLElement>('.hero-party [data-msgs="close"]')?.focus({ preventScroll: true });
+        }
       });
     };
     const closeMsgs = () => {
@@ -1004,7 +1013,7 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
       const t = e.target as Element;
       if (t.closest?.('.hero-party [data-msgs="close"]')) { e.preventDefault(); closeMsgs(); return; }
       if (!compactMsgs()) return;
-      const write = !!t.closest?.('.hero-party [data-msgs="write"]');
+      const write = !!t.closest?.('.hero-party :is([data-msgs="write"], [data-msgs="empty"])');
       if (!write && !t.closest?.('.hero-party :is([data-msgs="latest"], [data-msgs="all"], [data-msgs="list"] .msg)')) return;
       e.preventDefault();
       e.stopPropagation();
@@ -1206,7 +1215,10 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
       closeSponsors();
     };
     stageEl.addEventListener('click', onPinnedVideoTap, true);
-    const onTheaterWide = () => { if (theaterWide.matches) closeSponsors(); };
+    const onTheaterWide = () => {
+      if (theaterWide.matches) closeSponsors();
+      else hero.removeAttribute('data-msgs-open');
+    };
     theaterWide.addEventListener?.('change', onTheaterWide);
 
     if (band) spotlight = partnerSpotlight(band, sponsorsEl, { onOpen: openSponsors });
@@ -1612,7 +1624,7 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
         waiting: waiting ? watchWords({ view: 'upcoming', scheduledAt: s.scheduledAt || null, movedFrom: s.movedFrom || null, delayNote: s.delayNote || null, pageKid, upcoming }) : null,
       });
       messages?.update({ active: forThisKid && !!s.id && view !== 'idle', broadcastId: s.id, kidName: s.kidName, party, archive });
-      if (!party) { give?.close(); closeSponsors(); }
+      if (!party) { give?.close(); closeSponsors(); hero.removeAttribute('data-msgs-open'); }
 
       // The reminder block, by the rules the server drew it with (remindParts, remindWords: live-hero-text.ts)
       const parts = remindParts({
@@ -1990,7 +2002,12 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
         return;
       }
       if (innerWidth !== heldW) { const h = fullH.get(innerWidth); if (h) holdAt(h, fullSab.get(innerWidth)); else letGo(); }
-      requestAnimationFrame(() => (document.activeElement as HTMLElement | null)?.scrollIntoView?.({ block: 'nearest' }));
+      requestAnimationFrame(() => {
+        const active = document.activeElement as HTMLElement | null;
+        const fixedCompose = active?.closest<HTMLElement>('[data-msgs="compose"]');
+        if (fixedCompose && getComputedStyle(fixedCompose).position === 'fixed') return;
+        active?.scrollIntoView?.({ block: 'nearest' });
+      });
     };
     const onFsDone = () => { if (!inFs()) { noteFull(); rest(); } };
     document.addEventListener('focusin', onFocusIn);
