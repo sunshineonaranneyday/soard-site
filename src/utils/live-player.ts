@@ -235,7 +235,9 @@ export function livePace(realtime = false): LivePace {
     rebuildTo: delay - 1,
     catchUpAbove: delay + 3,
     catchUpTo: delay + 1,
-    resume: delay - 2,
+    // Resume after a hold once 3 pieces (6 s) are ahead, then rebuild() gently grows the 20 s cushion back at 0.97x
+    // (Peter, Dec 18 2026: waiting a full 18 s turned a brief viewer dip on iPhone into a 30 s Reconnecting dropout)
+    resume: realtime ? 4 : 6,
     firstStart: delay + 2,
     fromStart: delay + (realtime ? 4 : 30),
   };
@@ -313,6 +315,8 @@ interface FeedLook {
   go: { src: string; video: string | null; startAt: number } | null;
   /** The recording on is closed (and, for this viewer, played to its end or never watched) */
   closed: boolean;
+  /** When reading a DVR recording's playlist, its current length in seconds */
+  span?: number;
 }
 
 export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle {
@@ -365,6 +369,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
   let laterTrouble: number[] = [];
   let nativeOnly = false;
   let managedTimer: ReturnType<typeof setTimeout> | undefined;
+  let syncManaged: (() => void) | null = null;
   let lastFeedChoice: { src: string; video: string | null; startAt: number; at: number } | null = null;
   let mediaFallbackRestarts = 0;
   // (straight to it, keeping "connecting" or "reconnecting" on screen: nothing is wrong with the camera;
@@ -417,6 +422,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
   const setForMore = (on: boolean) => { if (forMore !== on) { forMore = on; opts.onWaitingForMore?.(on); } };
   let holdTimer: ReturnType<typeof setInterval> | undefined;
   let holdLooks = 0;
+  let holdStaleLooks = 0;
   let heldSince = 0;
   let returnTo: number | null = null; // live, Safari's own player: the second to go back to once it can (a move back undone)
   let fresh = true; // live: a start's first placing of the picture is the engine's to make (hls.js puts it on its start piece)
@@ -451,13 +457,15 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     else if (notMineSince != null) { notMine += now - notMineSince; notMineSince = null; }
   };
   const waitedSoFar = () => (playableAt == null ? null : Math.max(0, Date.now() - playableAt - notMine - (notMineSince != null ? Date.now() - notMineSince : 0)));
-  document.addEventListener('visibilitychange', noteWait);
+  const onVisibility = () => { noteWait(); syncManaged?.(); };
+  document.addEventListener('visibilitychange', onVisibility);
   const health: PlayerHealth = { startBehind: null, holds: 0, heldMs: 0, refused: 0, restarts: 0, engine: null, firstMs: null, waitedMs: null, fallbacks: 0, errors: 0 };
 
   const set = (s: PlayerStatus) => {
     if (s === status || dead) return;
     status = s;
     noteWait();
+    syncManaged?.();
     opts.onStatus?.(s);
   };
 
@@ -548,6 +556,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     clearTimeout(stallTimer);
     clearTimeout(nativeTimer);
     clearTimeout(managedTimer);
+    syncManaged = null;
     clearFsTimers();
     fsResumeUntil = 0;
     clearInterval(nativeEdgeTimer);
@@ -632,9 +641,9 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     const timer = setTimeout(() => stop.abort(), FEED_CHECK_MS);
     const media = (u: string) => readMedia(u, stop.signal);
     const reach = (rec: string) => reachOf(rec, stop.signal);
-    const play = (rec: string | null, startAt: number): FeedLook => {
+    const play = (rec: string | null, startAt: number, span?: number): FeedLook => {
       lookFails = 0;
-      return { go: { src: rec ? urls.dvr(rec) : urls.hls, video: rec, startAt }, closed: false };
+      return { go: { src: rec ? urls.dvr(rec) : urls.hls, video: rec, startAt }, closed: false, ...(span != null ? { span } : {}) };
     };
     // Stream not answering as it should (an error, no answer in FEED_CHECK_MS, no DVR playlist): look again in a few
     // seconds, and only after LOOK_FAILS_MAX looks in a row play the plain live playlist (no going back, and a start-
@@ -684,8 +693,8 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
       const span = await reach(rec);
       if (!span) return unsure();
       if (seen && seen.video === rec) {
-        if (span.total >= seen.pos + need) return play(rec, seen.pos);
-        if (span.ended && span.total > seen.pos + RESUME_NEW_S) return play(rec, seen.pos);
+        if (span.total >= seen.pos + need) return play(rec, seen.pos, span.total);
+        if (span.ended && span.total > seen.pos + RESUME_NEW_S) return play(rec, seen.pos, span.total);
         return { go: null, closed: span.ended };
       }
       if (span.ended) return { go: null, closed: true }; // a closed recording is never played as live
@@ -695,10 +704,10 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
       // one plays from its first second if it's short (nothing was filmed between)
       if (seen) {
         if (span.total < need) return { go: null, closed: false };
-        return play(rec, span.total <= pace.fromStart ? 0 : Math.max(0, span.total - pace.delay));
+        return play(rec, span.total <= pace.fromStart ? 0 : Math.max(0, span.total - pace.delay), span.total);
       }
       if (span.total < pace.firstStart) return { go: null, closed: false };
-      return play(rec, Math.max(0, span.total - pace.delay));
+      return play(rec, Math.max(0, span.total - pace.delay), span.total);
     } catch {
       return unsure();
     } finally {
@@ -757,7 +766,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     const watchNative = () => {
       nativeTimer = setTimeout(() => {
         if (dead || video.readyState >= 2) return;
-        if (status === 'blocked') watchNative(); else restart();
+        if (othersWait()) watchNative(); else restart();
       }, NATIVE_START_MS);
     };
     watchNative();
@@ -840,14 +849,40 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     hls = h;
     let parsed = false;
     let mediaRecoveries = 0;
+    let managedPaused = false;
     const watchStart = () => {
       clearTimeout(managedTimer);
+      managedTimer = undefined;
+      if (dead || hls !== h || everPlayed || video.readyState >= 2) { syncManaged = null; return; }
+      // Waiting on a tap (Low Power Mode) or a backgrounded tab (iOS suspends decode while hidden):
+      // pause the fallback clock until the tab is visible and unblocked again
+      if (othersWait()) { managedPaused = true; return; }
+      managedPaused = false;
       managedTimer = setTimeout(() => {
-        if (dead || hls !== h || everPlayed || video.readyState >= 2) return;
-        if (status === 'blocked') watchStart(); // waiting on a tap, not on the player
-        else toSafari();
+        managedTimer = undefined;
+        if (dead || hls !== h || everPlayed || video.readyState >= 2) { syncManaged = null; return; }
+        if (othersWait()) { managedPaused = true; return; }
+        syncManaged = null;
+        toSafari();
       }, MANAGED_START_MS);
     };
+    if (managedOnly && !everPlayed) {
+      syncManaged = () => {
+        if (dead || hls !== h || everPlayed || video.readyState >= 2) {
+          clearTimeout(managedTimer);
+          managedTimer = undefined;
+          syncManaged = null;
+          return;
+        }
+        if (othersWait()) {
+          clearTimeout(managedTimer);
+          managedTimer = undefined;
+          managedPaused = true;
+        } else if (managedPaused) {
+          watchStart();
+        }
+      };
+    }
     h.on(Hls.Events.MANIFEST_PARSED, () => {
       parsed = true;
       if (live) tryPlay();
@@ -1298,10 +1333,11 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     holding = true;
     setForMore(true);
     holdLooks = 0;
+    holdStaleLooks = 0;
     health.holds++;
     heldSince = Date.now();
     furthest = Math.max(furthest, pictureAt());
-    if (seen && seen.video === playingVideo) seen = { ...seen, pos: Math.max(seen.pos, pictureAt()) };
+    if (playingVideo) seen = { video: playingVideo, pos: Math.max(seen?.video === playingVideo ? seen.pos : 0, pictureAt()) };
     clearTimeout(stallTimer);
     set('reconnecting');
     ownPause = !video.paused; // (a 'pause' comes only if it was playing)
@@ -1313,6 +1349,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
   function unhold() {
     if (holding) health.heldMs += Date.now() - heldSince;
     holding = false;
+    holdStaleLooks = 0;
     returnTo = null;
     clearInterval(holdTimer);
   }
@@ -1331,7 +1368,12 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     }
     const edge = newestSecond();
     const resume = lowLatency ? LOW_LATENCY.resume : pace.resume;
-    if (!fresh && returnTo == null && edge != null && edge - video.currentTime >= resume) { unhold(); tryPlay(); return; }
+    if (!fresh && returnTo == null && edge != null && edge - video.currentTime >= resume) {
+      if (hls && !engineStopped) hls.resumeBuffering?.();
+      unhold();
+      tryPlay();
+      return;
+    }
     const details = hls?.latestLevelDetails;
     if (details && !details.live && (edge == null || edge - video.currentTime < 0.25)) { endHere(); return; }
     // (closed with more past the held frame: the last seconds, which Stream's playlist leaves out until it closes the
@@ -1349,9 +1391,13 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
     looking = true;
     const look = await lookAtFeed().finally(() => { looking = false; });
     if (!holding || dead || pending) return;
-    // (staff's real-time view, the same recording still on and hls.js still reading its low-latency playlist: it plays
-    // on from the held frame by itself when the phone sends more, above; a start-over would only lose the frame)
-    if (look.go && lowLatency && look.go.video === playingVideo && hls && !engineStopped) return;
+    // (same recording still on and hls.js still reading its playlist: let hls.js resume in place from the held frame
+    // instead of tearing down and restarting, unless hls.js has fallen behind the feed or missed two checks in a row)
+    if (look.go && look.go.video === playingVideo && hls && !engineStopped) {
+      if (lowLatency) return;
+      const curEdge = newestSecond();
+      if (curEdge != null && look.span != null && look.span - curEdge <= 4 && ++holdStaleLooks < 2) return;
+    }
     if (look.go) { unhold(); restart(0, look.go.video === playingVideo); } else if (look.closed) endHere();
   }
 
@@ -1482,7 +1528,7 @@ export function mountPlayer(container: HTMLElement, opts: Options): PlayerHandle
       clearInterval(dvrTimer);
       clearFsTimers();
       stopEngine();
-      document.removeEventListener('visibilitychange', noteWait);
+      document.removeEventListener('visibilitychange', onVisibility);
       document.removeEventListener('fullscreenchange', onDocFullscreen);
       if (session) for (const a of sessionActions) { try { session.setActionHandler(a, null); } catch { /* not offered here */ } }
       container.innerHTML = '';
