@@ -32,8 +32,9 @@ import { autoOn as ytAutoOn, readRecord as readYtRecord, liveFor as ytLiveFor } 
 import * as notify from './_broadcast-notify.js';
 import { probeFeed, deadSide, AUDIO } from './_stream-probe.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const SITE_ORIGIN = 'https://sunshineonaranneyday.com';
-export const ADMIN_URL = `${SITE_ORIGIN}/admin/#broadcast/control-room`;
+export const ADMIN_URL = `${ADMIN_ORIGIN}/#broadcast/control-room`;
 export const WATCH_INTERVAL_MS = 15 * 1000;
 const REHEARSAL_INTERVAL_MS = 20 * 1000;
 

@@ -70,6 +70,7 @@ import { syncPressRelease, childOf } from './_reveal-press.js';
 import { LEVEL_ROLES, TRADE_ROLE } from './_partner-roles.js';
 import { NOT_STAFF, readDown, PEOPLE_DOWN } from './_board-roles.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export const REVEAL_TASK_TYPE = '22NZSbkR5rZw';
 export const FIELD_STATUS = '22P52qfFub9b';
 export const FIELD_INVITE_DETAILS = '22PgGhdabNcJ';
@@ -176,7 +177,7 @@ export const BY_HAND = 'cancelled in Google Calendar';
 const NOT_STARTED = 'construction not started yet';
 /** The job's schedule in JobTread, opened on the Reveal task when we know it */
 export const scheduleUrl = (jobId, taskId) => `https://app.jobtread.com/jobs/${jobId}/schedule${taskId ? `?taskId=${taskId}` : ''}`;
-const ADMIN_URL = `${SITE}/admin/#broadcast`; // Reveals → Now, where each reveal's Retry is
+const ADMIN_URL = `${ADMIN_ORIGIN}/#broadcast`; // Reveals → Now, where each reveal's Retry is
 const CONFIG_KEY = 'reveal-invites';
 const TZ = 'America/New_York';
 // Problems email these people plus the organizer (and ALERT_EMAILS, Slack if set)

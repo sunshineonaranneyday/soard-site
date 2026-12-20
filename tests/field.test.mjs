@@ -314,7 +314,7 @@ test('through Claude: not connected gives the link; connected, a log opens the p
   assert.equal(r.log.was, 'created');
   assert.deepEqual(Object.keys(r.photoBox).sort(), ['backupUrl', 'date', 'jobId', 'jobName', 'jobUrl', 'logId', 'who']);
   assert.equal(r.photoBox.logId, r.log.id);
-  assert.equal(r.photoBox.backupUrl, `https://sunshineonaranneyday.com/admin/photos/?job=22PRvFGCAdMM&date=${r.log.date}`);
+  assert.equal(r.photoBox.backupUrl, `https://admin.sunshineonaranneyday.com/photos/?job=22PRvFGCAdMM&date=${r.log.date}`);
   const box = data(await callTool(env, 'add_photos', { job: 'Raish' }, ME));
   assert.equal(box.photoBox.jobName, 'Peter Raish (2026)');
   assert.equal(box.photoBox.logId, null);
@@ -470,9 +470,9 @@ test('admin: Connect JobTread goes to JobTread and comes back to the photo page;
   assert.equal(to.host, 'app.jobtread.com');
   const back = await callback.onRequestGet({ env, request: new Request(`https://sunshineonaranneyday.com/api/jobtread-callback?code=code-christian&state=${to.searchParams.get('state')}`) });
   assert.equal(back.status, 302);
-  assert.equal(back.headers.get('Location'), 'https://sunshineonaranneyday.com/admin/photos/?job=22PRvFGCAdMM&jobtread=connected');
+  assert.equal(back.headers.get('Location'), 'https://admin.sunshineonaranneyday.com/photos/?job=22PRvFGCAdMM&jobtread=connected');
   const cancelled = await callback.onRequestGet({ env, request: new Request('https://sunshineonaranneyday.com/api/jobtread-callback?error=access_denied') });
-  assert.equal(cancelled.headers.get('Location'), 'https://sunshineonaranneyday.com/admin/photos/?jobtread=declined');
+  assert.equal(cancelled.headers.get('Location'), 'https://admin.sunshineonaranneyday.com/photos/?jobtread=declined');
   const page = await (await fieldAdmin.onRequestGet(ctx('https://sunshineonaranneyday.com/api/field-admin?job=22PRvFGCAdMM&date=2026-11-12'))).json();
   assert.equal(page.job.name, 'Lizzie Francis (2026)');
   assert.equal(page.who, 'Christian Nielsen');
@@ -489,7 +489,7 @@ test('admin: Connect JobTread goes to JobTread and comes back to the photo page;
 
 test('the connect link opens behind the admin sign-in, never on an /api/ route a fresh phone browser can’t sign in to', () => {
   const u = new URL(CONNECT_URL);
-  assert.equal(u.origin, 'https://sunshineonaranneyday.com');
-  assert.equal(u.pathname, '/admin/photos/');
+  assert.equal(u.origin, 'https://admin.sunshineonaranneyday.com');
+  assert.equal(u.pathname, '/photos/');
   assert.equal(u.searchParams.get('connect'), '1');
 });

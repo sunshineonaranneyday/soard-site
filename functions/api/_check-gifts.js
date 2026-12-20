@@ -61,6 +61,7 @@ import { TZ } from './_reveals.js';
 import { zeffyPaymentUrl, zeffyContactUrl, ZEFFY_PAYMENTS } from '../../public/admin/zeffy-links.js';
 import { hasAccountDigits, payerKey, surelySameGiver, sameGiver, sameName, addressProblem, addressKey, addressLine, nameProblem, emailProblem, emailOf, TAG_DOMAIN, isTag } from '../../public/admin/checks-shared.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export { hasAccountDigits, payerKey, surelySameGiver, sameGiver, addressKey, TAG_DOMAIN };
 
 const KEY = 'check-gifts';
@@ -106,7 +107,7 @@ export const WRITE_TEST_EMAIL = 'peter+zeffy-write-test@soardcharity.com';
 /** The write test's address: made up, on a test contact that's removed straight after */
 const WRITE_TEST_ADDRESS = { line1: '1 Test Way', city: 'Roswell', state: 'GA', postal_code: '30075', country: 'US' };
 
-const CARDS_URL = `${SITE_ORIGIN}/admin/#donors/checks`;
+const CARDS_URL = `${ADMIN_ORIGIN}/#donors/checks`;
 
 /**
  * What a card asks the person to look at before sending, in the words the page and Slack use. A card with none of these is

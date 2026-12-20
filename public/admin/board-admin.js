@@ -18,6 +18,7 @@
  * Server: /api/board-admin. Rules: ./board-shared.js. Shared bits: ./board-ui.js.
  */
 
+import { adminPath } from './admin-origin.js';
 import { useState, useEffect, useRef, useMemo } from './vendor.js';
 import { ask, askToLeave } from './ask.js';
 import { viewerLink, sizeText } from './file-viewer.js';
@@ -161,7 +162,7 @@ export function BoardArea({ addToast = () => {}, setGlobalDirty = null }) {
             members: 'The goal and the makeover, what’s waiting on you, this month’s ask, and who’s on the Advisory Board.',
           }[route.tab]}</p>
         </div>
-        <div class="bd-actions"><a class="btn btn-ghost btn-sm" href="/admin/advisory/" target="_blank" rel="noopener">Open the advisory page</a></div>
+        <div class="bd-actions"><a class="btn btn-ghost btn-sm" href=${adminPath('/advisory/')} target="_blank" rel="noopener">Open the advisory page</a></div>
       </div>
       ${Advisory ? html`<${Advisory} tab=${route.tab} addToast=${addToast} onDirty=${(where) => markDirty(!!where, where)} />` : html`<div class="area-loading"><span class="spinner" /></div>`}
     </div>`;
@@ -1119,7 +1120,7 @@ function DocumentsTab({ ctx }) {
         const all = boardCount && !left.length;
         return html`<li class="bd-row" key=${d.id}>
           <div class="bd-row__main">
-            ${d.body ? html`<a class="bd-row__title" href=${`/admin/board/#/documents/${d.id}`} target="_blank" rel="noopener">${d.title}</a>`
+            ${d.body ? html`<a class="bd-row__title" href=${`${adminPath('/board/')}#/documents/${d.id}`} target="_blank" rel="noopener">${d.title}</a>`
               : d.file ? html`<a class="bd-row__title" ...${viewerLink(viewerFiles([d.file]), 0)}>${d.title}</a>` : html`<span class="bd-row__title">${d.title}</span>`}
             <div class="bd-row__meta">${[DOC_KINDS.find((k) => k.id === d.kind)?.label, d.note,
               d.body ? `Written here${d.wordsAt ? `, last changed ${dayOf(d.wordsAt)}` : ''}` : d.file ? `${fileTitle(d.file.name)} · ${sizeText(d.file.size).replace(' ', '\u00a0')}` : 'No words or file yet'].filter(Boolean).join(' · ')}${d.body && d.file ? html` · its ${formatWord(d.file)}: ${fileLink(d.file, fileTitle(d.file.name))}` : null}</div>

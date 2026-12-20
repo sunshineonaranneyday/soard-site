@@ -42,6 +42,7 @@ import { fieldValues } from './_jt-fields.js';
 // Addresses as people paste them, read the same way by the admin
 import { parseList, isEmail } from '../../public/admin/press-list-shared.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export { parseList };
 
 export const PRESS_KEY = 'reveal-press';
@@ -52,7 +53,7 @@ export const PRESS_LOGO = `${CF}/brand-logo-circle-tagline-display/w=360,q=90`;
 const PHOTO_SHOWN = 'w=640,q=82';
 const PHOTO_FULL = 'w=2400,q=85';
 const AI_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
-const ADMIN_URL = `${SITE_URL}/admin/#broadcast/invites`;
+const ADMIN_URL = `${ADMIN_ORIGIN}/#broadcast/invites`;
 const norm =(e) => String(e || '').trim().toLowerCase();
 
 // ─── Settings ───────────────────────────────────────────────────────
@@ -608,8 +609,8 @@ export async function syncPressRelease(env, { jobId, plan = null, hold = null, w
     if (again && alarmed !== error && alertTo.length && emailConfigured(env)) {
       const heading = `${name}’s press release couldn’t be drafted`;
       const intro = `${error} The site tries again each time JobTread changes the reveal, and every six hours.`;
-      const html = emailShell({ preheader: intro, eyebrow: 'Press release', heading, intro: escMail(intro), bodyHtml: `<div style="margin:18px 0 6px;">${button('Reveals in the admin', `${SITE_URL}/admin/#broadcast`)}</div>`, footerHtml: 'Sent by the website once per problem.' });
-      const out = await sendEmails(env, { to: alertTo, subject: `[SOARD] ${heading}`, html, text: `${heading}\n\n${intro}\n\n${SITE_URL}/admin/#broadcast`, tags: [{ name: 'category', value: 'press-release' }] }).catch(() => null);
+      const html = emailShell({ preheader: intro, eyebrow: 'Press release', heading, intro: escMail(intro), bodyHtml: `<div style="margin:18px 0 6px;">${button('Reveals in the admin', `${ADMIN_ORIGIN}/#broadcast`)}</div>`, footerHtml: 'Sent by the website once per problem.' });
+      const out = await sendEmails(env, { to: alertTo, subject: `[SOARD] ${heading}`, html, text: `${heading}\n\n${intro}\n\n${ADMIN_ORIGIN}/#broadcast`, tags: [{ name: 'category', value: 'press-release' }] }).catch(() => null);
       if ((out?.sent || 0) > 0) alarmed = error;
     }
     row = await writePressRow(DB, { ...base, error, alarmed });

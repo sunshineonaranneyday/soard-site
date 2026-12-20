@@ -31,6 +31,7 @@ import { logAudit, diffJson } from './_audit.js';
 import { slackPost } from './_broadcast-notify.js';
 import { slackCard } from './_slack-cards.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export const SYNC_USER = 'Event recap (automatic)';
 const CHECK_EVERY_MS = 15 * 60 * 1000;
 const DEPLOY_COOLDOWN_MS = 10 * 60 * 1000;
@@ -169,7 +170,7 @@ export function recapCard(ev, events, docs) {
       : `It’s over, so ${SITE}${path} now thanks everyone who came${sponsors ? ` and the ${sponsors} sponsors` : ''}. It says the photos are on the way.`,
     facts: [['Photos', photos ? String(photos) : 'None yet'], ['Sponsors', sponsors ? String(sponsors) : 'None listed']],
     fix: photos ? null : `When the photographer’s pictures come in, add them in ${where} (Events → ${String(ev.title || name).trim()}) and Publish. They show on the page first, then the sponsors.`,
-    buttons: [{ label: 'Open the page', url: `${SITE}${path}` }, { label: 'Open the admin', url: `${SITE}/admin/` }],
+    buttons: [{ label: 'Open the page', url: `${SITE}${path}` }, { label: 'Open the admin', url: `${ADMIN_ORIGIN}/` }],
     footer: 'Automatic · the site rebuilt itself the morning after the event',
   });
 }

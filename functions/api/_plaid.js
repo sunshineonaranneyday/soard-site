@@ -19,8 +19,9 @@
 import { slackIssue, slackResolved, SITE_ORIGIN } from './_broadcast-notify.js';
 import { slackCard } from './_slack-cards.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const HOSTS = { production: 'https://production.plaid.com', sandbox: 'https://sandbox.plaid.com' };
-export const SETTINGS_URL = `${SITE_ORIGIN}/admin/#settings`;
+export const SETTINGS_URL = `${ADMIN_ORIGIN}/#settings`;
 /** A bank's balances older than this show their date on the board page */
 export const STALE_MS = 36 * 60 * 60 * 1000;
 const READ_EVERY_MS = 6 * 60 * 60 * 1000;

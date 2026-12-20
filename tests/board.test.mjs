@@ -2551,10 +2551,13 @@ test('the date in the name Board gives the Word file keeps its dashes; no other 
 });
 
 test('a place inside a meeting has its own link too, the same way through the sign-in', async () => {
-  const { readFileSync } = await import('node:fs');
-  const rules = readFileSync(new URL('../public/_redirects', import.meta.url), 'utf8');
-  assert.match(rules, /^\/board\/:id\/report\/:item\s+\/admin\/board\/\?meeting=:id&at=report\/:item\s+302$/m);
-  assert.match(rules, /^\/board\/:id\/review\s+\/admin\/board\/\?meeting=:id&at=review\s+302$/m);
+  const { onRequest: boardRoute } = await import('../functions/board/[[path]].js');
+  const r1 = await boardRoute({ request: new Request('https://sunshineonaranneyday.com/board/m_next00001/report/i_abc'), env: {} });
+  assert.equal(r1.status, 302);
+  assert.equal(r1.headers.get('location'), 'https://admin.sunshineonaranneyday.com/board/?meeting=m_next00001&at=report/i_abc');
+  const r2 = await boardRoute({ request: new Request('https://sunshineonaranneyday.com/board/m_next00001/review'), env: {} });
+  assert.equal(r2.status, 302);
+  assert.equal(r2.headers.get('location'), 'https://admin.sunshineonaranneyday.com/board/?meeting=m_next00001&at=review');
   const m = { id: 'm_next00001', date: '2027-04-08', title: 'Q2 2027 Board Meeting', sections: [], files: [] };
   const mail = packetEmail(m, { reports: [{ title: 'Financial', url: 'https://example.com/board/m_next00001/report/i_abc', written: false }] });
   assert.match(mail.html, /\/board\/m_next00001\/report\/i_abc/);

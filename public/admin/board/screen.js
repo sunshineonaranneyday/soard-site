@@ -43,7 +43,7 @@ const API = '/api/board-portal';
 const CHANNEL = 'soard-board-screen';
 // The Advisory Board's presentation (/admin/advisory/screen.html): drawn from the meeting the page was given. It has no
 // live view to ask for: nothing there is run by a chair, and it never asks the board's routes for anything
-const LOCAL = location.pathname.startsWith('/admin/advisory/');
+const LOCAL = typeof location !== 'undefined' && /^\/(?:admin\/)?advisory\//.test(location.pathname);
 // Whose meeting it is, in the words on the slides
 const HOME = LOCAL ? 'the Advisory Board page' : 'the board page';
 const GROUP = LOCAL ? 'Advisory Board' : 'Board of Directors';

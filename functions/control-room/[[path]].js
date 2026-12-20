@@ -10,9 +10,9 @@
  */
 
 import { cardFor } from '../_og-cards.js';
+import { SITE_ORIGIN as SITE, ADMIN_ORIGIN } from '../_admin-host.js';
 
-const SITE = 'https://sunshineonaranneyday.com';
-export const CONTROL_ROOM = `${SITE}/admin/#broadcast/control-room`;
+export const CONTROL_ROOM = `${ADMIN_ORIGIN}/#broadcast/control-room`;
 // Link-preview fetchers name themselves; iMessage's says facebookexternalhit and Twitterbot
 const PREVIEWERS = /facebookexternalhit|Facebot|Twitterbot|Slackbot|WhatsApp|TelegramBot|Discordbot|LinkedInBot|Googlebot|bingbot|Applebot|redditbot|Pinterest|SkypeUriPreview|Iframely|Embedly/i;
 

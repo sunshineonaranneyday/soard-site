@@ -349,7 +349,7 @@ test('watch: silence opens an issue in Slack with the fix, reminds, then posts w
     assert.ok(post.blocks.some((b) => /^\*What to do\*\n/.test(b.text?.text || '')), 'Slack post has the fix');
     assert.equal(post.blocks[0].type, 'header');
     assert.match(post.blocks[0].text.text, /^🚨 /, 'a live problem that is failing now');
-    assert.ok(JSON.stringify(post.blocks).includes('/admin/#broadcast/control-room'), 'links to the control room');
+    assert.ok(JSON.stringify(post.blocks).includes('https://admin.sunshineonaranneyday.com/#broadcast/control-room'), 'links to the control room');
     assert.match(JSON.stringify(post.blocks), /Sam's room reveal · live/);
     const issue = s.health.monitor.issues.silent;
     assert.equal(issue.level, 'error');

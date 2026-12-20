@@ -158,7 +158,7 @@ export async function maybeBackupChores(env, { now = Date.now(), fetchImpl = fet
     if (fresh.length && alert) {
       const wasOpen = !!next.open;
       const order = wasOpen ? [...fresh, ...problems.filter((p) => alerted.has(p.kind))] : problems;
-      await send({ level: 'warn', icon: '💾', title: wasOpen ? 'The website backup has new trouble' : 'The website backup needs attention', detail: lines(order.map((p) => p.text)), fix: 'Admin → Automations → Hosting → Backup shows where it stands.', url: 'https://sunshineonaranneyday.com/admin/#automations', issue: 'backup' },
+      await send({ level: 'warn', icon: '💾', title: wasOpen ? 'The website backup has new trouble' : 'The website backup needs attention', detail: lines(order.map((p) => p.text)), fix: 'Admin → Automations → Hosting → Backup shows where it stands.', url: 'https://admin.sunshineonaranneyday.com/#automations', issue: 'backup' },
         () => { next.open = true; next.openedAt = wasOpen ? (before.openedAt || iso(now)) : iso(now); next.alertedKinds = keep(problems.map((p) => p.kind)); });
       if (!next.alertedKinds || next.alertedKinds === before.alertedKinds) next.alertedKinds = keep(problems.map((p) => p.kind).filter((k) => alerted.has(k)));
     } else if (problems.length) {

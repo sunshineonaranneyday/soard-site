@@ -66,6 +66,7 @@ import { slackCard } from './_slack-cards.js';
 import { kickoffNow } from './_project-emails.js';
 import { linkJobs, loadAllKids, loadAllProjects } from './_kid-status.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export const FIELD_MONETARY_SPONSOR = '22PZJHV29WFw';
 export const DEMO_TASK = 'Demo';
 export const SET_START_TASK = 'Set Start Date';
@@ -74,7 +75,7 @@ const CHECK_KEY = 'demo-invites-check';
 const CHECK_EVERY_MS = 5 * 60 * 1000;
 const TZ = 'America/New_York';
 const SITE = 'https://sunshineonaranneyday.com';
-const ADMIN_URL = `${SITE}/admin/#demo-day`;
+const ADMIN_URL = `${ADMIN_ORIGIN}/#demo-day`;
 // An invite sent by hand counts when it's within this many days of the Demo task's date
 const BY_HAND_WINDOW_DAYS = 14;
 export const SENT_BY_HAND = 'sent by hand';

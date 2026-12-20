@@ -319,7 +319,7 @@ test('a minute on the site looks at those, then the rest come in and are looked 
   const note = beforeNotes()[0];
   assert.match(note, /^Dylan’s before photos are in/);
   assert.match(note, /to: linzi@soardcharity\.com$/);
-  assert.match(note, /Review Dylan’s before photos: https:\/\/sunshineonaranneyday\.com\/admin\/#kids\/dylan-2026/);
+  assert.match(note, /Review Dylan’s before photos: https:\/\/admin\.sunshineonaranneyday\.com\/#kids\/dylan-2026/);
   assert.match(note, /18 before photos from JobTread/);
   assert.match(note, /Photos → Before photos/);
   assert.match(note, /After the site’s check: 16 on the page, 2 kept off \(a person in it, boxes or deliveries\)/);

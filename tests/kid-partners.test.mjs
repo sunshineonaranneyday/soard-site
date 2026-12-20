@@ -145,7 +145,7 @@ test('a sweep puts logos on the page, saved like an admin save and published; no
   const mail = sent.emails[0];
   assert.deepEqual(mail.to, DEFAULT_EMAILS);
   assert.equal(mail.subject, '[SOARD] Logo needed: Brand New Co on Isla’s page');
-  for (const bit of ['Brand New Co', 'Nia Nguyen', 'nia@brandnew.example', 'Sponsor', 'Isla (2026)', '/admin/#kids/isla', 'app.jobtread.com/jobs/j1', '/admin/#partners?waiting']) assert.ok(mail.text.includes(bit), `the email says ${bit}`);
+  for (const bit of ['Brand New Co', 'Nia Nguyen', 'nia@brandnew.example', 'Sponsor', 'Isla (2026)', 'https://admin.sunshineonaranneyday.com/#kids/isla', 'app.jobtread.com/jobs/j1', 'https://admin.sunshineonaranneyday.com/#partners?waiting']) assert.ok(mail.text.includes(bit), `the email says ${bit}`);
   assert.ok(mail.html.includes('mailto:nia@brandnew.example'));
   assert.ok(!/—/.test(mail.text + mail.subject), 'no em dashes');
   assert.deepEqual(mail.tags, [{ name: 'category', value: 'partner-logo' }]);
@@ -282,7 +282,7 @@ test('the email names everyone on the company and escapes what JobTread sends', 
   assert.ok(m.text.includes('as a vendor and sponsor'));
   assert.ok(m.text.includes('No name in JobTread') && m.text.includes('No email in JobTread'));
   const p = missingLogoEmail([{ rec: { kind: 'community', slug: 'drake', name: 'Drake House', data: {} }, c, jobId: 'j', hint: 'Partners has X' }]);
-  assert.ok(p.subject.endsWith('on the Drake House page') && p.text.includes('/admin/#kids/community/drake') && p.text.includes('Note: Partners has X'));
+  assert.ok(p.subject.endsWith('on the Drake House page') && p.text.includes('https://admin.sunshineonaranneyday.com/#kids/community/drake') && p.text.includes('Note: Partners has X'));
 });
 
 test('the admin endpoint: list, set aside, and who hears', async (t) => {
@@ -383,7 +383,7 @@ test('one company on several pages: one block in the email, and “No logo neede
   const mail = sent.emails[0];
   assert.equal(mail.subject, '[SOARD] 2 logos needed for kid pages', 'two companies, not four rows');
   assert.equal((mail.text.match(/Company: Blythe Creative Co\./g) || []).length, 1, 'Blythe once');
-  assert.match(mail.text, /Pages: Ava \(2026\) .*\/admin\/#kids\/ava \(job: https:\/\/app\.jobtread\.com\/jobs\/ja\)/);
+  assert.match(mail.text, /Pages: Ava \(2026\) .*admin\.sunshineonaranneyday\.com\/#kids\/ava \(job: https:\/\/app\.jobtread\.com\/jobs\/ja\)/);
   assert.match(mail.text, /\n {7}Cy \(2026\) /, 'each page on its own line');
   assert.equal((mail.text.match(/Name: Bea Blythe/g) || []).length, 1, 'the person once');
   const one = missingLogoEmail([{ rec: { slug: 'ava', name: 'Ava', data: {} }, jobId: 'ja', c: { company: 'b', name: 'Blythe', people: [] } }, { rec: { slug: 'bo', name: 'Bo', data: {} }, jobId: 'jb', c: { company: 'b', name: 'Blythe', people: [] } }]);

@@ -32,6 +32,7 @@ import { pave, SOARD_ORG_ID, normalizeName } from './_reveals.js';
 import { SITE_ORIGIN } from './_broadcast-notify.js';
 import { refreshApplicants, childPhotoFile, ensureApplicantSchema } from './_applicants.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export const JOTFORM_FORMS = [
   { id: '250455568355161', kind: 'makeover', label: 'Bedroom Application (2025)' },
   { id: '252326779451161', kind: 'makeover', label: 'SOARD Application (2026)' },
@@ -517,7 +518,7 @@ export async function jotformSecondLook(env, { fetchImpl = fetch, now = Date.now
     const onBoard = new Set((board || []).map((r) => r.account_id));
     const pointed = [];
     for (const a of accounts.filter((x) => /jotform\.com/i.test(x.url))) {
-      const next = onBoard.has(a.id) ? `${SITE_ORIGIN}/admin/#applications/applicants/${a.id}` : null;
+      const next = onBoard.has(a.id) ? `${ADMIN_ORIGIN}/#applications/applicants/${a.id}` : null;
       try {
         await pave(env.JOBTREAD_GRANT_KEY, { updateAccount: { $: { id: a.id, customFieldValues: { [APPLICATION_URL]: next } } } }, fetchImpl);
         pointed.push({ id: a.id, was: a.url, now: next });

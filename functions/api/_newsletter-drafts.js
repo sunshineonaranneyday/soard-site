@@ -41,6 +41,7 @@ import {
 } from './_newsletter-email.js';
 import { SERIES, seriesOf, isOver, dayIn, lastDay, yearOf, eventPath, hasOwnPage } from '../../public/admin/events-shared.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const DAY_MS = 24 * 60 * 60 * 1000;
 // A recap's clock runs from the event's last day: a reminder a week after the morning after, let go after 60 days
 const REMIND_AFTER_MS = 8 * DAY_MS;
@@ -398,7 +399,7 @@ async function checkImages(ctx, fetchImpl) {
 
 const personOf = (email) => String(email || '').split('@')[0].split(/[._-]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(' ') || 'Someone';
 const samePerson = (a, b) => isEmail(a) && String(a).trim().toLowerCase() === String(b || '').trim().toLowerCase();
-const ADMIN = `${SITE_URL}/admin/`;
+const ADMIN = `${ADMIN_ORIGIN}/`;
 
 /** The reviewer's note. An email only. note: 'ready' | 'waiting' (a recap still without its photos on the page) */
 export function newsletterNote(note, { kind, title, id, subject, by = null, again = false, block = '' }) {

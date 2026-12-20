@@ -21,7 +21,7 @@ const ask = (ua) => door({ request: new Request('https://sunshineonaranneyday.co
 test('a person tapping the link goes straight to the control room', async () => {
   const r = await ask(IPHONE);
   assert.equal(r.status, 302);
-  assert.equal(r.headers.get('Location'), 'https://sunshineonaranneyday.com/admin/#broadcast/control-room');
+  assert.equal(r.headers.get('Location'), 'https://admin.sunshineonaranneyday.com/#broadcast/control-room');
 });
 
 test('a link preview gets a card, and nothing private', async () => {

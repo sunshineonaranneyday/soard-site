@@ -47,6 +47,7 @@
 import { slackAlert, slackPost, readSlackConfig, sendEmails, emailConfigured, escapeHtml, isEmail, SITE_ORIGIN } from './_broadcast-notify.js';
 import { slackCard } from './_slack-cards.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export const ZEFFY_API = 'https://api.zeffy.com/api/v1';
 export const MAJOR_GIFT_CENTS = 100000; // $1,000
 export const GIFT_CHANNEL = 'C04NJ4W4QG6'; // #team-everyone
@@ -65,7 +66,7 @@ const API_ALERT_AFTER_MS = 60 * MIN; // Zeffy down (5xx, a timeout) this long be
 const MAX_BODY = 512 * 1024;
 const CONFIG_KEY = 'zeffy-alerts';
 const DEFAULT_ALERT_EMAILS = ['peter@soardcharity.com'];
-const ADMIN_URL = `${SITE_ORIGIN}/admin/#automations`;
+const ADMIN_URL = `${ADMIN_ORIGIN}/#automations`;
 const PAYMENT_ID = /^[A-Za-z0-9_-]{6,64}$/;
 
 const SCHEMA = [
@@ -208,7 +209,7 @@ export function giftMessage(p) {
     lead: test ? 'Gift alerts are connected. Real gifts look just like this.' : null,
     facts: [['Campaign', clean(p?.description) || null], ['Received', receivedOn(p?.created)]],
     // A major gift is thanked by the team: its page in Donors (who it's from, To thank, Thanked)
-    buttons: major && !test && PAYMENT_ID.test(String(p?.id || '')) ? [{ label: 'Open in Donors', url: `${SITE_ORIGIN}/admin/#donors/gift/${encodeURIComponent(p.id)}` }] : [],
+    buttons: major && !test && PAYMENT_ID.test(String(p?.id || '')) ? [{ label: 'Open in Donors', url: `${ADMIN_ORIGIN}/#donors/gift/${encodeURIComponent(p.id)}` }] : [],
   });
 }
 

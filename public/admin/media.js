@@ -38,6 +38,7 @@
  * Server: /api/media-admin, /api/media-download, /api/media-thumb.
  */
 
+import { adminPath, ADMIN_ORIGIN } from './admin-origin.js';
 import { h, htm, useState, useEffect, useMemo, useRef } from './vendor.js';
 import { useDialog } from './dialog.js';
 import * as M from './media-shared.js';
@@ -46,7 +47,7 @@ const html = htm.bind(h);
 const API = '/api/media-admin';
 const DL = '/api/media-download';
 const SITE = 'https://sunshineonaranneyday.com';
-const SIGN_IN = `${SITE}/admin/media/`;
+const SIGN_IN = `${ADMIN_ORIGIN}/media/`;
 
 // From the team: what the team emails or texts in, for the social media person above all (Peter, Nov 28 2026: "there
 // should be a category for this for the social media person!")
@@ -121,7 +122,7 @@ async function api(url, opts = {}) {
   const r = await fetch(url, { cache: 'no-store', ...opts });
   const j = await r.json().catch(() => ({}));
   // A Photos & Videos sign-in that landed somewhere else: its own page
-  if (r.status === 403 && j.media && !location.pathname.startsWith('/admin/media')) location.replace(j.media);
+  if (r.status === 403 && j.media && !/^\/(?:admin\/)?media(?=\/|$)/.test(location.pathname)) location.replace(j.media);
   if (!r.ok || j.ok === false) throw Object.assign(new Error(j.error || `The server answered ${r.status}`), { status: r.status });
   return j;
 }
@@ -519,7 +520,7 @@ export function MediaPage() {
       <header class="md-topbar">
         <img src="/cdn-cgi/imagedelivery/ROYFuPmfN2vPS6mt5sCkZQ/brand-logo-admin/w=128" alt="" width="36" height="36" />
         <strong>SOARD Photos & Videos</strong>
-        <span><span class="md-topbar__who">${me?.email || ''} · </span>${me?.role === 'staff' ? html`<a class="md-link" href="/admin/#media">Back to the admin</a> · ` : ''}<a class="md-link" href="/cdn-cgi/access/logout">Sign out</a></span>
+        <span><span class="md-topbar__who">${me?.email || ''} · </span>${me?.role === 'staff' ? html`<a class="md-link" href=${adminPath('/#media')}>Back to the admin</a> · ` : ''}<a class="md-link" href="/cdn-cgi/access/logout">Sign out</a></span>
       </header>
       <${MediaArea} standalone />
     </div>`;

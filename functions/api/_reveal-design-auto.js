@@ -85,6 +85,7 @@ import { REACH } from '../../public/admin/plan-compare-core.js';
 import { revealSlides, PLAN_KINDS, planKind, suggestBefores, addressWords, addressChecked, looksLikeFileName, isRevealed, kindFromText, beforePhotosOf, freeBeforePlaces, pagePlans, pageBefores, onPage, keptOff, BEFORE_SHOWN } from '../../public/admin/reveal-design.js';
 import { isDocumentName, captionOf, kindFromSheet } from '../../public/admin/reveal-design-draw.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export const AUTO_KEY = 'reveal-design-auto';   // what it has done for each kid, and what Slack has been told
 const CLAIM_KEY = 'reveal-design-auto-next';    // when the next run may start (data), and when the last one did (updated_at)
 const WOKE_KEY = 'reveal-design-auto-woke';     // when JobTread's confirm last woke a run (data, ms): reveals read before it are old
@@ -963,7 +964,7 @@ async function soonAgain(DB, startedAt, now) {
 
 // ── Telling staff ───────────────────────────────────────────────────
 
-const adminLink = (slug) => `${SITE_ORIGIN}/admin/#kids/${encodeURIComponent(slug)}`;
+const adminLink = (slug) => `${ADMIN_ORIGIN}/#kids/${encodeURIComponent(slug)}`;
 const whenOf = (iso) => new Date(iso).toLocaleString('en-US', { timeZone: 'America/New_York', weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 /** Where a kid's design stands: what's in, what's missing, what waits on an address check */

@@ -59,6 +59,7 @@ import { logAudit } from './_audit.js';
 import { seasonSummary } from './_application-season.js';
 import { capOf, capFacts, countReceived, claimWarning, tellCap, fullMessageOf, wholeNumber, CAP_USER, MAX_LIMIT } from './_application-cap.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 // ─── JobTread fields (SOARD org) ────────────────────────────────────
 export const JT_FIELDS = {
   status: '22P46wDp3NLd',
@@ -424,12 +425,12 @@ export async function runApplicationSchedule(env, { now = Date.now() } = {}) {
     ? slackCard({
       icon: '📬', title: `Applications are open for ${s.year}`,
       lead: 'They opened on schedule, so families can apply now.',
-      buttons: [{ label: 'See the form', url: `${SITE_ORIGIN}/apply/form/` }, { label: 'Open Applications', url: `${SITE_ORIGIN}/admin/#applications` }],
+      buttons: [{ label: 'See the form', url: `${SITE_ORIGIN}/apply/form/` }, { label: 'Open Applications', url: `${ADMIN_ORIGIN}/#applications` }],
     })
     : slackCard({
       icon: '📪', title: `Applications are closed for ${s.year}`,
       lead: 'They closed on schedule. Families who already started can still finish.',
-      buttons: [{ label: 'Open Applications', url: `${SITE_ORIGIN}/admin/#applications` }],
+      buttons: [{ label: 'Open Applications', url: `${ADMIN_ORIGIN}/#applications` }],
     }), { kind: 'news', area: 'applications' }).catch(() => null);
   return done;
 }
@@ -896,7 +897,7 @@ export async function getApplication(DB, id) {
 // ─── JobTread load ──────────────────────────────────────────────────
 
 /** The admin record link stored in the account's Application URL field */
-export const applicationUrl = (id) => `${SITE_ORIGIN}/admin/#applications/${id}`;
+export const applicationUrl = (id) => `${ADMIN_ORIGIN}/#applications/${id}`;
 export const jobtreadAccountUrl = (accountId) => `https://app.jobtread.com/customers/${accountId}`;
 
 /** The account's display name: the child's name (or the organization's), "TEST " in front of a rehearsal */
@@ -1101,7 +1102,7 @@ export function staffEmail(app, accountId) {
     ['Language', app.lang === 'es' ? 'Spanish (applied in Spanish)' : null],
     ['Main contact', contact.length ? esc(contact.join(', ')) : null],
   ];
-  const applicants = accountId ? `${SITE_ORIGIN}/admin/#applications/applicants/${accountId}` : applicationUrl(app.id);
+  const applicants = accountId ? `${ADMIN_ORIGIN}/#applications/applicants/${accountId}` : applicationUrl(app.id);
   const jt = accountId ? jobtreadAccountUrl(accountId) : null;
   const html = mail.emailShell({
     preheader: `${types}${county ? `, ${county} County` : ''}. It’s in JobTread and the family has their copy.`,
@@ -1111,7 +1112,7 @@ export function staffEmail(app, accountId) {
     bodyHtml: mail.panel(mail.facts(rows))
       + `<div style="margin-top:16px;">${mail.button('Open in Applicants', applicants, 'primary')}${jt ? mail.button('Open in JobTread', jt, 'outline') : ''}</div>`
       + `<div style="font-family:${mail.SANS};font-size:13px;margin-top:2px;">${mail.link('The full application, photos and video', applicationUrl(app.id))}</div>`,
-    footerHtml: `This has the family’s diagnosis and contact details, so please keep it inside SOARD. It goes to the staff list in ${mail.link('Applications settings', `${SITE_ORIGIN}/admin/#applications/settings`)}.`,
+    footerHtml: `This has the family’s diagnosis and contact details, so please keep it inside SOARD. It goes to the staff list in ${mail.link('Applications settings', `${ADMIN_ORIGIN}/#applications/settings`)}.`,
   });
   return {
     subject: `${app.is_test ? '[TEST] ' : ''}New makeover application: ${first}`,
@@ -1205,7 +1206,7 @@ function orgStaffEmail(app, accountId) {
     ['Photos', esc(photos ? `${photos} ${photos === 1 ? 'photo' : 'photos'} of the space` : 'No photos')],
     ['Main contact', contact.length ? esc(contact.join(', ')) : null],
   ];
-  const applicants = accountId ? `${SITE_ORIGIN}/admin/#applications/applicants/${accountId}` : applicationUrl(app.id);
+  const applicants = accountId ? `${ADMIN_ORIGIN}/#applications/applicants/${accountId}` : applicationUrl(app.id);
   const jt = accountId ? jobtreadAccountUrl(accountId) : null;
   const html = mail.emailShell({
     preheader: `${spaces}${county ? `, ${county} County` : ''}. It’s in JobTread and they have their copy.`,
@@ -1215,7 +1216,7 @@ function orgStaffEmail(app, accountId) {
     bodyHtml: mail.panel(mail.facts(rows))
       + `<div style="margin-top:16px;">${mail.button('Open in Applicants', applicants, 'primary')}${jt ? mail.button('Open in JobTread', jt, 'outline') : ''}</div>`
       + `<div style="font-family:${mail.SANS};font-size:13px;margin-top:2px;">${mail.link('The full application and photos', applicationUrl(app.id))}</div>`,
-    footerHtml: `It has their contact details, so please keep it inside SOARD. It goes to the staff list in ${mail.link('Applications settings', `${SITE_ORIGIN}/admin/#applications/settings`)}.`,
+    footerHtml: `It has their contact details, so please keep it inside SOARD. It goes to the staff list in ${mail.link('Applications settings', `${ADMIN_ORIGIN}/#applications/settings`)}.`,
   });
   return {
     subject: `${app.is_test ? '[TEST] ' : ''}New community project application: ${org}`,
@@ -1422,7 +1423,7 @@ export async function testRunStatus(env, draft, { now = Date.now(), nudge = null
     name: accountName(app),
     steps: { ...checklist(app), archived: !!s.archived },
     // Its row in Applicants → Submissions, which opens even once the JobTread account is archived
-    adminUrl: `${SITE_ORIGIN}/admin/#applications/submissions/${app.id}`,
+    adminUrl: `${ADMIN_ORIGIN}/#applications/submissions/${app.id}`,
     jobtreadUrl: app.jt_account_id ? jobtreadAccountUrl(app.jt_account_id) : null,
   };
 }
@@ -1549,8 +1550,8 @@ async function runApplication(env, id, { fetchImpl = fetch, now = Date.now() } =
         lines.push(fromForm ? 'The form placed the home from its address as the family typed it, so they didn’t answer this themselves.' : `The family's answer: ${said || 'not given'}`);
       }
       if (unplaced) lines.push(checked
-        ? `Held: no map service found this home, so the family’s answer isn’t taken for it. Before approving, place the home on the map: ${SITE_ORIGIN}/admin/#applications/applicants (the family’s Home card).`
-        : `Held: no map service found this address. Before approving, place it on the map: ${SITE_ORIGIN}/admin/#applications/applicants (its Home card).`);
+        ? `Held: no map service found this home, so the family’s answer isn’t taken for it. Before approving, place the home on the map: ${ADMIN_ORIGIN}/#applications/applicants (the family’s Home card).`
+        : `Held: no map service found this address. Before approving, place it on the map: ${ADMIN_ORIGIN}/#applications/applicants (its Home card).`);
       await postInternal(env, accountId, 'Service area check (automatic)', lines.join('\n\n'), jt).catch(() => {});
     }
   });
@@ -1828,7 +1829,7 @@ export function spanishBehindCard(paths, tries) {
     lead: `The website couldn’t translate ${paths.length === 1 ? 'one change' : `${paths.length} changes`} to the application after ${tries} tries, so Spanish-speaking families still get the older Spanish there.`,
     facts: [['Where', places.join(', ')]],
     fix: 'Nothing, usually: it tries again every 15 minutes, and this post turns ✅ when the Spanish catches up. To fix it now, open the Spanish, write it for each one marked Out of date, press “The Spanish is still right”, then Put live.',
-    buttons: [{ label: 'Open the Spanish', url: `${SITE_ORIGIN}/admin/#applications/form/spanish` }],
+    buttons: [{ label: 'Open the Spanish', url: `${ADMIN_ORIGIN}/#applications/form/spanish` }],
   });
 }
 

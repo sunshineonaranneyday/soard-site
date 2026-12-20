@@ -9,9 +9,10 @@ import { h, htm, useState, useEffect, useRef, useMemo } from './vendor.js';
 import { float, floatRef } from './float.js';
 import { LIVE, liveLines, shortDate, todayEastern, isDate, noteBlocks, callName, fileTitle, docTitle, namesText, SHOW_KINDS, LIVE_TITLES, meetingName, approvedAlready } from './board-shared.js';
 
+import { adminPath } from './admin-origin.js';
 export const html = htm.bind(h);
 export const API = '/api/board-admin';
-export const PAGE = '/admin/board/';
+export const PAGE = adminPath('/board/');
 
 /** A 4xx that isn't the site's own answer (call's `page`): what happened (`what`), and `error` with what to do */
 const pageRefused = (status) => {

@@ -38,6 +38,7 @@ import { ENCODER, ENCODER_ERRORS, ACCOUNT_ERRORS, encoderWords, ADMIN_URL } from
 import { safeEqual } from './_secure.js';
 import { limit } from './_rate-limit.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const EVENTS = new Set(['live_input.connected', 'live_input.disconnected', 'live_input.errored']);
 const CODECS = new Set(['h264', 'avc', 'hevc', 'h265', 'av1', 'vp8', 'vp9', 'aac', 'opus', 'mp3', 'ac3', 'eac3']);
 const ERROR_ALERT_EVERY_SEC = 15 * 60;
@@ -157,11 +158,11 @@ export function errorAlert(which, errored) {
     level: 'error',
     urgent: which === 'live',
     // Staff phones get the plain-words version: what's wrong, the fix (never the error code)
-    text: which === 'live' ? notify.alertText({ title: `Stream error: ${what.replace(/\.$/, '')}`, fix: theFix, url: `${notify.SITE_ORIGIN}/admin/#broadcast/control-room`, tone: 'alert' }) : false,
+    text: which === 'live' ? notify.alertText({ title: `Stream error: ${what.replace(/\.$/, '')}`, fix: theFix, url: `${ADMIN_ORIGIN}/#broadcast/control-room`, tone: 'alert' }) : false,
     title: `Stream input error${which === 'live' ? '' : ' (rehearsal)'}: ${code || 'unknown'}`,
     detail: what,
     facts: [['Video codec', videoCodec], ['Audio codec', audioCodec]],
     fix: theFix,
-    url: `${SITE_ORIGIN}/admin/`,
+    url: `${ADMIN_ORIGIN}/`,
   };
 }

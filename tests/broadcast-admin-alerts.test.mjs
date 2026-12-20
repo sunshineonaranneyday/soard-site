@@ -44,7 +44,7 @@ test('a new alert address gets one hello; the rest of the list and later saves g
   assert.deepEqual([mail[0].to].flat(), ['peter@soardcharity.com']);
   assert.equal(mail[0].subject, 'You’ll get live reveal alerts at this address');
   assert.match(mail[0].html, /Linzi added this address to the alert list/);
-  assert.match(mail[0].html, /admin\/#broadcast\/settings/);
+  assert.match(mail[0].html, /admin\.sunshineonaranneyday\.com\/#broadcast\/settings/);
   assert.ok(!/—/.test(mail[0].html + mail[0].text), 'no em dashes');
 
   const again = await save({ alerts: { emails: ['Peter@soardcharity.com', 'ops@soardcharity.com'] } });

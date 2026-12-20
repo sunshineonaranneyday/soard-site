@@ -753,6 +753,7 @@ import { everyoneSignIns } from './_board-access.js';
 const LOOK = 'signing-look';
 import { todayEastern, welcomeHad } from '../../public/admin/board-shared.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const DAY = 24 * 60 * 60 * 1000;
 /** Remind by email (Board → Members): off until an admin turns it on; every 3 days or weekly */
 export const REMIND_EVERY = { off: 0, 3: 3, 7: 7 };
@@ -836,7 +837,7 @@ export async function declinedOf(DB, year) {
 export function declineEmail({ doc, name = '', reason = '', year }) {
   const heading = `${name} can’t sign the ${String(doc.title).replace(/^the\s+/i, '')} as written`;
   const line = `${name} told SOARD on the board page that they can’t sign the ${doc.title} for ${year} as it’s written.`;
-  const url = `${SITE}/admin/#board/documents`;
+  const url = `${ADMIN_ORIGIN}/#board/documents`;
   return {
     subject: heading,
     html: emailShell({

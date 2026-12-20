@@ -47,6 +47,7 @@ import { REVEAL_DAYS_KEY } from './_reveal-days.js';
 import { syncJobCovers } from './_job-covers.js';
 import { runProjectEmails } from './_project-emails.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export const FIELD_STATUS = '22P52qfFub9b';
 export const REVEAL_TASK_TYPE = '22NZSbkR5rZw';
 export const SYNC_USER = 'JobTread (automatic)';
@@ -299,7 +300,7 @@ export function deniedAlert({ kid, jobId, project = false }) {
     ? `JobTread marks ${kid.name}’s job Denied, so the site took the project off the Community page. Everything is kept in the admin.`
     : `JobTread marks ${kid.name}’s job Denied, so the site took their profile off Meet the Kids. Everything is kept in the admin.`;
   const fix = `If that’s a mistake, change the job’s Status in JobTread and the ${what} comes back by itself.`;
-  const admin = `${SITE}/admin/#${project ? 'kids/community' : 'kids-hub'}`;
+  const admin = `${ADMIN_ORIGIN}/#${project ? 'kids/community' : 'kids-hub'}`;
   const where = project ? 'Community Projects' : 'Kids';
   const job = `https://app.jobtread.com/jobs/${jobId}`;
   return {

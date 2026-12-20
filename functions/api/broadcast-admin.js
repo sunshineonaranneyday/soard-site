@@ -42,6 +42,7 @@ import { syncBroadcastSchedule, readScheduleRecord } from './_broadcast-schedule
 import { emailShell, paragraphs, link as mailLink } from './_email-shell.js';
 import { historyStats } from './_reveal-stats.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const TARGETS = new Set(['facebook', 'youtube', 'instagram', 'custom']);
 // History compares every reveal: about two years of them
 const HISTORY_LIMIT = 60;
@@ -467,16 +468,16 @@ export async function onRequestPost(context) {
         // Say hello in the channel: proves the app can post there, right now, and says what will
         const who = personName(userEmail);
         const shared = !next.attention?.id || next.attention.id === next.channel?.id;
-        const hello = await notify.slackPost(env, helloCard({ role, who, shared, adminUrl: `${b.SITE_ORIGIN}/admin/` }), { channel: id });
+        const hello = await notify.slackPost(env, helloCard({ role, who, shared, adminUrl: `${ADMIN_ORIGIN}/` }), { channel: id });
         return Response.json({ success: true, channel, posted: hello.ok, postError: hello.ok ? null : hello.error, slack: await notify.slackStatus(env) });
       }
       case 'testAlert': {
         const who = personName(userEmail);
         const cfg = await notify.readSlackConfig(env.DB, { fresh: true });
-        const r = await notify.alertAdmins(env, config, { level: 'info', icon: '🧪', title: 'Test alert', detail: `${who} sent this from the Broadcast control center. If you can read it, alerts work.`, url: `${b.SITE_ORIGIN}/admin/` });
+        const r = await notify.alertAdmins(env, config, { level: 'info', icon: '🧪', title: 'Test alert', detail: `${who} sent this from the Broadcast control center. If you can read it, alerts work.`, url: `${ADMIN_ORIGIN}/` });
         // Two channels: the good-news one gets its own test, so both are proven
         const news = cfg.attention?.id && cfg.channel?.id && cfg.attention.id !== cfg.channel.id
-          ? await notify.slackPost(env, slackCard({ icon: '🧪', title: 'Test alert', lead: `${who} sent this from the Broadcast control center. Good news posts here; alerts that need a hand go to #${cfg.attention.name}.`, buttons: [{ label: 'Open the admin', url: `${b.SITE_ORIGIN}/admin/` }] }), { kind: 'news' })
+          ? await notify.slackPost(env, slackCard({ icon: '🧪', title: 'Test alert', lead: `${who} sent this from the Broadcast control center. Good news posts here; alerts that need a hand go to #${cfg.attention.name}.`, buttons: [{ label: 'Open the admin', url: `${ADMIN_ORIGIN}/` }] }), { kind: 'news' })
           : null;
         return Response.json({ success: true, result: r, news });
       }
@@ -536,7 +537,7 @@ export async function onRequestPost(context) {
 
 /** The hello a new alert address gets (Reveals → Settings → Alerts) */
 export function alertHelloEmail(who) {
-  const settings = `${b.SITE_ORIGIN}/admin/#broadcast/settings`;
+  const settings = `${ADMIN_ORIGIN}/#broadcast/settings`;
   return {
     subject: 'You’ll get live reveal alerts at this address',
     html: emailShell({

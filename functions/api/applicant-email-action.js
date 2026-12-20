@@ -14,6 +14,7 @@
 import { linkAction, linkPreview } from './_applicant-notify.js';
 import { escapeHtml, SITE_ORIGIN } from './_broadcast-notify.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const ACTIONS = ['back', 'skip', 'send'];
 
 /** The same look as the emails these links come from (./_email-shell.js), with the site's own fonts */
@@ -53,7 +54,7 @@ button:focus-visible,.btn:focus-visible{outline:3px solid var(--ink);outline-off
   });
 }
 
-const adminHref = (id) => `${SITE_ORIGIN}/admin/#applications/applicants/${encodeURIComponent(id || '')}`;
+const adminHref = (id) => `${ADMIN_ORIGIN}/#applications/applicants/${encodeURIComponent(id || '')}`;
 const adminBtn = (id) => `<a class="btn" href="${adminHref(id)}">Open in the admin</a>`;
 const adminLink = (id) => `<div class="actions">${adminBtn(id)}</div>`;
 const gone = () => page('Already handled', '<h1>Already handled</h1><p>This change was already handled, or the status has changed again since. The admin shows where things stand.</p>' + adminLink(''), { status: 410 });

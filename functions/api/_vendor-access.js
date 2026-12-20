@@ -1255,7 +1255,7 @@ async function tellLeaving(env, list) {
   return slackPost(env, slackCard({
     icon: '⚠️', title: `${names.length} ${names.length === 1 ? 'company' : 'companies'} left jobs in JobTread all at once`,
     lead: `That many at once is more often a mistake than a real change, so their logos stay on the page: ${names.slice(0, 8).join(', ')}${names.length > 8 ? ` and ${names.length - 8} more` : ''}. If it’s real, take them off on each makeover’s page in the admin.`,
-    buttons: [{ label: 'Open Kids', url: 'https://sunshineonaranneyday.com/admin/#kids' }],
+    buttons: [{ label: 'Open Kids', url: 'https://admin.sunshineonaranneyday.com/#kids' }],
   })).then((r) => r?.ok !== false, () => false);
 }
 
@@ -1416,7 +1416,7 @@ async function settleRemovals(env, ctx) {
         }
         (report.taken ||= []).push(...entries);
         await slackPost(env, slackCard({ icon: 'ℹ️', title: `${drops.map((d) => d.name).join(', ')} left ${pageName(rec)}’s job`, lead: `Taken off in JobTread, so ${drops.length === 1 ? 'the logo' : 'their logos'} came off the page. Put them back from the page’s Vendors list if that was a mistake.`,
-          buttons: [{ label: 'Open the page', url: `https://sunshineonaranneyday.com/admin/#kids/${k}` }] })).catch(() => {});
+          buttons: [{ label: 'Open the page', url: `https://admin.sunshineonaranneyday.com/#kids/${k}` }] })).catch(() => {});
       } catch (e) {
         for (const t of entries) await unnoteTaken(DB, t).catch(() => {});
         report.problems.push(`Couldn’t take ${drops.map((d) => d.name).join(', ')} off ${pageName(rec)}: ${e.message}`);

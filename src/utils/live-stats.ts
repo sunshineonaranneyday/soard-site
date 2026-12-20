@@ -132,6 +132,7 @@ export function noteArrival(): void {
 export function shareable(href: string): string {
   try {
     const url = new URL(href);
+    if (url.hostname.toLowerCase() === 'admin.sunshineonaranneyday.com') url.hostname = 'sunshineonaranneyday.com';
     // (and a staff rehearsal's or real-time view's mark, live-client.ts rehearsal and realtime: a shared link with one
     // would send people to sign in)
     for (const k of [...url.searchParams.keys()]) if (k === 'src' || k === 'rehearsal' || k === 'realtime' || k.startsWith('utm_')) url.searchParams.delete(k);

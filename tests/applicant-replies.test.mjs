@@ -60,7 +60,7 @@ test('a family replies: one Slack card and one email to the staff list, with wha
   assert.match(card, /About Avery Stone \(In Review · 2027 season\)/);
   assert.match(card, /Tuesday at 3 works for us/);
   assert.doesNotMatch(card, /Could we visit/, 'the quoted email history is left out');
-  assert.match(card, /"Reply".*admin\/#applications\/applicants\/acctR\d+\/reply\/cm-thread/, 'Reply opens the family’s page answering in that JobTread thread');
+  assert.match(card, /"Reply".*admin\.sunshineonaranneyday\.com\/#applications\/applicants\/acctR\d+\/reply\/cm-thread/, 'Reply opens the family’s page answering in that JobTread thread');
 
   const mails = w.world.emails.filter((e) => /replied/.test(e.subject));
   assert.equal(mails.length, 1);

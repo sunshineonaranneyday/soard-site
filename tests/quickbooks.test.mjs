@@ -648,7 +648,7 @@ test('/api/books-admin and the callback: Board admins only; connect, back to Set
   const state = new URL(c.body.url).searchParams.get('state');
   const back = await callback({ code: 'code-from-intuit', state, realmId: REALM });
   assert.equal(back.status, 302);
-  assert.equal(back.headers.get('Location'), 'https://sunshineonaranneyday.com/admin/?books=connected#settings');
+  assert.equal(back.headers.get('Location'), 'https://admin.sunshineonaranneyday.com/?books=connected#settings');
   const s = await req(FOUNDER);
   assert.equal(s.body.status.connected.company, 'Sunshine on a Ranney Day');
   assert.equal(s.body.status.connected.through, todayEastern(), 'read just now, through today');
@@ -656,8 +656,8 @@ test('/api/books-admin and the callback: Board admins only; connect, back to Set
   const audit = await env.DB.prepare('SELECT user_email, entity_name FROM audit_log').all();
   assert.deepEqual(audit.results, [{ user_email: FOUNDER, entity_name: 'QuickBooks connected for the board page: Sunshine on a Ranney Day' }]);
   // Cancel on Intuit's page, a state used twice, Intuit refusing
-  assert.equal((await callback({ error: 'access_denied', state })).headers.get('Location'), 'https://sunshineonaranneyday.com/admin/?books=declined#settings');
-  assert.equal((await callback({ code: 'x', state, realmId: REALM })).headers.get('Location'), 'https://sunshineonaranneyday.com/admin/?books=expired#settings');
+  assert.equal((await callback({ error: 'access_denied', state })).headers.get('Location'), 'https://admin.sunshineonaranneyday.com/?books=declined#settings');
+  assert.equal((await callback({ code: 'x', state, realmId: REALM })).headers.get('Location'), 'https://admin.sunshineonaranneyday.com/?books=expired#settings');
   const d = await req(FOUNDER, { action: 'disconnect' });
   assert.equal(d.body.status.connected, null);
   delete env.QBO_CLIENT_ID;

@@ -57,6 +57,7 @@ import { inviteData, inviteLinks } from '../../src/utils/reveals-client.ts';
 import { messagesOpen, shownMessages } from '../api/_live-messages.js';
 import { messageInitial, messageTone, latestLine, LATEST_HEART } from '../../src/utils/live-message-look.ts';
 import { isAuthenticated } from '../api/_middleware.js';
+import { isAdminHost, isPublicProdHost, ADMIN_ORIGIN } from '../_admin-host.js';
 import { rehearsalFor } from '../api/_broadcast-rehearsal.js';
 import { nearEnv } from '../api/_read-copy.js';
 import { emailConfigured } from '../api/_broadcast-notify.js';
@@ -757,9 +758,10 @@ export async function onRequest(context) {
   }
 }
 
-/** The way in for staff's real-time view of this live page, for someone not signed in (functions/admin/realtime.js) */
+/** The way in for staff's real-time view of this live page, for someone not signed in (functions/realtime.js) */
 export function realtimeSignIn(url) {
-  return `${url.origin}/admin/realtime?to=${encodeURIComponent(url.pathname)}`;
+  const base = isPublicProdHost(url) || isAdminHost(url) ? `${ADMIN_ORIGIN}/realtime` : `${url.origin}/admin/realtime`;
+  return `${base}?to=${encodeURIComponent(url.pathname)}`;
 }
 
 /** A rehearsal's (or the real-time view's) page: never kept by a browser, its offline copy or a search engine */

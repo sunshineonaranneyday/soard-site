@@ -42,6 +42,7 @@ import { wholeListFilter, aimedBySite, leftOut } from './_reveal-signups.js';
 import { readWords, wordsKey } from './_email-words.js';
 import { revealInviteEmail, revealWhen, partnerLogoUrls, kidPhotoUrls, cleanAddress, TEAM_PICTURE, TIME_LATER, SITE_URL, EMAIL_DESIGN } from './_reveal-invite-email.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 // reviewer: who's emailed to review every draft the site makes in Kit (Peter, Nov 9 2026: him too). One address or several, comma-separated.
 export const KIT_INVITE_DEFAULTS = Object.freeze({ enabled: true, reviewer: 'linzi@soardcharity.com, peter@soardcharity.com', audience: 'Reveal Emails' });
 export const kitInviteSettings = (config) => ({ ...KIT_INVITE_DEFAULTS, ...(config?.kitInvite || {}) });
@@ -60,7 +61,7 @@ export const INVITE_KINDS = Object.freeze({
   watch: Object.freeze({ kind: 'watch', table: 'reveal_watch_kit', mark: 'whole-list invite', it: 'whole-list invite', email: 'whole-list invite', eyebrow: 'Whole-list invite', private: false }),
 });
 const kindOf = (kind) => INVITE_KINDS[kind] || INVITE_KINDS.invite;
-const ADMIN_URL = `${SITE_URL}/admin/#broadcast/invites`;
+const ADMIN_URL = `${ADMIN_ORIGIN}/#broadcast/invites`;
 const isEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || ''));
 /** The reviewers, from the setting: one address, several separated by commas, or a list */
 export const reviewersOf = (settings) => [...new Set((Array.isArray(settings?.reviewer) ? settings.reviewer : String(settings?.reviewer || '').split(/[,;\s]+/))

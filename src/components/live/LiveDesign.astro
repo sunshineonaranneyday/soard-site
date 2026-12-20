@@ -155,13 +155,28 @@
   .pcmp__range:focus-visible ~ .pcmp__line { opacity: 1; }
   .pcmp__range:focus-visible ~ .pcmp__line .pcmp__knob { outline: 3px solid var(--c-dark); outline-offset: 3px; }
   .pcmp__enlarge {
-    position: absolute; z-index: 3; right: 12px; bottom: 12px; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%;
-    border: 1px solid var(--c-border); background: rgba(255, 255, 255, 0.96); color: var(--c-dark); cursor: zoom-in;
-    box-shadow: 0 6px 18px rgba(30, 31, 37, 0.12); transition: transform var(--m-quick) var(--m-move), border-color var(--m-quick) var(--m-fade);
+    position: absolute; z-index: 3; right: 12px; bottom: 12px; display: grid; place-items: center;
+    width: 40px; height: 40px; min-width: 0; min-height: 0; padding: 0; aspect-ratio: 1; border: 0; border-radius: 50%;
+    background: rgba(30, 31, 37, 0.88); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+    color: #fff; cursor: zoom-in; line-height: 0; -webkit-tap-highlight-color: transparent;
+    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.94), 0 6px 18px rgba(30, 31, 37, 0.22);
+    transition: transform var(--m-quick) var(--m-pop), background-color var(--m-quick) var(--m-fade), opacity var(--m-short) var(--m-fade), box-shadow var(--m-quick) var(--m-fade);
   }
-  .pcmp__enlarge:hover { transform: scale(1.06); border-color: var(--c-dark); }
-  .pcmp__enlarge:focus-visible { outline: 3px solid var(--c-dark); outline-offset: 2px; }
-  @media (prefers-reduced-motion: reduce) { .pcmp__img, .pcmp__line, .pcmp__knob, .pcmp__tag { transition: none; } }
+  .pcmp__enlarge svg { display: block; width: 17px; height: 17px; }
+  @media (hover: hover) {
+    .pcmp__enlarge:hover {
+      background: var(--c-dark-deep); transform: scale(1.07);
+      box-shadow: 0 0 0 2px #fff, 0 8px 22px rgba(30, 31, 37, 0.28);
+    }
+  }
+  .pcmp__enlarge:active { transform: scale(0.9); transition-duration: 80ms; }
+  .pcmp__enlarge:focus-visible { outline: 2px solid var(--c-dark); outline-offset: 2px; box-shadow: 0 0 0 5px var(--c-yellow); }
+  .pcmp.is-dragging .pcmp__enlarge { opacity: 0.25; pointer-events: none; }
+  @media (hover: none) and (pointer: coarse) {
+    /* True 44px round tap target on the full-size plan card (overrides global min-height without stretching into an oval) */
+    .pcmp:not(.pcmp--strip) > .pcmp__enlarge { width: 44px; height: 44px; }
+  }
+  @media (prefers-reduced-motion: reduce) { .pcmp__img, .pcmp__line, .pcmp__knob, .pcmp__tag, .pcmp__enlarge { transition: none; } .pcmp__enlarge:hover, .pcmp__enlarge:active { transform: none; } }
 
   /* In the viewer: it fills its pane, its two pictures zoom and move (design-viewer.ts sets their place), and the line,
      its knob and the badges stay their size, at the place the line marks and on the pictures' visible corners */

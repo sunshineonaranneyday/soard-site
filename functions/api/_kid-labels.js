@@ -1,3 +1,4 @@
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 /**
  * Kid items: the labels, in ZPL for SOARD's Zebra (100 × 150 mm labels, sold as 4 × 6 in; 203 dpi)
  * ===========================================================================
@@ -26,8 +27,8 @@ export function zplText(s, max = 200) {
 }
 const day = (iso) => new Date(iso || Date.now()).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'America/New_York' });
 // Each box's own code: the check-in and which box it is (Peter, Nov 10 2026: "we will be labeling individual boxes")
-export const itemUrl = (tap, box = null) => `${SITE}/admin/checkin/?r=${encodeURIComponent(tap)}${box ? `&b=${box}` : ''}`;
-export const shelfUrl = (shelf) => `${SITE}/admin/checkin/?shelf=${encodeURIComponent(shelf)}`;
+export const itemUrl = (tap, box = null) => `${ADMIN_ORIGIN}/checkin/?r=${encodeURIComponent(tap)}${box ? `&b=${box}` : ''}`;
+export const shelfUrl = (shelf) => `${ADMIN_ORIGIN}/checkin/?shelf=${encodeURIComponent(shelf)}`;
 
 // Zebra's built-in font 0 is about half as wide as it is tall (measured on Labelary's render, Nov 10 2026: capitals
 // 0.55, mixed words 0.48). A field wider than the label doesn't shrink or wrap by itself: Zebra prints the overflow

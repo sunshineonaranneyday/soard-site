@@ -280,7 +280,7 @@ test('labels: the kid, the item, box n of N, the shelf, a QR to the check-in; ZP
   assert.match(z, /\^FDRaincan FS Shower Head\^FS/);
   assert.match(z, /\^FDBox 2 of 3\^FS/);
   assert.match(z, /\^FR\^FDSHELF 7\^FS/);
-  assert.match(z, /\^FDMA,https:\/\/sunshineonaranneyday\.com\/admin\/checkin\/\?r=tap-abc12345&b=2\^FS/, 'each box its own code');
+  assert.match(z, /\^FDMA,https:\/\/admin\.sunshineonaranneyday\.com\/checkin\/\?r=tap-abc12345&b=2\^FS/, 'each box its own code');
   assert.ok(z.startsWith('^XA') && z.endsWith('^XZ'));
   assert.match(z, /\^MTD/, 'direct thermal: prints with no ribbon');
   assert.match(shelfLabel({ shelf: '3', name: 'Shelf 3' }), /\^MTD/);

@@ -53,6 +53,7 @@ import { adminAction, readState, readConfig, ensureSchema, SITE_ORIGIN } from '.
 import { alertAdmins, slackResolved } from './_broadcast-notify.js';
 import { slackCard } from './_slack-cards.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const RECORD_KEY = 'broadcast-schedule';
 const LOCK_KEY = 'broadcast-schedule-lock';
 const LOCK_MS = 60 * 1000;
@@ -71,7 +72,7 @@ const REEL_FINISHED = new Set(['done', 'failed', 'skipped', 'blocked']);
 const BY = 'JobTread';
 // A confirmed reveal this close that can't have a countdown gets one alert per problem
 const STUCK_ALERT_DAYS = 21;
-const ADMIN_URL = `${SITE_ORIGIN}/admin/#broadcast`;
+const ADMIN_URL = `${ADMIN_ORIGIN}/#broadcast`;
 const FB_PRODUCER_URL = 'https://www.facebook.com/live/producer';
 const jtSchedule = (jobId) => `https://app.jobtread.com/jobs/${jobId}/schedule`;
 

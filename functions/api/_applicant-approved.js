@@ -70,6 +70,7 @@ import { projectRecord, blankProject } from '../../public/admin/community-shared
 import { applicationPhotoFile, coverFromFile, rememberCover } from './_job-covers.js';
 import { familyProjectId } from './_companycam-link.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const FIELD_YEAR = '22P52xmCz3cx';      // customer: *Makeover Year
 const FIELD_BIRTHDAY = '22P46syd4j6E';  // customer: Birthday
 export { JOB_FIELD_TYPES }; // job: Makeover Type (same choices as the account's)
@@ -84,11 +85,11 @@ const STUCK_MS = 60 * 60 * 1000;        // a retry this overdue isn't coming fro
 const RETRY_MS = [5, 15, 30, 60].map(m => m * 60 * 1000); // then hourly
 const ALERT_AFTER = 3;                  // JobTread errors before Slack hears of it
 const SITE = SITE_ORIGIN;
-const KIDS_ADMIN = `${SITE}/admin/#kids-hub`;
-const COMMUNITY_ADMIN = (slug) => `${SITE}/admin/#kids/community${slug ? `/${encodeURIComponent(slug)}` : ''}`;
+const KIDS_ADMIN = `${ADMIN_ORIGIN}/#kids-hub`;
+const COMMUNITY_ADMIN = (slug) => `${ADMIN_ORIGIN}/#kids/community${slug ? `/${encodeURIComponent(slug)}` : ''}`;
 // What approveFamily left on an organization's row before it made projects
 const ORG_NO_PROFILE = 'organization: no profile';
-const APPLICANTS_ADMIN = `${SITE}/admin/#applications`;
+const APPLICANTS_ADMIN = `${ADMIN_ORIGIN}/#applications`;
 const jobUrl = (id) => `https://app.jobtread.com/jobs/${id}`;
 const accountUrl = (id) => `https://app.jobtread.com/customers/${id}`;
 const iso = (t = Date.now()) => new Date(t).toISOString();

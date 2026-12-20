@@ -734,7 +734,7 @@ test('a review coming due is emailed to the founders once, with what to look at'
   assert.match(sent.at(-1).subject, /is due now: it’s 2027$/);
   const e = reviewEmail('makeover', { name: '2026 Sunshine Makeover Process', modifiedTime: '2026-10-28T15:00:00Z', url: 'https://docs.google.com/document/d/mk/edit' }, { state: 'soon', dueAt: '2027-10-28T15:00:00.000Z' }, { agenda: ['39 of 64 tasks are done by hand.'] });
   assert.match(e.html, /Open it in Process/);
-  assert.match(e.text, /Process: https:\/\/sunshineonaranneyday\.com\/admin\/#automations\/process\n/);
+  assert.match(e.text, /Process: https:\/\/admin\.sunshineonaranneyday\.com\/#automations\/process\n/);
 });
 
 // ─── On the map ───────────────────────────

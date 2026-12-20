@@ -27,6 +27,7 @@ import { dayIn } from '../../public/admin/events-shared.js';
 
 const AUTHORIZE = 'https://app.jobtread.com/oauth/authorize';
 const TOKEN = 'https://api.jobtread.com/oauth/token';
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export const CALLBACK = `${SITE_URL}/api/jobtread-callback`;
 /**
  * Where a person connects their JobTread. It's the photo page, behind the admin's sign-in, which goes straight on
@@ -34,9 +35,9 @@ export const CALLBACK = `${SITE_URL}/api/jobtread-callback`;
  * the /api/ routes don't send anyone to sign in, so a phone's fresh browser (a link opened from Claude) would get
  * "Unauthorized" there.
  */
-export const CONNECT_URL = `${SITE_URL}/admin/photos/?connect=1`;
+export const CONNECT_URL = `${ADMIN_ORIGIN}/photos/?connect=1`;
 /** The page that adds photos when the box in Claude can't open the phone's camera */
-export const photosPage = ({ jobId, date }) => `${SITE_URL}/admin/photos/?job=${encodeURIComponent(jobId)}${date ? `&date=${date}` : ''}`;
+export const photosPage = ({ jobId, date }) => `${ADMIN_ORIGIN}/photos/?job=${encodeURIComponent(jobId)}${date ? `&date=${date}` : ''}`;
 export const jobUrl = (id) => `https://app.jobtread.com/jobs/${id}`;
 export const scheduleUrl = (id) => `https://app.jobtread.com/jobs/${id}/schedule`;
 
@@ -84,7 +85,7 @@ export class LinkNeeded extends Error {
 export async function startLink(env, email, { back = '', now = Date.now() } = {}) {
   await ready(env.DB);
   const state = hex(24);
-  const to = /^\/admin\/[\w\-./?=&%#]*$/.test(back) && !back.includes('//') ? back : '';
+  const to = /^\/(?:admin\/)?(?:photos|board|advisory|checkin|media)?(?:\/[\w\-./?=&%#]*)?$/.test(back) && !back.includes('//') ? back : '';
   await env.DB.batch([
     env.DB.prepare('DELETE FROM jt_link_states WHERE made_at < ?').bind(iso(now - STATE_MS)),
     env.DB.prepare('INSERT INTO jt_link_states (state, email, back, made_at) VALUES (?, ?, ?, ?)').bind(state, email, to, iso(now)),

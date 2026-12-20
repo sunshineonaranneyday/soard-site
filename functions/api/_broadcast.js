@@ -57,6 +57,7 @@ import { testGuests } from './_reveal-invites.js';
 import { cfImg, HERO_TRANSFORM } from './_reveal-invite-email.js';
 import { overLinkFor } from './_over-link.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export const STATE_KEY = 'broadcast';
 export const CONFIG_KEY = 'broadcast-config';
 export const HEALTH_KEY = 'broadcast-health';
@@ -1143,7 +1144,7 @@ async function sendTestReminder(env, state, kind, config, work, summary) {
   const { DB } = env;
   if (!notify.emailConfigured(env) || !(await claimSend(DB, state.broadcastId, kind, 'email'))) return summary;
   const to = await testGuests(DB).catch(() => []);
-  const tpl = notify.reminderEmail({ ...reminderArgs(state, kind, config), unsubscribeUrl: `${SITE_ORIGIN}/admin/#broadcast` });
+  const tpl = notify.reminderEmail({ ...reminderArgs(state, kind, config), unsubscribeUrl: `${ADMIN_ORIGIN}/#broadcast` });
   const res = to.length
     ? await notify.sendEmailItems(env, to.map((addr) => ({ to: addr, subject: `TEST · ${tpl.subject}`, html: tpl.html, text: tpl.text })), { tags: [{ name: 'category', value: `reveal-${kind}-test` }] })
     : { sent: 0, failed: 0, errors: [] };
@@ -1424,7 +1425,7 @@ export async function sendReminders(env, config, state, kind, work, { budgetMs =
       if (claimed) await finishSend(DB, state.broadcastId, kind, 'kit-signups', { recipients: 0, sent: 0, failed: 1, error: String(e.message || e).slice(0, 300) });
       work.push(`kit-signups:${kind}:error`);
       if (await claimOnce(DB, state.broadcastId, `kit-signups-alert:${kind}`).catch(() => false)) {
-        await notify.alertAdmins(env, config, { level: 'warn', title: `Reveal email to sign-ups not sent yet (${kind})`, detail: `${e.message}. The site keeps trying every minute while it's still news.`, url: `${SITE_ORIGIN}/admin/` }).catch(() => {});
+        await notify.alertAdmins(env, config, { level: 'warn', title: `Reveal email to sign-ups not sent yet (${kind})`, detail: `${e.message}. The site keeps trying every minute while it's still news.`, url: `${ADMIN_ORIGIN}/` }).catch(() => {});
       }
     }
   };
@@ -1603,7 +1604,7 @@ export async function sendKitLive(env, config, state, work, { by = 'live-broadca
     s.kit.live = { id: null, audience: audience.name || audience.type, sendAt: null, by, error: err.message };
     await finishSend(env.DB, s.broadcastId, 'live', 'kit', { recipients: 0, sent: 0, failed: 1, error: String(err.message || err).slice(0, 300) }).catch(() => {});
     work.push('kit-live-failed');
-    await notify.alertAdmins(env, config, { level: 'warn', title: "Kit \"we're live\" email did not send", detail: `${err.message}. Use "Email the list now" in Admin → Broadcast to retry.`, url: `${SITE_ORIGIN}/admin/` });
+    await notify.alertAdmins(env, config, { level: 'warn', title: "Kit \"we're live\" email did not send", detail: `${err.message}. Use "Email the list now" in Admin → Broadcast to retry.`, url: `${ADMIN_ORIGIN}/` });
   }
   return s;
 }
@@ -1626,7 +1627,7 @@ async function tickReel(env, config, state, work, opts) {
       await logAudit(env.DB, { userEmail: 'live-broadcast', action: 'published', entityType: 'youtube-short', entitySlug: sh.videoId, entityName: `YouTube Short: ${state.title || state.broadcastId}`, gitStatus: 'ok' });
       await notify.alertAdmins(env, config, { level: 'info', kind: 'news', icon: '▶️', title: `YouTube Short posted: ${state.title || 'reveal'}`, detail: `The same cut as the Reels, with its words on it and the designed cover.${sh.note ? ` ${sh.note}.` : ''}`, url: sh.url || undefined });
     } else if (sh.stage === 'failed' || sh.stage === 'blocked') {
-      await notify.alertAdmins(env, config, { level: 'warn', title: `YouTube Short ${sh.stage === 'blocked' ? 'needs setup' : 'failed'}: ${state.title || 'reveal'}`, detail: sh.error || 'unknown error', url: `${SITE_ORIGIN}/admin/` });
+      await notify.alertAdmins(env, config, { level: 'warn', title: `YouTube Short ${sh.stage === 'blocked' ? 'needs setup' : 'failed'}: ${state.title || 'reveal'}`, detail: sh.error || 'unknown error', url: `${ADMIN_ORIGIN}/` });
     }
   }
   const f = reel?.facebook;
@@ -1636,7 +1637,7 @@ async function tickReel(env, config, state, work, opts) {
       await logAudit(env.DB, { userEmail: 'live-broadcast', action: 'published', entityType: 'facebook-reel', entitySlug: f.videoId, entityName: `Facebook Reel: ${state.title || state.broadcastId}`, changes: [{ field: 'window', from: null, to: `${reel.start}-${reel.end}s` }], gitStatus: 'ok' });
       await notify.alertAdmins(env, config, { level: 'info', kind: 'news', icon: '🎬', title: `Facebook Reel posted: ${state.title || 'reveal'}`, detail: `The same cut as the Instagram Reel, on the Page.${f.commentError ? ` The website link comment didn't post (${f.commentError}).` : f.commentId ? ' The website link is its first comment.' : ''}`, url: f.permalink || undefined });
     } else if (f.stage === 'failed' || f.stage === 'blocked') {
-      await notify.alertAdmins(env, config, { level: 'warn', title: `Facebook Reel ${f.stage === 'blocked' ? 'needs setup' : 'failed'}: ${state.title || 'reveal'}`, detail: f.error || 'unknown error', url: `${SITE_ORIGIN}/admin/` });
+      await notify.alertAdmins(env, config, { level: 'warn', title: `Facebook Reel ${f.stage === 'blocked' ? 'needs setup' : 'failed'}: ${state.title || 'reveal'}`, detail: f.error || 'unknown error', url: `${ADMIN_ORIGIN}/` });
     }
   }
   if (reel && reel.stage !== before) {
@@ -1645,7 +1646,7 @@ async function tickReel(env, config, state, work, opts) {
       await logAudit(env.DB, { userEmail: 'live-broadcast', action: 'published', entityType: 'instagram-reel', entitySlug: reel.mediaId, entityName: `Instagram Reel: ${state.title || state.broadcastId}`, changes: [{ field: 'window', from: null, to: `${reel.start}-${reel.end}s (${reel.method})` }], gitStatus: 'ok' });
       await notify.alertAdmins(env, config, { level: 'info', kind: 'news', icon: '📱', title: `Instagram Reel posted: ${state.title || 'reveal'}`, detail: `Cut ${Math.floor(reel.start / 60)}:${String(Math.floor(reel.start % 60)).padStart(2, '0')} to ${Math.floor(reel.end / 60)}:${String(Math.floor(reel.end % 60)).padStart(2, '0')} of the recording (${reel.method === 'chosen' ? 'the start and end chosen in the admin' : `picked by ${reel.method}`}).`, url: reel.permalink || undefined });
     } else if (reel.stage === 'failed' || reel.stage === 'blocked') {
-      await notify.alertAdmins(env, config, { level: 'warn', title: `Instagram Reel ${reel.stage === 'blocked' ? 'needs setup' : 'failed'}: ${state.title || 'reveal'}`, detail: reel.error || 'unknown error', url: `${SITE_ORIGIN}/admin/` });
+      await notify.alertAdmins(env, config, { level: 'warn', title: `Instagram Reel ${reel.stage === 'blocked' ? 'needs setup' : 'failed'}: ${state.title || 'reveal'}`, detail: reel.error || 'unknown error', url: `${ADMIN_ORIGIN}/` });
     }
   }
   return r.state;
@@ -1724,7 +1725,7 @@ async function replayOutward(env, config, state, health, work) {
   if (s.replayPieces?.count > 1 && await claimOnce(env.DB, s.broadcastId, 'replay-pieces')) {
     await notify.alertAdmins(env, config, { level: 'info', kind: 'news', icon: '🎞️', title: `Replay chosen: ${s.title || 'the reveal'}`,
       detail: `The phone reconnected, so Stream recorded this reveal in ${s.replayPieces.count} pieces. The replay and the kid's page use the ${s.replayPieces.minutes}-minute piece with the most of the reveal after its start time. To show another piece, use Set replay under Reveals → History; the kid's page link is under Kids.`,
-      url: `${SITE_ORIGIN}/admin/#broadcast` });
+      url: `${ADMIN_ORIGIN}/#broadcast` });
   }
   if (s.kidSlug) {
     try {
@@ -1785,7 +1786,7 @@ async function kitAutoLive(env, config, state, work) {
   const hold = async (error, title, detail) => {
     work.push('kit-live-held');
     // Once per time on air (a framing check and the real start each get their own note)
-    if (await claimOnce(env.DB, state.broadcastId, `kit-live-held:${state.liveAt || ''}`)) await notify.alertAdmins(env, config, { level: 'warn', title, detail, url: `${SITE_ORIGIN}/admin/` });
+    if (await claimOnce(env.DB, state.broadcastId, `kit-live-held:${state.liveAt || ''}`)) await notify.alertAdmins(env, config, { level: 'warn', title, detail, url: `${ADMIN_ORIGIN}/` });
     return { ...state, kit: { ...(state.kit || {}), live: { id: null, held: true, error } } };
   };
   if (wentLiveEarly(state)) {
@@ -1804,7 +1805,7 @@ async function kitAutoLive(env, config, state, work) {
     }
     if (!s.kidAlertAt) {
       s = { ...s, kidAlertAt: nowIso() };
-      if (await claimOnce(env.DB, s.broadcastId, 'kid-alert')) await notify.alertAdmins(env, config, { level: 'warn', title: 'Live now: which kid is this?', detail: 'The Kit "we\'re live" email is waiting for the kid. Nothing on Facebook named one yet. Pick the kid in Admin → Broadcast → Now and the email goes out right away, or put the kid\'s name in the first line of the Facebook post.', url: `${SITE_ORIGIN}/admin/`, text: true });
+      if (await claimOnce(env.DB, s.broadcastId, 'kid-alert')) await notify.alertAdmins(env, config, { level: 'warn', title: 'Live now: which kid is this?', detail: 'The Kit "we\'re live" email is waiting for the kid. Nothing on Facebook named one yet. Pick the kid in Admin → Broadcast → Now and the email goes out right away, or put the kid\'s name in the first line of the Facebook post.', url: `${ADMIN_ORIGIN}/`, text: true });
     }
     return s;
   }
@@ -1924,7 +1925,7 @@ async function fbFirstComment(env, config, state, work) {
     await notify.alertAdmins(env, config, {
       level: 'warn', title: 'Facebook: the website link comment didn\'t post',
       detail: `The live post is up; only the Page's first comment failed (${r.error || 'unknown error'}${r.permission ? ': the Facebook token needs the pages_manage_engagement permission' : ''}). Post this as a comment from the Page on the live video:\n\n${words.comment}`,
-      url: `${SITE_ORIGIN}/admin/#broadcast/control-room`,
+      url: `${ADMIN_ORIGIN}/#broadcast/control-room`,
       text: alertLine,
     }).catch(() => {});
     // After the alert, so it lands second: the words alone
@@ -2073,10 +2074,10 @@ async function runHealth(env, config, state, health, work, { force = false } = {
   const key = problems.length ? problems.join(' | ') : '';
   const prev = health.flags?.problems || '';
   if (key && key !== prev) {
-    await notify.alertAdmins(env, config, { level: 'error', title: soon ? 'Reveal-day check found problems' : 'Live broadcast health check failed', detail: problems.map((p) => `• ${p}`).join('\n'), url: `${SITE_ORIGIN}/admin/`, issue: 'broadcast-health', text: soon });
+    await notify.alertAdmins(env, config, { level: 'error', title: soon ? 'Reveal-day check found problems' : 'Live broadcast health check failed', detail: problems.map((p) => `• ${p}`).join('\n'), url: `${ADMIN_ORIGIN}/`, issue: 'broadcast-health', text: soon });
     work.push('alert:health');
   } else if (!key && prev) {
-    await notify.alertAdmins(env, config, { level: 'info', title: 'Live broadcast health recovered', detail: 'All checks pass again.', url: `${SITE_ORIGIN}/admin/`, resolves: 'broadcast-health', text: !!health.flags?.texted });
+    await notify.alertAdmins(env, config, { level: 'info', title: 'Live broadcast health recovered', detail: 'All checks pass again.', url: `${ADMIN_ORIGIN}/`, resolves: 'broadcast-health', text: !!health.flags?.texted });
   }
   health.flags = { ...(health.flags || {}), problems: key, texted: !key ? false : key !== prev ? !!soon : !!health.flags?.texted };
 }
@@ -2112,7 +2113,7 @@ async function goLiveEffects(env, config, state, work, by) {
       level: 'info', kind: 'news', icon: '📡', title: `Live now: ${state.title || 'the reveal'}`,
       detail: 'The site, Facebook and YouTube are all showing it.',
       facts: [['Started from', 'The phone']],
-      url: liveUrlFor(state), links: [{ label: 'Open the control room', url: `${SITE_ORIGIN}/admin/#broadcast/control-room` }],
+      url: liveUrlFor(state), links: [{ label: 'Open the control room', url: `${ADMIN_ORIGIN}/#broadcast/control-room` }],
       // The text promises only what's known this second; "All green" follows once the feed monitor has checked
       text: notify.liveNowText({ title: state.title, url: liveUrlFor(state) }),
     });
@@ -2169,7 +2170,7 @@ async function preShowEffects(env, config, state, work, health = null) {
       await DB.prepare('DELETE FROM broadcast_stats WHERE broadcast_id = ?').bind(s.broadcastId).run().catch(() => {});
       await notify.alertAdmins(env, config, { level: 'info', kind: 'news', icon: '🎬', title: `Back to waiting: ${s.title || 'the reveal'}`,
         detail: `The phone stopped after ${n.minutes} minute${n.minutes === 1 ? '' : 's'}, before the ${notify.formatWhen(s.scheduledAt, config.timezone)} start, so that was a framing check, not the reveal. The countdown is back up and the reveal starts when a phone streams again.${n.kitSent ? ' The Kit list was already emailed "we\'re live" during it; it won\'t be emailed again.' : ''}`,
-        url: `${SITE_ORIGIN}/admin/#broadcast` });
+        url: `${ADMIN_ORIGIN}/#broadcast` });
     }
     s = { ...s, preShowNote: null };
   }
@@ -2200,7 +2201,7 @@ async function endedEffects(env, config, state, health, work, by) {
     await logAudit(DB, { userEmail: by || 'live-broadcast', action: 'updated', entityType: 'live-status', entitySlug: state.broadcastId, entityName: `Ended: ${state.title || 'Live broadcast'}`, changes: [{ field: 'minutes', from: null, to: mins }], gitStatus: 'ok' });
     // The feed monitor's health report (sound, issues, Facebook/YouTube timing) rides along
     const ended = await monitor.finish(env, config, state, health, recordEvent).catch(() => ({ summary: '' }));
-    await notify.alertAdmins(env, config, { level: 'info', kind: 'news', icon: '🎬', title: `Ended: ${state.title || 'the reveal'}`, detail: [mins != null ? `Ran ${mins} minutes.` : null, ended.summary || null, mins != null ? 'Replay will attach to the kid\'s page when Stream finishes processing.' : 'Replay will attach when ready.'].filter(Boolean).join('\n'), url: `${SITE_ORIGIN}/admin/` });
+    await notify.alertAdmins(env, config, { level: 'info', kind: 'news', icon: '🎬', title: `Ended: ${state.title || 'the reveal'}`, detail: [mins != null ? `Ran ${mins} minutes.` : null, ended.summary || null, mins != null ? 'Replay will attach to the kid\'s page when Stream finishes processing.' : 'Replay will attach when ready.'].filter(Boolean).join('\n'), url: `${ADMIN_ORIGIN}/` });
     work.push('announced-end');
   }
   return state;
@@ -2298,7 +2299,7 @@ export async function warnQuietEnding(env, config, q, state, work, now = Date.no
   const detail = byReveal
     ? `${warn ? 'Test mode ends' : 'Test mode ended'} at ${when}, 30 minutes before ${reveal}. ${warn ? 'From then' : 'Now'} a phone on the main feed is the reveal itself: the website, Facebook and the "we're live" emails.${testing ? ` The phone streaming now ${warn ? 'becomes' : 'is'} the reveal${warn ? ' then: stop it before then if it is only a test' : ': stop it if it was only a test'}.` : ''} Check sound on the rehearsal feed instead.`
     : `${warn ? 'Test mode turns itself off' : 'Test mode turned itself off'} at ${when}. ${warn ? 'After that' : 'Now'}, a phone that connects on the main feed goes out for real: the website, Facebook and the "we're live" emails.${testing ? ' The test streaming now stays a test until the phone stops.' : ''} ${warn ? 'To keep testing, turn Test mode on again' : 'To test again, turn Test mode on first'} in Admin → Broadcast → Now.`;
-  await notify.alertAdmins(env, config, { level: 'warn', title, detail, url: `${SITE_ORIGIN}/admin/#broadcast`, text: true });
+  await notify.alertAdmins(env, config, { level: 'warn', title, detail, url: `${ADMIN_ORIGIN}/#broadcast`, text: true });
   work.push(warn ? 'test-ending-warned' : 'test-ended-warned');
   return q;
 }
@@ -2340,7 +2341,7 @@ export async function syncQuietOutputs(env, config, q, state, work, { force = fa
     // Still paused with a reveal under an hour away: someone has to know (once per reveal)
     const at = plannedAt(state);
     if (left.length && at != null && at - Date.now() < 60 * 60e3 && await claimOnce(env.DB, state.broadcastId, 'test-outputs-stuck')) {
-      await notify.alertAdmins(env, config, { level: 'error', title: 'Facebook is still paused after a test', detail: `Test mode paused Stream's Facebook/YouTube outputs and they could not be turned back on. Turn them on in Admin → Broadcast → Settings before ${state.kidName ? `${state.kidName}'s reveal` : 'the reveal'}.`, url: `${SITE_ORIGIN}/admin/#broadcast`, urgent: true });
+      await notify.alertAdmins(env, config, { level: 'error', title: 'Facebook is still paused after a test', detail: `Test mode paused Stream's Facebook/YouTube outputs and they could not be turned back on. Turn them on in Admin → Broadcast → Settings before ${state.kidName ? `${state.kidName}'s reveal` : 'the reveal'}.`, url: `${ADMIN_ORIGIN}/#broadcast`, urgent: true });
     }
   }
   await writeQuiet(env.DB, next);
@@ -2492,7 +2493,7 @@ async function tick(env, { source, force, by, keepLease = async () => true, answ
           // ...after the crew's Y already sent its replay out (overSaid): the kid's page has the first part. Staff fix it
           if (wentOut && await claimOnce(DB, state.broadcastId, `rejoin-after-out:${wentOut.endedAt || ''}`)) {
             work.push('rejoined-after-replay');
-            await notify.alertAdmins(env, config, { level: 'warn', title: `${wentOut.kidName || 'The'}${wentOut.kidName ? "'s" : ''} reveal picked up again after it was called over`, detail: `The phone is streaming again after the crew answered Y. The replay email, "Ended" and ${wentOut.kidName ? `${wentOut.kidName}'s` : "the kid's"} page already went out with the first part. When it ends, put the full recording on the kid's page: Admin → Kids → ${wentOut.kidName || 'the kid'} → Video → Live reveal replay.`, url: `${SITE_ORIGIN}/admin/`, text: true }).catch(() => {});
+            await notify.alertAdmins(env, config, { level: 'warn', title: `${wentOut.kidName || 'The'}${wentOut.kidName ? "'s" : ''} reveal picked up again after it was called over`, detail: `The phone is streaming again after the crew answered Y. The replay email, "Ended" and ${wentOut.kidName ? `${wentOut.kidName}'s` : "the kid's"} page already went out with the first part. When it ends, put the full recording on the kid's page: Admin → Kids → ${wentOut.kidName || 'the kid'} → Video → Live reveal replay.`, url: `${ADMIN_ORIGIN}/`, text: true }).catch(() => {});
           }
         } else if (quietReachedReveal(state, now) && !gap) {
           // A test still streaming when its reveal is 30 minutes off: that phone is the reveal now
@@ -2600,7 +2601,7 @@ async function tick(env, { source, force, by, keepLease = async () => true, answ
     await upsertBroadcastRow(DB, state);
     if (missed) {
       if (await claimOnce(DB, missed.broadcastId, 'missed')) {
-        await notify.alertAdmins(env, config, { level: 'warn', icon: '⏰', title: 'Scheduled reveal never went live', detail: `${missed.title || 'Reveal'} was scheduled for ${notify.formatWhen(missed.scheduledAt, config.timezone)} and no stream arrived. The countdown has been cleared.`, url: `${SITE_ORIGIN}/admin/`, text: true });
+        await notify.alertAdmins(env, config, { level: 'warn', icon: '⏰', title: 'Scheduled reveal never went live', detail: `${missed.title || 'Reveal'} was scheduled for ${notify.formatWhen(missed.scheduledAt, config.timezone)} and no stream arrived. The countdown has been cleared.`, url: `${ADMIN_ORIGIN}/`, text: true });
         await recordEvent(DB, missed.broadcastId, 'missed');
       }
       await closeBroadcastRow(DB, missed, 'missed');
@@ -2779,7 +2780,7 @@ async function answered(env, { outcome, state, config, broadcastId: id }, { answ
     await logAudit(DB, { userEmail: by, action: 'updated', entityType: 'live-status', entitySlug: id || 'broadcast', entityName: outcome.endsWith('held') ? 'Kept on air by a text (N)' : 'Ended by a text (Y)', gitStatus: 'ok' });
   }
   const note = answerNote(outcome, state, who, config.timezone, via);
-  if (note) await notify.alertAdmins(env, config, { level: 'info', kind: 'news', ...note, url: `${SITE_ORIGIN}/admin/#broadcast` });
+  if (note) await notify.alertAdmins(env, config, { level: 'info', kind: 'news', ...note, url: `${ADMIN_ORIGIN}/#broadcast` });
 }
 
 /**

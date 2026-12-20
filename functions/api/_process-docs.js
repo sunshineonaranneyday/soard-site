@@ -43,6 +43,7 @@ import { jobtreadJobUrl } from './_applicants.js';
 import { accountKindFor } from './_applicant-comms.js';
 import { DOCS, PROJECT_TRACKS, DOC_SEARCH, DOC_LIKE, GOOGLE_DOC, TRACK_LABEL, parseProcessHtml, policySections, approvalTiers, pickDoc, docIdOf, reviewOf, retiredMentions, pinSteps, lineCounts } from '../../public/admin/process-shared.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 const ALL = 'supportsAllDrives=true&includeItemsFromAllDrives=true';
@@ -342,7 +343,7 @@ const fmtDay = (iso) => new Date(iso).toLocaleDateString('en-US', { month: 'shor
 
 /** The email for one Doc's review: what it is, when it's due, what to look at */
 export function reviewEmail(docKey, d, rv, { agenda = [], reviewedAt = null } = {}) {
-  const url = `${SITE_ORIGIN}/admin/#automations/process${TRACK_OF_DOC[docKey] === 'makeover' ? '' : `/${TRACK_OF_DOC[docKey]}`}`;
+  const url = `${ADMIN_ORIGIN}/#automations/process${TRACK_OF_DOC[docKey] === 'makeover' ? '' : `/${TRACK_OF_DOC[docKey]}`}`;
   const overdue = rv.state === 'due';
   const when = rv.nextYear ? `due now: it’s ${rv.nextYear}` : `${overdue ? 'overdue since' : 'due'} ${fmtDay(rv.dueAt)}`;
   const heading = `Yearly review: “${d.name}” is ${when}`;

@@ -31,6 +31,7 @@ import { slackCard } from './_slack-cards.js';
 import { readState, writeState } from './_board-roles.js';
 import { todayEastern } from '../../public/admin/board-shared.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 // Intuit's OAuth addresses come from its discovery document (Intuit asks apps to read them there); these are
 // what it has always named, for when the document can't be read
 const DISCOVERY = { production: 'https://developer.api.intuit.com/.well-known/openid_configuration', sandbox: 'https://developer.api.intuit.com/.well-known/openid_sandbox_configuration' };
@@ -40,7 +41,7 @@ const HOSTS = { production: 'https://quickbooks.api.intuit.com', sandbox: 'https
 const SCOPE = 'com.intuit.quickbooks.accounting';
 const MINOR_VERSION = '75';
 export const REDIRECT_URI = `${SITE_ORIGIN}/api/books-callback`;
-export const SETTINGS_URL = `${SITE_ORIGIN}/admin/#settings`;
+export const SETTINGS_URL = `${ADMIN_ORIGIN}/#settings`;
 /** The year so far older than this shows its date on the board page */
 export const STALE_MS = 36 * 60 * 60 * 1000;
 const READ_EVERY_MS = 60 * 60 * 1000;

@@ -52,6 +52,7 @@ import { checkOdd } from './_spend-odd.js';
 import { maybeRunCloseouts } from './_job-closeout.js';
 import { syncJobFields } from './_job-costs-sync.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 const MIN = 60 * 1000;
 const CATCH_UP_EVERY_MS = 2 * MIN;
 const REBUILD_EVERY_MS = 15 * MIN;
@@ -64,7 +65,7 @@ const MAX_BODY = 256 * 1024;
 const CAP_HEADROOM_CENTS = 50000;    // $500 over what the jobs have left
 const CAP_FLOOR_CENTS = 100000;      // never below $1,000 a month
 const CAP_CHANGE_MIN_CENTS = 25000;  // don't touch a limit for less than $250
-export const ADMIN_URL = `${SITE_ORIGIN}/admin/#job-costs`;
+export const ADMIN_URL = `${ADMIN_ORIGIN}/#job-costs`;
 const CONFIG_KEY = 'job-costs';
 
 const SCHEMA = [

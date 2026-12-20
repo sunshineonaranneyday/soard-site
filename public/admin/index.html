@@ -4693,7 +4693,7 @@
       htm, tus, DOMPurify, Sortable,
       Editor, StarterKit, TiptapUnderline, TiptapLink, Placeholder, CharacterCount,
       qrcode,
-    } from './vendor.js';
+    } from '/admin/vendor.js';
     // People (Team, Board & Advisory Board) rules, shared with the Leadership and Advisory Board page Previews
     import {
       normalizePerson, comparePeople, isListed as tsIsListed, photoUrl as tsPhotoUrl, photoLqip as tsPhotoLqip,
@@ -4705,36 +4705,37 @@
       COMMITTEES_PATH as TS_COMMITTEES_PATH, DEFAULT_COMMITTEES as TS_DEFAULT_COMMITTEES, committeeList as tsCommitteeList,
       committeeMembers as tsCommitteeMembers, sortCommittees as tsSortCommittees, sameCommittee as tsSameCommittee, cleanCommittee as tsCleanCommittee,
       savePersonEmail as tsSavePersonEmail, savedWords as tsSavedWords,
-    } from './team-shared.js';
+    } from '/admin/team-shared.js';
     // Kid profile rules (gallery split, hero intro, plan crop, what's missing), shared with the kid page Preview
-    import * as KS from './kids-shared.js';
+    import * as KS from '/admin/kids-shared.js';
     // A kid's design on their reveal screen (what shows, in what order, from when), shared with /api/reveal-design
-    import * as RD from './reveal-design.js';
+    import * as RD from '/admin/reveal-design.js';
     // A home's details in JobTread (Zestimate, Year Built…): the Home card beside a kid, shared with Insights
-    import * as HS from './home-shared.js';
+    import * as HS from '/admin/home-shared.js';
     // Whose photos are these? (where they were taken, folder and file names), for Kids → Upload photos and videos
-    import * as KG from './kid-guess.js';
-    import { float, floatRef, hiddenAnchor } from './float.js';
+    import * as KG from '/admin/kid-guess.js';
+    import { float, floatRef, hiddenAnchor } from '/admin/float.js';
     // Partner rules (levels, categories, what Save writes, which kid pages show a logo), shared with the unit tests
-    import * as PS from './partners-shared.js';
-    import * as PRS from './press-shared.js';
-    import * as CS from './community-shared.js';
+    import * as PS from '/admin/partners-shared.js';
+    import * as PRS from '/admin/press-shared.js';
+    import * as CS from '/admin/community-shared.js';
     // Event pages before and after the event: series, recap photos and sponsors, year pages
-    import * as ES from './events-shared.js';
-    import { AfterEventPanel, SponsorsList, EventBasics } from './event-recap-admin.js';
-    import { EditWordsButton } from './email-words.js';
+    import * as ES from '/admin/events-shared.js';
+    import { AfterEventPanel, SponsorsList, EventBasics } from '/admin/event-recap-admin.js';
+    import { EditWordsButton } from '/admin/email-words.js';
     // The press release drafted in Linzi's Gmail when a reveal is confirmed: its card on Reveals → Invites, its step on Now
-    import { PressReleaseCard, pressStep, draftPress } from './reveal-press.js';
-    import { AreaTabs, PartnerGiving } from './donor-tabs.js';
+    import { PressReleaseCard, pressStep, draftPress } from '/admin/reveal-press.js';
+    import { AreaTabs, PartnerGiving } from '/admin/donor-tabs.js';
     // Every Zeffy link field: SOARD's Zeffy forms to pick from, and what it says is what Save checks (fieldState)
-    import { ZeffyLink, fieldState, useZeffyFormList } from './zeffy-forms.js';
+    import { ZeffyLink, fieldState, useZeffyFormList } from '/admin/zeffy-forms.js';
     // A kid's Give button opens a donation or a peer-to-peer form
     const KID_FORMS = ['donation', 'peer'];
     // Every "are you sure?" in the admin: an in-app dialog, never the browser's confirm()
-    import { ask, askToLeave } from './ask.js';
+    import { ask, askToLeave } from '/admin/ask.js';
     // People's note at the top: a change of web address that couldn't finish by itself, and a button for each way to settle it
-    import { StuckRenames } from './people-stuck.js';
-    import { useDialog as usePplDialog } from './dialog.js';
+    import { StuckRenames } from '/admin/people-stuck.js';
+    import { useDialog as usePplDialog } from '/admin/dialog.js';
+    import { adminPath, sitePath } from '/admin/admin-origin.js';
     const html = htm.bind(h);
 
     // ─── Constants ────────────────────────────
@@ -5355,7 +5356,7 @@
       const [mod, setMod] = useState(() => lazyNow(controlRoomModule));
       const [err, setErr] = useState(null);
       const load = () => {
-        controlRoomModule ||= lazyKeep(import('./control-room.js'));
+        controlRoomModule ||= lazyKeep(import('/admin/control-room.js'));
         controlRoomModule.then((m) => setMod(m)).catch((e) => { controlRoomModule = null; setErr(e.message); });
       };
       useEffect(load, []);
@@ -5372,7 +5373,7 @@
       const [mod, setMod] = useState(() => lazyNow(revealStatsModule));
       const [err, setErr] = useState(null);
       const load = () => {
-        revealStatsModule ||= lazyKeep(import('./reveal-stats.js'));
+        revealStatsModule ||= lazyKeep(import('/admin/reveal-stats.js'));
         revealStatsModule.then((m) => setMod(m)).catch((e) => { revealStatsModule = null; setErr(e.message); });
       };
       useEffect(load, []);
@@ -5387,7 +5388,7 @@
       const [mod, setMod] = useState(() => lazyNow(automationsModule));
       const [err, setErr] = useState(null);
       const load = () => {
-        automationsModule ||= lazyKeep(import('./automations.js'));
+        automationsModule ||= lazyKeep(import('/admin/automations.js'));
         automationsModule.then((m) => setMod(m)).catch((e) => { automationsModule = null; setErr(e.message); });
       };
       useEffect(load, []);
@@ -5402,7 +5403,7 @@
       const [mod, setMod] = useState(() => lazyNow(jobCostsModule));
       const [err, setErr] = useState(null);
       const load = () => {
-        jobCostsModule ||= lazyKeep(import('./job-costs.js'));
+        jobCostsModule ||= lazyKeep(import('/admin/job-costs.js'));
         jobCostsModule.then((m) => setMod(m)).catch((e) => { jobCostsModule = null; setErr(e.message); });
       };
       useEffect(load, []);
@@ -5417,7 +5418,7 @@
       const [mod, setMod] = useState(() => lazyNow(donorsModule));
       const [err, setErr] = useState(null);
       const load = () => {
-        donorsModule ||= lazyKeep(import('./donors.js'));
+        donorsModule ||= lazyKeep(import('/admin/donors.js'));
         donorsModule.then((m) => setMod(m)).catch((e) => { donorsModule = null; setErr(e.message); });
       };
       useEffect(load, []);
@@ -5433,7 +5434,7 @@
       const [mod, setMod] = useState(() => lazyNow(boardModule));
       const [err, setErr] = useState(null);
       const load = () => {
-        boardModule ||= lazyKeep(import('./board-admin.js'));
+        boardModule ||= lazyKeep(import('/admin/board-admin.js'));
         boardModule.then((m) => setMod(m)).catch((e) => { boardModule = null; setErr(e.message); });
       };
       useEffect(load, []);
@@ -5448,7 +5449,7 @@
       const [mod, setMod] = useState(() => lazyNow(settingsModule));
       const [err, setErr] = useState(null);
       const load = () => {
-        settingsModule ||= lazyKeep(import('./settings.js'));
+        settingsModule ||= lazyKeep(import('/admin/settings.js'));
         settingsModule.then((m) => setMod(m)).catch((e) => { settingsModule = null; setErr(e.message); });
       };
       useEffect(load, []);
@@ -5463,7 +5464,7 @@
       const [mod, setMod] = useState(() => lazyNow(messagesModule));
       const [err, setErr] = useState(null);
       const load = () => {
-        messagesModule ||= lazyKeep(import('./messages.js'));
+        messagesModule ||= lazyKeep(import('/admin/messages.js'));
         messagesModule.then((m) => setMod(m)).catch((e) => { messagesModule = null; setErr(e.message); });
       };
       useEffect(load, []);
@@ -5479,7 +5480,7 @@
       const [mod, setMod] = useState(() => lazyNow(demoInvitesModule));
       const [err, setErr] = useState(null);
       const load = () => {
-        demoInvitesModule ||= lazyKeep(import('./demo-invites.js'));
+        demoInvitesModule ||= lazyKeep(import('/admin/demo-invites.js'));
         demoInvitesModule.then((m) => setMod(m)).catch((e) => { demoInvitesModule = null; setErr(e.message); });
       };
       useEffect(load, []);
@@ -5493,7 +5494,7 @@
       const [mod, setMod] = useState(() => lazyNow(mediaModule));
       const [err, setErr] = useState(null);
       const load = () => {
-        mediaModule ||= lazyKeep(import('./media.js'));
+        mediaModule ||= lazyKeep(import('/admin/media.js'));
         mediaModule.then((m) => setMod(m)).catch((e) => { mediaModule = null; setErr(e.message); });
       };
       useEffect(load, []);
@@ -5507,7 +5508,7 @@
       const [mod, setMod] = useState(() => lazyNow(familiesModule));
       const [err, setErr] = useState(null);
       const load = () => {
-        familiesModule ||= lazyKeep(import('./families.js'));
+        familiesModule ||= lazyKeep(import('/admin/families.js'));
         familiesModule.then((m) => setMod(m)).catch((e) => { familiesModule = null; setErr(e.message); });
       };
       useEffect(load, []);
@@ -5520,7 +5521,7 @@
       const [mod, setMod] = useState(() => lazyNow(serviceRequestsModule));
       const [err, setErr] = useState(null);
       const load = () => {
-        serviceRequestsModule ||= lazyKeep(import('./service-requests.js'));
+        serviceRequestsModule ||= lazyKeep(import('/admin/service-requests.js'));
         serviceRequestsModule.then((m) => setMod(m)).catch((e) => { serviceRequestsModule = null; setErr(e.message); });
       };
       useEffect(load, []);
@@ -5596,7 +5597,7 @@
     // seconds behind the phone instead of 20, for showing the reveal to people in the room. Opened through
     // /admin/realtime, which signs an iPad or phone in first. Peter, Dec 4 2026: "i want the 2nd to be real time for
     // admin only so that they can share it with viewers in person"
-    const BC_REALTIME_URL = `${location.origin}/admin/realtime`;
+    const BC_REALTIME_URL = `${location.origin}${adminPath('/realtime')}`;
     function BcRealtime({ live }) {
       return html`<div class="card bc-realtime">
         <${QrCode} value=${BC_REALTIME_URL} size=${104} ecc="M" label="Open it on an iPad" />
@@ -5604,7 +5605,7 @@
           <h3>Real-time view for the room</h3>
           <p class="text-sm text-muted">The live page exactly as viewers see it, but only a few seconds behind the phone instead of about 30, to show people there in person${live ? '' : ' once the reveal starts'}. Staff only: an iPad asks for the emailed code the first time. If the phone's signal drops, it shows Reconnecting sooner than the public page does.</p>
           <div class="bc-btns">
-            <a class="btn btn-primary btn-sm" href="/admin/realtime" target="_blank" rel="noopener">Open the real-time view</a>
+            <a class="btn btn-primary btn-sm" href=${adminPath('/realtime')} target="_blank" rel="noopener">Open the real-time view</a>
             <${CopyBtn} text=${BC_REALTIME_URL} label="Copy link" />
           </div>
         </div>
@@ -5615,7 +5616,7 @@
     // rehearsal feed, that only signed-in staff can open (from the countdown through going live to the replay).
     // Opened through /admin/rehearsal, which signs a phone in first. Peter, Nov 17 2026: "i need a way to do real live
     // testing right!?"
-    const BC_REHEARSE_URL = `${location.origin}/admin/rehearsal`;
+    const BC_REHEARSE_URL = `${location.origin}${adminPath('/rehearsal')}`;
     const bcRehearsePost = async (body) => {
       const r = await fetch('/api/broadcast-rehearsal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const j = await apiJson(r, '/api/broadcast-rehearsal');
@@ -5682,7 +5683,7 @@
           <div class="bc-rehearse-open">
             <${QrCode} value=${BC_REHEARSE_URL} size=${120} ecc="M" label="Open it on a phone" />
             <div class="bc-btns" style="flex-direction:column;align-items:flex-start">
-              <a class="btn btn-primary btn-sm" href="/admin/rehearsal" target="_blank" rel="noopener">Open the live page</a>
+              <a class="btn btn-primary btn-sm" href=${adminPath('/rehearsal')} target="_blank" rel="noopener">Open the live page</a>
               <${CopyBtn} text=${BC_REHEARSE_URL} label="Copy link" />
               <button class="btn btn-ghost btn-sm" type="button" onClick=${end} disabled=${busy}>End rehearsal</button>
             </div>
@@ -6301,7 +6302,7 @@
       if (st.source === 'manual' && phase !== 'idle') sub.push(html`<span>Emergency banner (no stream)</span>`);
       const links = [];
       if (pub.liveUrl && phase !== 'idle') links.push(html`<a href=${pub.liveUrl} target="_blank" rel="noopener">Live page ↗</a>`);
-      if (st.source !== 'manual' && !testing && (sched || live)) links.push(html`<a href="/admin/realtime" target="_blank" rel="noopener">Real-time view (staff) ↗</a>`);
+      if (st.source !== 'manual' && !testing && (sched || live)) links.push(html`<a href=${adminPath('/realtime')} target="_blank" rel="noopener">Real-time view (staff) ↗</a>`);
       if (st.fb?.permalink) links.push(html`<a href=${st.fb.permalink} target="_blank" rel="noopener">Facebook post ↗</a>`);
       if (st.jobId && (sched || live)) links.push(html`<a href=${`https://app.jobtread.com/jobs/${st.jobId}/schedule`} target="_blank" rel="noopener">Change it in JobTread ↗</a>`);
 
@@ -9700,7 +9701,7 @@
             <p class="page-sub dash-sub"><span>${today.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}</span>${statusLine ? html`<span class="dash-sep" aria-hidden="true">·</span><span class="dash-status">${statusLine}</span>` : null}</p>
           </div>
           <div class="dash-head-actions">
-            <a class="btn btn-ghost" href="/" target="_blank" rel="noopener">View site ${DI.external}</a>
+            <a class="btn btn-ghost" href=${sitePath('/')} target="_blank" rel="noopener">View site ${DI.external}</a>
             <${DashNewMenu} onNavigate=${onNavigate} />
           </div>
         </div>
@@ -12271,7 +12272,7 @@
           </div>
           <${PplMenu} label=${`Actions for ${k.name}`} items=${[
             { label: 'Edit', onSelect: () => onEdit(k.slug) },
-            KS.isListed(k) ? { label: 'View on the site', hint: `/kids/${k.slug}/`, onSelect: () => window.open(`/kids/${k.slug}/`, '_blank', 'noopener') } : null,
+            KS.isListed(k) ? { label: 'View on the site', hint: `/kids/${k.slug}/`, onSelect: () => window.open(sitePath(`/kids/${k.slug}/`), '_blank', 'noopener') } : null,
             jobs[k.slug] ? { label: 'Open in JobTread', onSelect: () => window.open(JT_JOB_URL(jobs[k.slug]), '_blank', 'noopener') } : null,
             { label: pinned ? 'Unpin from the Dashboard' : 'Pin to the Dashboard', onSelect: () => togglePin(k.slug) },
             { divider: true },
@@ -12332,7 +12333,7 @@
             <p class="page-sub">${kdPlural(kids.length, 'profile')} · ${served.toLocaleString()} kids served. Grouped as on Meet the Kids. Changes go live when you publish.</p>
           </div>
           <div class="kd-head__actions">
-            <a class="btn btn-ghost btn-sm" href="/kids/" target="_blank" rel="noopener">Meet the Kids ${kdIcon.external}</a>
+            <a class="btn btn-ghost btn-sm" href=${sitePath('/kids/')} target="_blank" rel="noopener">Meet the Kids ${kdIcon.external}</a>
             ${kids.length ? html`<button type="button" class="btn btn-primary" onClick=${() => setUploading(true)}>${kdIcon.upload} Upload photos and videos</button>` : null}
           </div>
         </div>
@@ -12442,16 +12443,16 @@
     // Each previewable page type: its patch module, the editor's audit type, and
     // the row at the bottom of its page that lists other items (if any)
     const PREVIEW_KINDS = {
-      kid: { module: './kid-preview.js', noun: 'kid', publishType: 'kids', more: '“More Stories”', name: (x) => x.name || 'New kid' },
-      event: { module: './event-preview.js', noun: 'event', publishType: 'events', more: null, name: (x) => x.title || 'New event' },
-      community: { module: './community-preview.js', noun: 'project', publishType: 'community', more: '“More Community Projects”', name: (x) => x.name || 'New project' },
-      article: { module: './article-preview.js', noun: 'article', publishType: 'articles', more: '“More guides”', name: (x) => String(x.title || '').replace(/<[^>]+>/g, '') || 'New article' },
+      kid: { module: '/admin/kid-preview.js', noun: 'kid', publishType: 'kids', more: '“More Stories”', name: (x) => x.name || 'New kid' },
+      event: { module: '/admin/event-preview.js', noun: 'event', publishType: 'events', more: null, name: (x) => x.title || 'New event' },
+      community: { module: '/admin/community-preview.js', noun: 'project', publishType: 'community', more: '“More Community Projects”', name: (x) => x.name || 'New project' },
+      article: { module: '/admin/article-preview.js', noun: 'article', publishType: 'articles', more: '“More guides”', name: (x) => String(x.title || '').replace(/<[^>]+>/g, '') || 'New article' },
       // List pages: every item shows on one page, rebuilt from the whole collection
-      partner: { module: './partner-preview.js', noun: 'partner', publishType: 'partners', more: null, list: 'the partners page', name: (x) => x.name || 'New partner' },
-      press: { module: './press-preview.js', noun: 'story', publishType: 'press', more: null, list: 'the publicity page', name: (x) => x.title || 'New story' },
-      team: { module: './team-preview.js', noun: 'person', publishType: 'team', more: null, list: 'the Leadership page', name: (x) => x.name || 'New person' },
-      advisory: { module: './advisory-preview.js', noun: 'person', publishType: 'team', more: null, list: 'the Advisory Board page', name: (x) => x.name || 'New Advisory Board member' },
-      person: { module: './person-preview.js', noun: 'profile', publishType: 'team', more: '“More of our board”', name: (x) => x.name || 'New person' },
+      partner: { module: '/admin/partner-preview.js', noun: 'partner', publishType: 'partners', more: null, list: 'the partners page', name: (x) => x.name || 'New partner' },
+      press: { module: '/admin/press-preview.js', noun: 'story', publishType: 'press', more: null, list: 'the publicity page', name: (x) => x.title || 'New story' },
+      team: { module: '/admin/team-preview.js', noun: 'person', publishType: 'team', more: null, list: 'the Leadership page', name: (x) => x.name || 'New person' },
+      advisory: { module: '/admin/advisory-preview.js', noun: 'person', publishType: 'team', more: null, list: 'the Advisory Board page', name: (x) => x.name || 'New Advisory Board member' },
+      person: { module: '/admin/person-preview.js', noun: 'profile', publishType: 'team', more: '“More of our board”', name: (x) => x.name || 'New person' },
     };
     const previewModules = {};
     let previewSeq = 0;
@@ -13310,7 +13311,7 @@
       const [mod, setMod] = useState(() => lazyNow(kdRevealModule));
       const [err, setErr] = useState(null);
       const load = () => {
-        kdRevealModule ||= lazyKeep(import('./reveal-design-import.js'));
+        kdRevealModule ||= lazyKeep(import('/admin/reveal-design-import.js'));
         kdRevealModule.then((m) => setMod(m)).catch((e) => { kdRevealModule = null; setErr(e.message); });
       };
       useEffect(load, []);
@@ -15291,14 +15292,14 @@
                 ${data.year ? html`<span>${data.year}</span>` : null}
                 ${data.passedAway ? html`<span class="kd-tag kd-tag--passed" title="Admin only. Not shown on the site.">Passed away${data.passedAwayDate ? ` · ${KS.formatPassedDate(data.passedAwayDate)}` : ''}</span>` : null}
                 ${reveal ? html`<span class=${`kd-reveal${reveal.confirmed ? '' : ' is-tentative'}`}>${kdIcon.calendar} ${kdRevealLabel(reveal)}</span>` : null}
-                ${slug && KS.isListed(data) ? html`<a href=${`/kids/${slug}/`} target="_blank" rel="noopener">/kids/${slug}/ ${kdIcon.external}</a>` : null}
+                ${slug && KS.isListed(data) ? html`<a href=${sitePath(`/kids/${slug}/`)} target="_blank" rel="noopener">/kids/${slug}/ ${kdIcon.external}</a>` : null}
               </p>
             </div>
           </div>
           <div class="kd-ed-actions">
             <button type="button" class="btn btn-ghost btn-sm" aria-pressed=${showPreview} onClick=${() => setShowPreview((v) => !v)}>Preview</button>
             ${slug ? html`<${PplMenu} label="More actions" items=${[
-              KS.isListed(data) ? { label: 'View on the site', hint: `/kids/${slug}/`, onSelect: () => window.open(`/kids/${slug}/`, '_blank', 'noopener') } : null,
+              KS.isListed(data) ? { label: 'View on the site', hint: `/kids/${slug}/`, onSelect: () => window.open(sitePath(`/kids/${slug}/`), '_blank', 'noopener') } : null,
               jobId ? { label: 'Open in JobTread', onSelect: () => window.open(JT_JOB_URL(jobId), '_blank', 'noopener') } : null,
               { label: pinned ? 'Unpin from the Dashboard' : 'Pin to the Dashboard', onSelect: () => setFavs([...toggleFavorite('kid', slug)]) },
               { divider: true },
@@ -15401,7 +15402,7 @@
           <section class="kd-card kd-card--site" aria-labelledby="kd-site-h">
             <h3 id="kd-site-h">On the site</h3>
             <dl class="kd-facts">
-              <div><dt>Page</dt><dd>${slug && listed ? html`<a href=${`/kids/${slug}/`} target="_blank" rel="noopener">/kids/${slug}/ ${kdIcon.external}</a>`
+              <div><dt>Page</dt><dd>${slug && listed ? html`<a href=${sitePath(`/kids/${slug}/`)} target="_blank" rel="noopener">/kids/${slug}/ ${kdIcon.external}</a>`
                 : slug ? html`<code>/kids/${slug}/</code> <span class="text-muted">hidden</span>` : data.slug ? html`<code>/kids/${data.slug}/</code>` : 'Made from the name'}</dd></div>
               <div><dt>Reveal</dt><dd>${reveal ? kdRevealLabel(reveal).replace(/^Reveal,? ?/, '').replace(/^tentatively/, 'Tentatively') : jobId ? 'No date in JobTread yet' : 'Not scheduled'}</dd></div>
               <div><dt>JobTread</dt><dd>${jobId ? html`<a href=${JT_JOB_URL(jobId)} target="_blank" rel="noopener">Open the job ${kdIcon.external}</a>` : html`<span class="text-muted">No job matches this name and year</span>`}</dd></div>
@@ -16666,7 +16667,7 @@
             <p class="page-sub">Everyone on the Partners page, in its sections and order. Drag Signature and Champion logos into place, from one to the other too, or use a partner’s menu; the directory runs A to Z. Changes go live when you publish.</p>
           </div>
           <div class="ppl-head__actions">
-            <a class="btn btn-ghost btn-sm" href="/partners/" target="_blank" rel="noopener">Partners page ${pplIcon.external}</a>
+            <a class="btn btn-ghost btn-sm" href=${sitePath('/partners/')} target="_blank" rel="noopener">Partners page ${pplIcon.external}</a>
             ${!empty ? html`<button type="button" class="btn btn-ghost btn-sm" aria-pressed=${preview} onClick=${() => setPreview((v) => !v)}
               title="The Partners page as it will be after you publish, redrawn after every move">Preview</button>` : null}
             ${!empty ? html`<${PplMenu} label="Export the partners" btnClass="btn btn-ghost btn-sm ppl-head-menu" width=${280}
@@ -18552,7 +18553,7 @@
             <button type="button" class="btn btn-ghost btn-sm" aria-pressed=${showPreview} onClick=${() => setShowPreview((v) => !v)}>Preview</button>
             <${PplMenu} label="More actions" width=${240} items=${[
               domain ? { label: 'Visit their website', hint: domain, onSelect: () => window.open(web.url, '_blank', 'noopener') } : null,
-              { label: 'See the Partners page', onSelect: () => window.open(places[0]?.page || '/partners/', '_blank', 'noopener') },
+              { label: 'See the Partners page', onSelect: () => window.open(sitePath(places[0]?.page || '/partners/'), '_blank', 'noopener') },
               { label: 'History', hint: history.versions?.length ? kdPlural(history.versions.length, 'saved version') : 'Every save from now on', onSelect: () => setHistoryOpen(true) },
               { divider: true },
               { label: 'Delete partner…', danger: true, onSelect: () => setConfirmDelete(true) },
@@ -18820,7 +18821,7 @@
             <p class="page-sub">The nonprofits we serve, as cards in the Nonprofit Partners section of the Community page, in this order. Every partner appears there; the logo is optional. Changes go live when you publish.</p>
           </div>
           <div class="ppl-head__actions">
-            <a class="btn btn-ghost btn-sm" href="/community/#nonprofit-partners" target="_blank" rel="noopener">Community page ${pplIcon.external}</a>
+            <a class="btn btn-ghost btn-sm" href=${sitePath('/community/#nonprofit-partners')} target="_blank" rel="noopener">Community page ${pplIcon.external}</a>
             <button type="button" class="btn btn-ghost btn-sm" onClick=${() => setDeleted(true)}>Recently deleted</button>
             <button class="btn btn-primary" onClick=${onAdd}>${kdIcon.plus} Add a community partner</button>
           </div>
@@ -18985,7 +18986,7 @@
           </div>
           <div class="kd-ed-actions">
             ${slug ? html`<${PplMenu} label="More actions" items=${[
-              { label: 'See the Community page', onSelect: () => window.open('/community/#nonprofit-partners', '_blank', 'noopener') },
+              { label: 'See the Community page', onSelect: () => window.open(sitePath('/community/#nonprofit-partners'), '_blank', 'noopener') },
               { label: 'History', onSelect: () => setHistoryOpen(true) },
               { divider: true },
               { label: 'Delete…', danger: true, onSelect: () => setConfirmDelete(true) },
@@ -20149,7 +20150,7 @@ ${sections || '<p>No one yet.</p>'}
           </ul>
           <${PplMenu} label=${`Actions for ${p.name}`} items=${[
             { label: 'Edit', onSelect: () => onEdit(p.slug) },
-            tsIsListed(p) ? { label: 'View on the site', hint: G.anchorHint, onSelect: () => window.open(G.anchor, '_blank', 'noopener') } : null,
+            tsIsListed(p) ? { label: 'View on the site', hint: G.anchorHint, onSelect: () => window.open(sitePath(G.anchor), '_blank', 'noopener') } : null,
             { divider: true },
             p.status === 'alumni'
               ? { label: 'Restore to active', hint: 'Back on the site after the next publish', onSelect: () => setStatus(p, 'active') }
@@ -21851,7 +21852,7 @@ ${sections || '<p>No one yet.</p>'}
           <div class="kd-row__side">${a.tag ? html`<span class="tag">${a.tag}</span>` : null}</div>
           <${PplMenu} label=${`Actions for ${a.title}`} items=${[
             { label: 'Edit', onSelect: () => onEdit(a.slug) },
-            a.publishStatus !== 'draft' ? { label: 'View on the site', hint: `/resources/${a.slug}/`, onSelect: () => window.open(`/resources/${a.slug}/`, '_blank', 'noopener') } : null,
+            a.publishStatus !== 'draft' ? { label: 'View on the site', hint: `/resources/${a.slug}/`, onSelect: () => window.open(sitePath(`/resources/${a.slug}/`), '_blank', 'noopener') } : null,
             { divider: true },
             { label: 'Delete…', danger: true, onSelect: () => onDelete(a) },
           ]} />
@@ -21879,7 +21880,7 @@ ${sections || '<p>No one yet.</p>'}
             <p class="page-sub">${kdPlural(articles.length, 'guide')} on the Resources page, in this order. Changes go live when you publish.</p>
           </div>
           <div class="kd-head__actions">
-            <a class="btn btn-ghost btn-sm" href="/resources/" target="_blank" rel="noopener">Resources page ${kdIcon.external}</a>
+            <a class="btn btn-ghost btn-sm" href=${sitePath('/resources/')} target="_blank" rel="noopener">Resources page ${kdIcon.external}</a>
             <button type="button" class="btn btn-primary" onClick=${onAdd}>${kdIcon.plus} Add an article</button>
           </div>
         </div>
@@ -22025,7 +22026,7 @@ ${sections || '<p>No one yet.</p>'}
           <div>
             <h2 class="u-row-center">${data.title || (slug ? 'Untitled guide' : 'New guide')} <${PublishBadge} type="articles" slug=${slug} draft=${data.publishStatus === 'draft'} /></h2>
             <p class="page-sub">${slug
-              ? html`On the Resources page at <a class="link" href=${`/resources/${data.slug}/`} target="_blank" rel="noopener">/resources/${data.slug}/</a>. Changes go live when you publish.`
+              ? html`On the Resources page at <a class="link" href=${sitePath(`/resources/${data.slug}/`)} target="_blank" rel="noopener">/resources/${data.slug}/</a>. Changes go live when you publish.`
               : 'A guide on the Resources page. It goes live when you save and publish.'}</p>
           </div>
           <div class="kd-head__actions">
@@ -22216,7 +22217,7 @@ ${sections || '<p>No one yet.</p>'}
           </div>
           <${PplMenu} label=${`Actions for ${e.title}`} width=${240} items=${[
             { label: 'Edit', onSelect: () => onEdit(e.slug) },
-            e.publishStatus !== 'draft' && st !== 'cancelled' ? { label: 'View on the site', hint: path, onSelect: () => window.open(path, '_blank', 'noopener') } : null,
+            e.publishStatus !== 'draft' && st !== 'cancelled' ? { label: 'View on the site', hint: path, onSelect: () => window.open(sitePath(path), '_blank', 'noopener') } : null,
             st === 'upcoming' && onToggleFeatured ? { label: e.featured ? 'Stop featuring it' : 'Feature it', hint: e.featured ? null : 'Leads the Events page', onSelect: () => toggleFeatured(e) } : null,
             { divider: true },
             { label: 'Delete…', danger: true, onSelect: () => onDelete(e) },
@@ -22244,7 +22245,7 @@ ${sections || '<p>No one yet.</p>'}
             <p class="page-sub">${kdPlural(events.length, 'event')}. Each has its page on the site; once one is over, its page becomes the thank-you with the photos and the sponsors. Changes go live when you publish.</p>
           </div>
           <div class="kd-head__actions">
-            <a class="btn btn-ghost btn-sm" href="/events/" target="_blank" rel="noopener">Events page ${kdIcon.external}</a>
+            <a class="btn btn-ghost btn-sm" href=${sitePath('/events/')} target="_blank" rel="noopener">Events page ${kdIcon.external}</a>
             <button type="button" class="btn btn-primary" onClick=${onAdd}>${kdIcon.plus} Add an event</button>
           </div>
         </div>
@@ -23044,7 +23045,7 @@ ${sections || '<p>No one yet.</p>'}
           </div>
           <${PplMenu} label=${`Actions for ${p.name}`} items=${[
             { label: 'Edit', onSelect: () => onEdit(p.slug) },
-            CS.isListed(p) && CS.hasPage(p) ? { label: 'View on the site', hint: `/community/${p.slug}/`, onSelect: () => window.open(`/community/${p.slug}/`, '_blank', 'noopener') } : null,
+            CS.isListed(p) && CS.hasPage(p) ? { label: 'View on the site', hint: `/community/${p.slug}/`, onSelect: () => window.open(sitePath(`/community/${p.slug}/`), '_blank', 'noopener') } : null,
             jobId ? { label: 'Open in JobTread', onSelect: () => window.open(JT_JOB_URL(jobId), '_blank', 'noopener') } : null,
             { label: pinned ? 'Unpin from the Dashboard' : 'Pin to the Dashboard', onSelect: () => togglePin(p.slug) },
             { divider: true },
@@ -23089,7 +23090,7 @@ ${sections || '<p>No one yet.</p>'}
             <p class="page-sub">${kdPlural(projects.length, 'project')}, the number the Community page shows. Listed in its order. Changes go live when you publish.</p>
           </div>
           <div class="kd-head__actions">
-            <a class="btn btn-ghost btn-sm" href="/community/" target="_blank" rel="noopener">Community page ${kdIcon.external}</a>
+            <a class="btn btn-ghost btn-sm" href=${sitePath('/community/')} target="_blank" rel="noopener">Community page ${kdIcon.external}</a>
             <button type="button" class="btn btn-primary" onClick=${onAdd}>${kdIcon.plus} Add a project</button>
           </div>
         </div>
@@ -23754,7 +23755,7 @@ ${sections || '<p>No one yet.</p>'}
               <p class="kd-ed-id__sub">
                 <span class=${`kd-status kd-status--${data.status}`}>${status.label}</span>
                 ${data.year ? html`<span>${data.year}</span>` : null}
-                ${slug && listed && page ? html`<a href=${`/community/${slug}/`} target="_blank" rel="noopener">/community/${slug}/ ${kdIcon.external}</a>`
+                ${slug && listed && page ? html`<a href=${sitePath(`/community/${slug}/`)} target="_blank" rel="noopener">/community/${slug}/ ${kdIcon.external}</a>`
                   : html`<span class="text-muted">${page ? 'Hidden' : 'No page yet'}</span>`}
               </p>
             </div>
@@ -23762,7 +23763,7 @@ ${sections || '<p>No one yet.</p>'}
           <div class="kd-ed-actions">
             <button type="button" class="btn btn-ghost btn-sm" aria-pressed=${showPreview} onClick=${() => setShowPreview((v) => !v)}>Preview</button>
             ${slug ? html`<${PplMenu} label="More actions" items=${[
-              listed && page ? { label: 'View on the site', hint: `/community/${slug}/`, onSelect: () => window.open(`/community/${slug}/`, '_blank', 'noopener') } : null,
+              listed && page ? { label: 'View on the site', hint: `/community/${slug}/`, onSelect: () => window.open(sitePath(`/community/${slug}/`), '_blank', 'noopener') } : null,
               { label: pinned ? 'Unpin from the Dashboard' : 'Pin to the Dashboard', onSelect: () => setFavs([...toggleFavorite('community', slug)]) },
               { divider: true },
               { label: 'Delete project…', danger: true, onSelect: () => setConfirmDelete(true) },
@@ -23849,7 +23850,7 @@ ${sections || '<p>No one yet.</p>'}
             <${CmCard} p=${record} />
             <dl class="kd-facts">
               <div><dt>Card</dt><dd>${listed ? (page ? 'Links to the project’s page' : 'Not a link yet (no page)') : 'Hidden'}</dd></div>
-              <div><dt>Page</dt><dd>${slug && listed && page ? html`<a href=${`/community/${slug}/`} target="_blank" rel="noopener">/community/${slug}/ ${kdIcon.external}</a>`
+              <div><dt>Page</dt><dd>${slug && listed && page ? html`<a href=${sitePath(`/community/${slug}/`)} target="_blank" rel="noopener">/community/${slug}/ ${kdIcon.external}</a>`
                 : page ? html`<code>/community/${slug || data.slug || '…'}/</code> <span class="text-muted">${listed ? 'after saving' : 'hidden'}</span>`
                 : html`<button type="button" class="kd-linkbtn" onClick=${() => goTo('story')}>Add a story to make one</button>`}</dd></div>
             </dl>
@@ -24630,7 +24631,7 @@ ${sections || '<p>No one yet.</p>'}
             <p class="page-sub">The tournament’s page: its date and place, sponsorships, sponsors, testimonial, questions and photos. Once it’s over, the page thanks everyone.</p>
             </div>
             <div class="kd-head__actions">
-              <a class="btn btn-ghost btn-sm" href="/events/golf/" target="_blank" rel="noopener">Golf page ${kdIcon.external}</a>
+              <a class="btn btn-ghost btn-sm" href=${sitePath('/events/golf/')} target="_blank" rel="noopener">Golf page ${kdIcon.external}</a>
               <button type="button" class="btn btn-primary" onClick=${handleSave} disabled=${saving || !dirty}>${saving ? html`<span class="spinner spinner-14" /> Saving…` : dirty ? 'Save' : html`${kdIcon.check} Saved`}</button>
             </div>
           </div>
@@ -25323,7 +25324,7 @@ ${sections || '<p>No one yet.</p>'}
             <p class="page-sub">The gala’s page: this year’s theme, tables and tickets, the evening, the auction, sponsors, a testimonial, questions and photos. The morning after, it becomes the thank-you.</p>
             </div>
             <div class="kd-head__actions">
-              <a class="btn btn-ghost btn-sm" href="/events/gala/" target="_blank" rel="noopener">Gala page ${kdIcon.external}</a>
+              <a class="btn btn-ghost btn-sm" href=${sitePath('/events/gala/')} target="_blank" rel="noopener">Gala page ${kdIcon.external}</a>
               <button type="button" class="btn btn-primary" onClick=${handleSave} disabled=${saving || !dirty}>${saving ? html`<span class="spinner spinner-14" /> Saving…` : dirty ? 'Save' : html`${kdIcon.check} Saved`}</button>
             </div>
           </div>
@@ -25973,7 +25974,7 @@ ${sections || '<p>No one yet.</p>'}
       const [mod, setMod] = useState(() => lazyNow(applicationsModule));
       const [err, setErr] = useState(null);
       const load = () => {
-        applicationsModule ||= lazyKeep(import('./applications.js'));
+        applicationsModule ||= lazyKeep(import('/admin/applications.js'));
         applicationsModule.then((m) => setMod(m)).catch((e) => { applicationsModule = null; setErr(e.message); });
       };
       useEffect(load, []);
@@ -25987,7 +25988,7 @@ ${sections || '<p>No one yet.</p>'}
     // Kept in ./advisory-applications.js, loaded on first visit. Add to Advisory Board
     // saves through the admin's own api and person record, passed in as a kit.
     let advisoryModule = null;
-    const loadAdvisory = () => (advisoryModule ||= import('./advisory-applications.js').catch((e) => { advisoryModule = null; throw e; }));
+    const loadAdvisory = () => (advisoryModule ||= import('/admin/advisory-applications.js').catch((e) => { advisoryModule = null; throw e; }));
     function AdvisoryApplicationsLazy({ addToast, team, onTeamChanged, onOpenPerson }) {
       const [mod, setMod] = useState(null);
       const [err, setErr] = useState(null);
@@ -26012,7 +26013,7 @@ ${sections || '<p>No one yet.</p>'}
       const [mod, setMod] = useState(() => lazyNow(siteConfigModule));
       const [err, setErr] = useState(null);
       const load = () => {
-        siteConfigModule ||= lazyKeep(import('./site-config.js'));
+        siteConfigModule ||= lazyKeep(import('/admin/site-config.js'));
         siteConfigModule.then((m) => setMod(m)).catch((e) => { siteConfigModule = null; setErr(e.message); });
       };
       useEffect(load, []);
@@ -26030,7 +26031,7 @@ ${sections || '<p>No one yet.</p>'}
       const [err, setErr] = useState(null);
       const kit = useMemo(() => ({ api, PagePreview, ImagePicker, PublishBadge, KdDialog, KdHistoryDialog, useContentHistory, OutletDialog: MediaLogoDialog }), []);
       const load = () => {
-        pressModule ||= lazyKeep(import('./press.js'));
+        pressModule ||= lazyKeep(import('/admin/press.js'));
         pressModule.then((m) => setMod(m)).catch((e) => { pressModule = null; setErr(e.message); });
       };
       useEffect(load, []);
@@ -26460,7 +26461,7 @@ ${sections || '<p>No one yet.</p>'}
                 <span class="pub-tracker__mark" aria-hidden="true">${k.state === 'checking' ? html`<span class="spinner spinner-12" />` : k.state === 'missing' ? icons.warning : k.state === 'ok' ? icons.check : html`<span class="pub-tracker__bullet" />`}</span>
                 <span class="pub-tracker__name">${k.name}</span>
                 <span class="pub-tracker__detail">${k.state === 'checking' ? 'Checking the site…' : k.detail}</span>
-                ${k.url && k.state !== 'checking' ? html`<a href=${k.url} target="_blank" rel="noopener">View ↗</a>` : null}
+                ${k.url && k.state !== 'checking' ? html`<a href=${sitePath(k.url)} target="_blank" rel="noopener">View ↗</a>` : null}
               </li>`)}
             </ul>` : html`<p class="pub-tracker__stage">The site finished updating.</p>`,
             missing ? html`<p class="pub-tracker__stage">The site finished updating but ${missing === 1 ? 'this page doesn’t' : 'these pages don’t'} show the saved version yet. If ${missing === 1 ? 'it was' : 'they were'} edited during the update, publish again.</p>` : null,
@@ -26541,7 +26542,7 @@ ${sections || '<p>No one yet.</p>'}
           { type: 'page', label: 'What went out', meta: 'Emails & invites', id: 'messages', hash: '#messages/sent', section: 'Pages' },
           { type: 'page', label: 'Audit log (who changed what)', meta: 'History', id: 'history', section: 'Pages' },
           { type: 'page', label: 'Publish history', meta: 'History', id: 'history', subTab: 'publishes', section: 'Pages' },
-          { type: 'link', label: 'View site', meta: 'sunshineonaranneyday.com', href: '/', section: 'Links' },
+          { type: 'link', label: 'View site', meta: 'sunshineonaranneyday.com', href: sitePath('/'), section: 'Links' },
           { type: 'link', label: 'GitHub repository', meta: 'The site’s code', href: 'https://github.com/sunshineonaranneyday/soard-site', section: 'Links' },
         ];
         const actions = [
@@ -26962,19 +26963,19 @@ ${sections || '<p>No one yet.</p>'}
     function lazyKeep(p) { p.then((m) => lazyDone.set(p, m), () => {}); return p; }
     function lazyNow(p) { return (p && lazyDone.get(p)) || null; }
     const NAV_PRELOAD = {
-      applications: [() => applicationsModule, (p) => { applicationsModule = p; }, './applications.js'],
-      'demo-day': [() => demoInvitesModule, (p) => { demoInvitesModule = p; }, './demo-invites.js'],
-      media: [() => mediaModule, (p) => { mediaModule = p; }, './media.js'],
-      families: [() => familiesModule, (p) => { familiesModule = p; }, './families.js'],
-      broadcast: [() => controlRoomModule, (p) => { controlRoomModule = p; }, './control-room.js'],
-      'press-hub': [() => pressModule, (p) => { pressModule = p; }, './press.js'],
-      'site-hub': [() => siteConfigModule, (p) => { siteConfigModule = p; }, './site-config.js'],
-      requests: [() => serviceRequestsModule, (p) => { serviceRequestsModule = p; }, './service-requests.js'],
-      messages: [() => messagesModule, (p) => { messagesModule = p; }, './messages.js'],
-      automations: [() => automationsModule, (p) => { automationsModule = p; }, './automations.js'],
-      'job-costs': [() => jobCostsModule, (p) => { jobCostsModule = p; }, './job-costs.js'],
-      donors: [() => donorsModule, (p) => { donorsModule = p; }, './donors.js'],
-      board: [() => boardModule, (p) => { boardModule = p; }, './board-admin.js'],
+      applications: [() => applicationsModule, (p) => { applicationsModule = p; }, '/admin/applications.js'],
+      'demo-day': [() => demoInvitesModule, (p) => { demoInvitesModule = p; }, '/admin/demo-invites.js'],
+      media: [() => mediaModule, (p) => { mediaModule = p; }, '/admin/media.js'],
+      families: [() => familiesModule, (p) => { familiesModule = p; }, '/admin/families.js'],
+      broadcast: [() => controlRoomModule, (p) => { controlRoomModule = p; }, '/admin/control-room.js'],
+      'press-hub': [() => pressModule, (p) => { pressModule = p; }, '/admin/press.js'],
+      'site-hub': [() => siteConfigModule, (p) => { siteConfigModule = p; }, '/admin/site-config.js'],
+      requests: [() => serviceRequestsModule, (p) => { serviceRequestsModule = p; }, '/admin/service-requests.js'],
+      messages: [() => messagesModule, (p) => { messagesModule = p; }, '/admin/messages.js'],
+      automations: [() => automationsModule, (p) => { automationsModule = p; }, '/admin/automations.js'],
+      'job-costs': [() => jobCostsModule, (p) => { jobCostsModule = p; }, '/admin/job-costs.js'],
+      donors: [() => donorsModule, (p) => { donorsModule = p; }, '/admin/donors.js'],
+      board: [() => boardModule, (p) => { boardModule = p; }, '/admin/board-admin.js'],
     };
     /** Start loading an area's code (hover, focus, or a quiet moment after the admin opens) */
     function preloadArea(id) {
@@ -27742,8 +27743,8 @@ ${sections || '<p>No one yet.</p>'}
         const staffMail = /@soardcharity\.com$/i.test(me.email);
         fetch('/api/media-admin?me=1', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
           .then((j) => {
-            if (j?.me?.role === 'media') location.replace('/admin/media/');
-            else if (!staffMail) location.replace('/admin/board/');
+            if (j?.me?.role === 'media') location.replace(adminPath('/media/'));
+            else if (!staffMail) location.replace(adminPath('/board/'));
           });
       }, [me]);
       // Everyone who shows who did something (audit log, Dashboard, Publish) reads People from here
@@ -28114,7 +28115,7 @@ ${sections || '<p>No one yet.</p>'}
               <img src="https://sunshineonaranneyday.com/cdn-cgi/imagedelivery/ROYFuPmfN2vPS6mt5sCkZQ/brand-logo-admin/w=128" alt="" />
               <span>SOARD Admin</span>
             </div>
-            <a class="mobile-bar-link" href="/" target="_blank" rel="noopener" aria-label="View site (opens in a new tab)">${icons.external}</a>
+            <a class="mobile-bar-link" href=${sitePath('/')} target="_blank" rel="noopener" aria-label="View site (opens in a new tab)">${icons.external}</a>
             <button class="mobile-bar-search" onClick=${() => setCmdPaletteOpen(true)} aria-label="Search">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
             </button>
@@ -28128,7 +28129,7 @@ ${sections || '<p>No one yet.</p>'}
                   <img src="https://sunshineonaranneyday.com/cdn-cgi/imagedelivery/ROYFuPmfN2vPS6mt5sCkZQ/brand-logo-admin/w=128" alt="" />
                   <span class="side-brand-name"><strong>SOARD</strong> <small>Admin</small></span>
                 </a>
-                <a class="side-icon-btn" href="/" target="_blank" rel="noopener" aria-label="View site (opens in a new tab)" title="View site">${icons.external}</a>
+                <a class="side-icon-btn" href=${sitePath('/')} target="_blank" rel="noopener" aria-label="View site (opens in a new tab)" title="View site">${icons.external}</a>
                 <button class="side-icon-btn" onClick=${toggleRail} aria-label="Collapse the sidebar" title="Collapse the sidebar ( [ )">${icons.panelClose}</button>
               </div>
               <button class="side-expand" onClick=${toggleRail} aria-label="Expand the sidebar" data-tip="Expand the sidebar" data-tip-key="[">

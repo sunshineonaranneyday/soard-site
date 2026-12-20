@@ -196,7 +196,7 @@ ${out ? '<p class="note">You’re signed out of the SOARD connection. That’s a
 <p>This address is for Claude, not for a browser. To use SOARD in Claude:</p>
 <ol><li>Open Claude, then <strong>Settings</strong>, then <strong>Connectors</strong>.</li><li>Find <strong>SOARD</strong> and press <strong>Connect</strong>.</li><li>Sign in with your SOARD Google account.</li></ol>
 <p>Then start a new chat and try <code>Lizzie’s schedule</code> or <code>photos for Lizzie</code>, or press <strong>+</strong> and choose <strong>SOARD</strong> for the shortcuts.</p>
-<p><a href="/admin/">Go to the admin</a></p>
+<p><a href="https://admin.sunshineonaranneyday.com/">Go to the admin</a></p>
 </main></body></html>`;
   return new Response(body, { status: 200, headers: {
     'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',

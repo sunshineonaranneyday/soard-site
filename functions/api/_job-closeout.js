@@ -30,13 +30,14 @@ import { buildsOf, roomTotal, buildSummary, BUILDS } from '../../public/admin/ki
 import { RAMP_CODE_ID } from './_jobtread-bills.js';
 import { madeClosed } from './_jt-jobs.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 export const HISTORY_FROM = '2025-01-01';
 const NEW_CLOSE_DAYS = 14;          // a job closed within this many days is news; older ones are history
 const PER_RUN = 4;                  // jobs read per heartbeat (each is a few JobTread calls)
 const CODED_SHARE_MIN = 0.8;        // a close-out teaches the builder when 80% of its spend is on real codes
 const CODE_SEEN_MIN = 0.3;          // a code is suggested when 30% of comparable jobs used it
 const STATE_KEY = 'closeouts';
-const ADMIN = `${SITE_ORIGIN}/admin/#job-costs`;
+const ADMIN = `${ADMIN_ORIGIN}/#job-costs`;
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS job_closeouts (

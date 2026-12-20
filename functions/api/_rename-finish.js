@@ -202,7 +202,7 @@ async function tellStuck(DB, n, tell, now, resolve = null) {
       level: 'warn', title: `A change of web address on People didn’t finish: “${n.from}” to “${n.to}”`,
       detail: `${who.name ? `${who.name}’s` : 'Someone’s'} web address was changed from “${n.from}” to “${n.to}”, and ${where}. ${why}`,
       fix: `Settle it in the admin on People: the note at the top lets you ${ways}. Until then the site won’t give “${n.from}” or “${n.to}” to anyone, or change the address of anyone at them.`,
-      url: 'https://sunshineonaranneyday.com/admin/#people', urlLabel: 'Open People', issue: ISSUE(n.from),
+      url: 'https://admin.sunshineonaranneyday.com/#people', urlLabel: 'Open People', issue: ISSUE(n.from),
     });
     // Settled on People while this was going out: settleStuck's own "Resolved" found no post yet to say it on, so it's
     // said here, and the post never stays open over records a person already settled (a read that fails says nothing)

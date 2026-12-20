@@ -13,6 +13,7 @@ import { linkState, answerFromLink, sendNotice, LINK_STATUS } from './_advisory-
 import { escapeHtml, SITE_ORIGIN } from './_broadcast-notify.js';
 import { ensureAdvisory } from './_advisory.js';
 
+import { ADMIN_ORIGIN } from '../_admin-host.js';
 function page(title, body, { status = 200 } = {}) {
   return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><title>${escapeHtml(title)} · SOARD Advisory Board</title>
@@ -28,7 +29,7 @@ button,a.b{display:inline-block;font:600 16px Outfit,sans-serif;background:#FFDA
 button:focus-visible,a.b:focus-visible,textarea:focus-visible{outline:3px solid #2D2E33;outline-offset:2px}
 </style></head><body><main>${body}</main></body></html>`, { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' } });
 }
-const OPEN = `<a class="b" href="${SITE_ORIGIN}/admin/advisory/">Open the page</a>`;
+const OPEN = `<a class="b" href="${ADMIN_ORIGIN}/advisory/">Open the page</a>`;
 /**
  * A link that can't take an answer, in true words for each case (Advisory Board QA round 21: every case said "This
  * link has expired" and offered a page that someone who left can't open). GET and POST say the same: both ask
