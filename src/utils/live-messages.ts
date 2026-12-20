@@ -178,6 +178,7 @@ export function createMessages(opts: Options) {
   }
   latest?.addEventListener('animationend', () => latest.classList.remove('is-new'));
   latest?.addEventListener('click', () => {
+    cancelRestore();
     if (!list?.children.length) { form?.querySelector<HTMLTextAreaElement>('textarea[name="body"]')?.focus(); return; }
     (wall || list)?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
     toEnd();
@@ -233,13 +234,28 @@ export function createMessages(opts: Options) {
   const docked = () => !!compose && getComputedStyle(compose).position === 'fixed';
   const vv = window.visualViewport;
   let kbFrame = 0;
+  let kbNow = 0;
   const onViewport = () => {
     if (!compose) return;
     const typingHere = compose.contains(document.activeElement) && docked();
-    const kb = typingHere && vv && vv.scale < 1.05 ? Math.max(0, Math.round(innerHeight - vv.height - vv.offsetTop)) : 0;
-    if (kb) compose.style.setProperty('--kb', `${kb}px`); else compose.style.removeProperty('--kb');
-    // (with the keyboard up the box sits on it, not over the home bar: no room kept for that, LiveMessages.astro)
-    if (kb) compose.dataset.kb = ''; else delete compose.dataset.kb;
+    if (typingHere && vv && vv.scale < 1.05) {
+      // Measure against the fixed bar's real layout-viewport bottom (getBoundingClientRect().bottom + kbNow),
+      // which matches position: fixed; bottom: var(--kb) even when iOS Safari's toolbars shift innerHeight,
+      // and clamp negative vv.offsetTop from rubber-band overscroll.
+      const rect = compose.getBoundingClientRect();
+      const layoutBottom = rect.height > 0 ? rect.bottom + kbNow : innerHeight;
+      const visualBottom = Math.max(0, vv.offsetTop) + vv.height;
+      const kb = Math.max(0, Math.round(layoutBottom - visualBottom));
+      const kbOpen = layoutBottom - vv.height > 100;
+      kbNow = kb;
+      if (kb) compose.style.setProperty('--kb', `${kb}px`); else compose.style.removeProperty('--kb');
+      // (with the keyboard up the box sits on it, not over the home bar: no room kept for that, LiveMessages.astro)
+      if (kb || kbOpen) compose.dataset.kb = ''; else delete compose.dataset.kb;
+    } else {
+      kbNow = 0;
+      compose.style.removeProperty('--kb');
+      delete compose.dataset.kb;
+    }
   };
   const onViewportSoon = () => { cancelAnimationFrame(kbFrame); kbFrame = requestAnimationFrame(onViewport); };
   vv?.addEventListener('resize', onViewportSoon);
@@ -247,16 +263,23 @@ export function createMessages(opts: Options) {
   compose?.addEventListener('focusin', onViewportSoon);
   compose?.addEventListener('focusout', onViewportSoon);
   // An iPhone scrolls the page as its keyboard comes up, to show the box above it (the video goes off the top). Once
-  // you're done writing, the page goes back to where you were, the video, unless you scrolled it yourself meanwhile
+  // you're done writing, the page goes back to where you were, the video, unless you scrolled or interacted meanwhile
   let restoreY: number | null = null;
   let scrolledSelf = false;
   let restoreTimer: ReturnType<typeof setTimeout> | undefined;
+  const cancelRestore = () => {
+    if (restoreTimer !== undefined) { clearTimeout(restoreTimer); restoreTimer = undefined; }
+  };
+  const onSelfScroll = (e: Event) => {
+    if (restoreY !== null && !compose?.contains(e.target as Node | null)) scrolledSelf = true;
+    cancelRestore();
+  };
   compose?.addEventListener('focusin', (e) => {
     if (!docked() || compose?.contains(e.relatedTarget as Node | null)) return;
-    clearTimeout(restoreTimer);
+    cancelRestore();
     restoreY = scrollY; scrolledSelf = false;
   });
-  const onSelfScroll = () => { if (restoreY !== null) scrolledSelf = true; };
+  addEventListener('touchstart', cancelRestore, { passive: true });
   addEventListener('touchmove', onSelfScroll, { passive: true });
   addEventListener('wheel', onSelfScroll, { passive: true });
   compose?.addEventListener('focusout', (e) => {
@@ -266,6 +289,7 @@ export function createMessages(opts: Options) {
     if (scrolledSelf) return;
     // (once the keyboard has gone and the page has its height back)
     restoreTimer = setTimeout(() => {
+      restoreTimer = undefined;
       if (compose?.contains(document.activeElement) || Math.abs(scrollY - y) < 8) return;
       scrollTo({ top: y, behavior: reduced ? 'auto' : 'smooth' });
     }, 350);
@@ -317,18 +341,45 @@ export function createMessages(opts: Options) {
     };
     const typed = () => {
       const n = bodyInput?.value.length || 0;
+      const ready = (bodyInput?.value.trim().length || 0) >= 2;
       if (count) { count.textContent = `${n}/280`; count.hidden = n < 200; }
-      send?.classList.toggle('is-ready', (bodyInput?.value.trim().length || 0) >= 2);
+      send?.classList.toggle('is-ready', ready);
+      if (nameInput) nameInput.enterKeyHint = ready ? 'send' : 'next';
       fitBody();
     };
-    // Enter posts (the keyboard's Send key too). A message is one paragraph, as it's posted and kept for the family, so
-    // Shift+Enter makes no new line either; pasted lines join with a space
-    bodyInput?.addEventListener('keydown', (e) => {
+    // Pressing Enter in the name field moves cleanly to the message box when no message is typed yet (no error);
+    // once a message is already typed, Enter submits straight away
+    nameInput?.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || e.isComposing) return;
+      if (!bodyInput?.value.trim()) {
+        e.preventDefault();
+        bodyInput?.focus();
+      }
+    });
+    // Enter posts (the keyboard's Send key too, including Android soft keyboards that fire beforeinput insertLineBreak
+    // without a standard Enter keydown). A message is one paragraph, as it's posted and kept for the family, so
+    // Shift+Enter makes no new line either; pasted lines join with a space
+    let shiftEnter = false;
+    bodyInput?.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.isComposing) { shiftEnter = false; return; }
+      shiftEnter = e.shiftKey;
       e.preventDefault();
       if (!e.shiftKey) form.requestSubmit();
     });
-    bodyInput?.addEventListener('input', () => { if (bodyInput.value.includes('\n')) { const at = bodyInput.selectionStart; bodyInput.value = bodyInput.value.replace(/\s*\n\s*/g, ' '); bodyInput.setSelectionRange(at, at); } });
+    bodyInput?.addEventListener('beforeinput', (e) => {
+      if (e.inputType === 'insertLineBreak' && !shiftEnter) {
+        e.preventDefault();
+        form.requestSubmit();
+      }
+    });
+    bodyInput?.addEventListener('input', () => {
+      if (bodyInput.value.includes('\n')) {
+        const at = bodyInput.selectionStart ?? bodyInput.value.length;
+        const before = bodyInput.value.slice(0, at).replace(/\s*\n\s*/g, ' ');
+        bodyInput.value = bodyInput.value.replace(/\s*\n\s*/g, ' ');
+        bodyInput.setSelectionRange(before.length, before.length);
+      }
+    });
     let noteTimer: ReturnType<typeof setTimeout> | undefined;
     let posting = false;
     const say = (text: string, error = false, forMs = 0) => {
@@ -343,14 +394,14 @@ export function createMessages(opts: Options) {
     nameInput?.addEventListener('input', () => { if (!posting && note?.textContent) say(''); });
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
-      // (once at a time: Enter again before the first is back would post it twice; the button is off meanwhile, Enter isn't)
+      // (once at a time: Enter again before the first is back would post it twice; aria-disabled keeps focus in the form)
       if (posting) return;
       const btn = form.querySelector('button[type="submit"]') as HTMLButtonElement;
       const name = nameInput?.value.trim() || '';
       const text = bodyInput?.value.trim() || '';
       if (!name) { say('Add your first name.', true); nameInput?.focus(); return; }
       if (text.length < 2) { say('Write a little more.', true); bodyInput?.focus(); return; }
-      btn.disabled = true; posting = true; say('Posting…');
+      btn.setAttribute('aria-disabled', 'true'); posting = true; say('Posting…');
       try {
         const res = await fetch(MESSAGES_URL, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
@@ -361,16 +412,26 @@ export function createMessages(opts: Options) {
           store('soard-live-name', name);
           if (bodyInput) bodyInput.value = '';
           typed();
-          // (posted: your message on the wall says so, so the note goes after a moment; one held for a person stays)
+          // (posted: your message on the wall says so, so the note goes after a moment; one held for a person stays
+          // on desktop, and clears after 8s on the mobile docked bar so it never crowds the video permanently)
           if (data.status === 'shown' && data.message) { add(data.message, true, true); say('Posted. Thank you!', false, 3500); }
-          else say('Thank you! Your message will show up once someone on our team takes a look.');
+          else say('Thank you! Your message will show up once someone on our team takes a look.', false, docked() ? 8000 : 0);
+          // On a phone's docked bar, dismiss the keyboard after sending so the live video and new message come straight
+          // back into view (the confirmation note stays visible above the bar). On desktop, never leave focus stranded
+          // in the name field after submitting from there.
+          if (docked()) {
+            const act = document.activeElement as HTMLElement | null;
+            if (act && compose?.contains(act)) act.blur();
+          } else if (document.activeElement === nameInput) {
+            bodyInput?.focus({ preventScroll: true });
+          }
         } else {
           say(data.error || 'Something went wrong. Please try again.', true);
         }
       } catch {
         say('No connection. Please try again.', true);
       } finally {
-        btn.disabled = false; posting = false;
+        btn.removeAttribute('aria-disabled'); posting = false;
       }
     });
   }
@@ -397,6 +458,7 @@ export function createMessages(opts: Options) {
       vv?.removeEventListener('scroll', onViewportSoon);
       cancelAnimationFrame(kbFrame);
       areaWatch?.disconnect();
+      removeEventListener('touchstart', cancelRestore);
       removeEventListener('touchmove', onSelfScroll);
       removeEventListener('wheel', onSelfScroll);
       clearTimeout(restoreTimer);
