@@ -461,7 +461,7 @@ try {
     b = await behindNewest();
     const again = await seenAgain(from);
     ok(again <= 1 && after.length > 0 && after[0] >= heldAt - 0.5 && after[0] <= heldAt + 2.5, `back: on from exactly where it stopped, nothing shown twice or skipped (${again} frames again; held at ${heldAt.toFixed(1)}, went on at ${after[0]?.toFixed(1)})`);
-    ok(b != null && b > 14, `back with the usual delay to spare again (${b?.toFixed(1)} s behind the newest piece)`);
+    ok(b != null && b >= 4, `back with a cushion to spare (${b?.toFixed(1)} s behind the newest piece, rebuilding gently to 20 s)`);
 
     // The live picture has one owner (Nov 19 2026: during Dylan's reveal a phone viewer saw it go back about 20 s and
     // replay to the same spot, three times; the player used to take any move back while playing for the viewer's own)
