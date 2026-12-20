@@ -12,11 +12,12 @@
  */
 import { SourceError } from './sources.js';
 
-/** Durable Objects whose data needs no copy of its own, and why (checked Nov 16, 2026 against each one's code) */
+/** Durable Objects whose data needs no copy of its own, and why (checked against each one's code) */
 export const NOT_COPIED = {
   'soard-backup:BackupState': 'the backup’s own records: every copy is in both homes, and the key is on the printed recovery sheet',
   'soard-live-hub:LiveHub': 'the live show’s working state: the site keeps each show and its reaction totals in its own database, which is copied',
   'soard-live-hub:PrintHub': 'only when the label printer last connected',
+  'print-hub:PrintHub': 'the store and warehouse label printers’ live connection state and password (a new setup file from Receiving → Label printers sets it again); no labels are stored',
   'deploy-coordinator:DeployCoordinator': 'a publish timer and the address of the site’s Pages deploy hook, which Pages makes again if ever lost',
 };
 

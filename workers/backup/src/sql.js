@@ -17,6 +17,8 @@
  * only ever see the whole value.
  */
 
+import { createHash } from 'node:crypto';
+
 export const STATEMENT_MAX = 90_000; // D1's limit is 100 KB a statement
 const PIECE = 32_000; // a long value's piece, in bytes (64 KB once written as hex)
 export const HOLD = '_restore_big';
@@ -29,6 +31,9 @@ export class SqlError extends Error {
 }
 
 const HEX = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0').toUpperCase());
+const UNHEX = new Int8Array(128).fill(-1);
+for (let i = 0; i < 10; i++) UNHEX[0x30 + i] = i;
+for (let i = 0; i < 6; i++) { UNHEX[0x41 + i] = 10 + i; UNHEX[0x61 + i] = 10 + i; }
 export function hex(bytes) {
   let s = '';
   for (let i = 0; i < bytes.length; i++) s += HEX[bytes[i]];
@@ -37,10 +42,13 @@ export function hex(bytes) {
 export function unhex(s) {
   if (s.length % 2) throw new SqlError('odd hex');
   const out = new Uint8Array(s.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    const v = parseInt(s.substr(i * 2, 2), 16);
-    if (Number.isNaN(v)) throw new SqlError('not hex');
-    out[i] = v;
+  for (let i = 0, j = 0; i < out.length; i++, j += 2) {
+    const a = s.charCodeAt(j);
+    const b = s.charCodeAt(j + 1);
+    const hi = a < 128 ? UNHEX[a] : -1;
+    const lo = b < 128 ? UNHEX[b] : -1;
+    if ((hi | lo) < 0) throw new SqlError('not hex');
+    out[i] = (hi << 4) | lo;
   }
   return out;
 }
@@ -63,13 +71,25 @@ export function literal(form) {
   if (k === 'b') { if (s.length % 2 || /[^0-9A-F]/.test(s)) throw new SqlError('bad blob'); return enc.encode(`X'${s}'`); }
   if (k === 't') {
     const b = unhex(s);
-    if (b.includes(0) || b.includes(0x0d) || !isUtf8(b)) return enc.encode(`CAST(X'${s}' AS TEXT)`);
     let quotes = 0;
-    for (const c of b) if (c === 0x27) quotes++;
+    let nonAscii = false;
+    for (let i = 0; i < b.length; i++) {
+      const c = b[i];
+      if (c === 0 || c === 0x0d) return enc.encode(`CAST(X'${s}' AS TEXT)`);
+      if (c === 0x27) quotes++;
+      else if (c >= 0x80) nonAscii = true;
+    }
+    if (nonAscii && !isUtf8(b)) return enc.encode(`CAST(X'${s}' AS TEXT)`);
     const out = new Uint8Array(b.length + quotes + 2);
+    if (!quotes) {
+      out[0] = 0x27;
+      out.set(b, 1);
+      out[b.length + 1] = 0x27;
+      return out;
+    }
     let at = 0;
     out[at++] = 0x27;
-    for (const c of b) { out[at++] = c; if (c === 0x27) out[at++] = 0x27; }
+    for (let i = 0; i < b.length; i++) { const c = b[i]; out[at++] = c; if (c === 0x27) out[at++] = 0x27; }
     out[at++] = 0x27;
     return out;
   }
@@ -184,11 +204,14 @@ export function digester() {
   let rows = 0;
   let sum = 0n;
   return {
-    async add(forms) {
-      const d = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(forms.map(canonical).join('|'))));
-      let n = 0n;
-      for (const x of d) n = (n << 8n) | BigInt(x);
-      sum = (sum + n) & MASK;
+    add(forms) {
+      let s = '';
+      for (let i = 0; i < forms.length; i++) {
+        if (i) s += '|';
+        const f = forms[i];
+        s += f[0] === 'r' ? canonical(f) : f;
+      }
+      sum = (sum + BigInt(`0x${createHash('sha256').update(s).digest('hex')}`)) & MASK;
       rows++;
     },
     get value() { return `${rows}:${sum.toString(16).padStart(64, '0')}`; },
