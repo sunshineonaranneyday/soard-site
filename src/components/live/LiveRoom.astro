@@ -129,9 +129,12 @@
      (the next one left of the small ones' column when it shows: that column is the rail plus its gap, and 4px of its
      focus room past the row) */
   .lrm-nav {
-    position: absolute; top: 50%; z-index: 2; width: 42px; height: 42px; margin-top: -21px; padding: 0; border: 0; border-radius: 50%;
+    position: absolute; top: 50%; z-index: 2; width: 42px; height: 42px; min-width: 0; min-height: 0; margin-top: -21px; padding: 0; border: 0; border-radius: 50%;
     display: grid; place-items: center; background: rgba(255, 255, 255, 0.95); color: var(--c-dark); cursor: pointer;
     box-shadow: 0 0 0 1px rgba(30, 31, 37, 0.06), 0 6px 18px rgba(30, 31, 37, 0.18); transition: transform var(--m-quick) var(--m-move), background-color var(--m-quick) var(--m-fade);
+  }
+  @media (hover: none) and (pointer: coarse) {
+    .lrm-nav { width: 44px; height: 44px; margin-top: -22px; }
   }
   .lrm-nav[hidden] { display: none; }
   .lrm-nav svg { width: 20px; height: 20px; }
