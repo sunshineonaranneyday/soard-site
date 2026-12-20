@@ -77,6 +77,12 @@
     .hero[data-party][data-design][data-orientation='portrait'] [data-stage][data-party][data-orientation='portrait']:not([data-fullscreen]) .hds-list {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
+    .hero[data-party][data-design][data-orientation='portrait'] [data-stage][data-party][data-orientation='portrait']:not([data-fullscreen]) .hds-cmp--live .pcmp__enlarge {
+      right: 7px; bottom: 7px; width: 32px; height: 32px;
+    }
+    .hero[data-party][data-design][data-orientation='portrait'] [data-stage][data-party][data-orientation='portrait']:not([data-fullscreen]) .hds-cmp--live .pcmp__enlarge svg {
+      width: 15px; height: 15px;
+    }
   }
   .hero[data-party][data-design][data-orientation='landscape'] .hds { height: var(--hds-h); margin-top: var(--hds-gap); }
   /* Under a landscape picture's controls, the room it takes (LiveStage reads it when the captions go under the picture) */
@@ -159,8 +165,14 @@
   .hds-cmp--live .pcmp__tag { top: 5px; padding: 3px 6px 2px; border-radius: 5px; font-size: 9.5px; letter-spacing: 0.06em; box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.92); }
   .hds-cmp--live .pcmp__tag--before { left: 5px; }
   .hds-cmp--live .pcmp__tag--after { right: 5px; }
-  .hds-cmp--live .pcmp__enlarge { right: 5px; bottom: 5px; width: 28px; height: 28px; }
-  .hds-cmp--live .pcmp__enlarge svg { width: 14px; height: 14px; }
+  /* Compact circular expand control in the rail: min-height 0 prevents global touch 44px min-height from stretching it
+     into an oval, while ::after adds a gentle hit cushion without crowding the center drag knob */
+  .hds-cmp--live .pcmp__enlarge {
+    right: 5px; bottom: 5px; width: 24px; height: 24px; min-width: 0; min-height: 0;
+    box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.94), 0 3px 10px rgba(30, 31, 37, 0.22);
+  }
+  .hds-cmp--live .pcmp__enlarge::after { content: ''; position: absolute; inset: -5px; border-radius: 50%; }
+  .hds-cmp--live .pcmp__enlarge svg { width: 12px; height: 12px; }
 
   @media (max-width: 960px), (pointer: coarse) and (min-aspect-ratio: 7/4) and (max-height: 540px) and (max-width: 1023px), (min-width: 961px) and (max-width: 1100px) and (min-height: 1200px) {
     .hero { --hds-w: clamp(76px, 23vw, 92px); --hds-h: 88px; --hds-gap: 10px; }
