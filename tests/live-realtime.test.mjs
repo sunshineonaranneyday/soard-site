@@ -23,9 +23,9 @@ const admin = await load('functions/admin/realtime.js');
 
 test('everyone keeps the 20 s delay and its rules, number for number', () => {
   assert.equal(LIVE_DELAY_S, 20);
-  // (the module's constants before Dec 4 2026: LIVE_MAX_BEHIND_S 50, AT_LIVE_SLACK_S 6, REBUILD_BELOW_S 15, REBUILD_TO_S 19,
-  // CATCH_UP_ABOVE_S 23, CATCH_UP_TO_S 21, the hold's LIVE_DELAY_S - 2, FIRST_START_S 22, NEW_RECORDING_FROM_START_S 50)
-  assert.deepEqual(livePace(false), { delay: 20, maxBehind: 50, slack: 6, rebuildBelow: 15, rebuildTo: 19, catchUpAbove: 23, catchUpTo: 21, resume: 18, firstStart: 22, fromStart: 50 });
+  // (the module's constants before Dec 4 2026, with resume lowered from 18 to 6 on Dec 18 2026 so a hold resumes
+  // after 3 pieces and rebuilds the 20 s cushion gently at 0.97x instead of stalling 18-30 s on Reconnecting)
+  assert.deepEqual(livePace(false), { delay: 20, maxBehind: 50, slack: 6, rebuildBelow: 15, rebuildTo: 19, catchUpAbove: 23, catchUpTo: 21, resume: 6, firstStart: 22, fromStart: 50 });
   assert.deepEqual(livePace(), livePace(false));
 });
 
