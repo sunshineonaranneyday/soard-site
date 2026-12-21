@@ -23,6 +23,7 @@
 import { activeBoard, activeAdvisors, readState, writeState, PEOPLE_DOWN } from './_board-roles.js';
 import { isEmail } from './_broadcast-notify.js';
 import { peopleEmails } from './_media-people.js';
+import { ADMIN_HOST } from '../_admin-host.js';
 
 const API = 'https://api.cloudflare.com/client/v4';
 export const GROUP_NAME = 'SOARD board (kept by the website)';
@@ -82,6 +83,54 @@ async function cf(env, path, { method = 'GET', body = null, fetchImpl = fetch } 
 const includeOf = (emails) => (emails.length ? emails : [NOBODY]).map((email) => ({ email: { email } }));
 const emailsIn = (group) => (group?.include || []).map((r) => r?.email?.email).filter((e) => e && e !== NOBODY).map((e) => e.toLowerCase()).sort();
 
+const OLD_ACCESS_HOST = /^sunshineonaranneyday\.com(\/|$)/i;
+const appNeedsSubdomainMove = (app) => {
+  if (!app?.id || app.type !== 'self_hosted') return false;
+  const dom = String(app.domain || '');
+  const selfHosted = Array.isArray(app.self_hosted_domains) ? app.self_hosted_domains : [];
+  const dests = Array.isArray(app.destinations) ? app.destinations : [];
+  if (OLD_ACCESS_HOST.test(dom)) return true;
+  if (dests.length) return dests.some((d) => OLD_ACCESS_HOST.test(String(d?.uri || '')));
+  return selfHosted.some((d) => OLD_ACCESS_HOST.test(String(d || '')));
+};
+
+function policyForPut(p) {
+  if (!p) return null;
+  if (p.reusable && p.id) return { id: p.id, ...(p.precedence !== undefined ? { precedence: p.precedence } : {}) };
+  const { id, uid, created_at, updated_at, reusable, app_count, ...rest } = p;
+  return rest;
+}
+
+/**
+ * Move the admin's Cloudflare Access application from sunshineonaranneyday.com/admin
+ * to admin.sunshineonaranneyday.com (same app, same CF_ACCESS_AUD, all policies and
+ * settings preserved). No-op once moved. Never clears policies.
+ */
+async function ensureAdminAccessDomain(env, appSummary, o) {
+  if (!appNeedsSubdomainMove(appSummary)) return { moved: false, app: appSummary, checked: true };
+  try {
+    const full = await cf(env, `/access/apps/${encodeURIComponent(appSummary.id)}`, o);
+    if (!appNeedsSubdomainMove(full)) return { moved: false, app: full, checked: true };
+    const rawPolicies = Array.isArray(full.policies) ? full.policies : [];
+    if (!rawPolicies.length) return { moved: false, app: full, checked: false };
+    const policies = rawPolicies.map(policyForPut).filter(Boolean);
+    const { id, uid, aud, created_at, updated_at, ...writable } = full;
+    const body = {
+      ...writable,
+      type: 'self_hosted',
+      domain: ADMIN_HOST,
+      self_hosted_domains: [ADMIN_HOST],
+      destinations: [{ type: 'public', uri: ADMIN_HOST }],
+      policies,
+    };
+    const updated = await cf(env, `/access/apps/${encodeURIComponent(full.id)}`, { ...o, method: 'PUT', body });
+    return { moved: true, app: updated || full, checked: true };
+  } catch (err) {
+    console.error('[board-access] subdomain move', err?.message || err);
+    return { moved: false, app: appSummary, checked: false };
+  }
+}
+
 /**
  * Bring the Access group up to the board's emails, make sure the policy that
  * names it exists, and see whether the admin's application uses that policy.
@@ -108,11 +157,13 @@ export async function syncBoardAccess(env, { fetchImpl = fetch, now = Date.now()
     let policy = (await cf(env, '/access/policies?per_page=100', o) || []).find((p) => p.name === POLICY_NAME) || null;
     if (!policy) policy = await cf(env, '/access/policies', { ...o, method: 'POST', body: { name: POLICY_NAME, decision: 'allow', include: [{ group: { id: group.id } }] } });
 
-    const app = (await cf(env, '/access/apps?per_page=100', o) || []).find((a) => a.aud === env.CF_ACCESS_AUD) || null;
+    let app = (await cf(env, '/access/apps?per_page=100', o) || []).find((a) => a.aud === env.CF_ACCESS_AUD) || null;
+    const moved = app ? await ensureAdminAccessDomain(env, app, o) : { moved: false, app: null, checked: true };
+    app = moved.app;
     const attached = Boolean(app && (app.policies || []).some((p) => p.id === policy.id));
     return await writeState(env.DB, KEY, {
       ok: true, configured: true, emails: emails.length, hash, groupId: group.id, policyId: policy.id,
-      appName: app?.name || null, appFound: Boolean(app), attached, syncedAt: new Date(now).toISOString(), error: null,
+      appName: app?.name || null, appFound: Boolean(app), attached, accessDomainChecked: moved.checked, syncedAt: new Date(now).toISOString(), error: null,
     });
   } catch (err) {
     // failingSince: when this run of failures began, so a passing outage reads as one (a working sync clears it)
@@ -175,7 +226,7 @@ export async function maybeSyncBoardAccess(env, { fetchImpl = fetch, now = Date.
     const state = await readState(env.DB, KEY);
     let emails;
     try { ({ emails } = await everyoneSignIns(env.DB)); } catch (err) { return await unread(env, state, err, now); }
-    const stale = !state.syncedAt || now - Date.parse(state.syncedAt) > RECHECK_MS || !state.attached;
+    const stale = !state.syncedAt || now - Date.parse(state.syncedAt) > RECHECK_MS || !state.attached || !state.accessDomainChecked;
     if (state.ok && state.hash === await hashOf(emails) && !stale) return null;
     return await syncBoardAccess(env, { fetchImpl, now });
   } catch (err) {
