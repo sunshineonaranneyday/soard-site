@@ -216,3 +216,96 @@ test('the number watching: pages showing the live video, not every page that joi
     Date.now = realNow;
   }
 });
+
+test('pre-reveal lobby presence: counts real people, deduplicates tabs, filters link scanners and staff, pushes to admin only, and records timeline', async () => {
+  const realNow = Date.now;
+  let t = Date.UTC(2026, 11, 20, 20, 30, 0);
+  Date.now = () => t;
+  globalThis.fetch = async () => RealResponse.json({ ok: true });
+  try {
+    const { ctx, hub } = newHub();
+    // Seed an upcoming reveal in storage
+    await ctx.storage.put('state', { id: 'live-777', phase: 'armed', kidSlug: 'mia' });
+
+    // Connect admin socket: gets state + initial presence snapshot immediately
+    await connect(hub, { role: 'admin' });
+    const admin = ctx.getWebSockets('admin')[0];
+    const adminPresence = () => admin.frames().filter((f) => f.type === 'presence').at(-1);
+    assert.equal(adminPresence()?.waiting, 0);
+
+    // Connect 5 site sockets: person1 (2 tabs), person2 (quiet/untouched), scanner (short visit), staff, and regular site pill
+    for (let i = 0; i < 6; i++) await connect(hub, { role: 'site' });
+    const [p1TabA, p1TabB, p2Still, scanner, staffWs, pill] = ctx.getWebSockets('site');
+    const say = (ws, m) => hub.webSocketMessage(ws, JSON.stringify(m));
+
+    // Person 1 opens two visible tabs and interacts (human = 1): counts ONCE
+    await say(p1TabA, { t: 'lobby', on: 1, h: 1, vis: 1, id: 'viewer11111111' });
+    await say(p1TabB, { t: 'lobby', on: 1, h: 1, vis: 1, id: 'viewer11111111' });
+    // Scanner opens /live without touching anything: NOT counted immediately
+    await say(scanner, { t: 'lobby', on: 1, h: 0, vis: 1, id: 'scanner1111111' });
+    // Person 2 opens /live and puts phone down without touching screen: NOT counted immediately
+    await say(p2Still, { t: 'lobby', on: 1, h: 0, vis: 1, id: 'viewer22222222' });
+    // Staff opens /live: tracked separately in waitingStaff, never inflates waiting
+    await say(staffWs, { t: 'lobby', on: 1, h: 1, vis: 1, s: 1, id: 'staff111111111' });
+
+    assert.deepEqual(hub.lobbyStats(), { waiting: 1, waitingAway: 0, waitingStaff: 1 });
+    assert.equal(hub.watchingCount(), 0, 'lobby never pollutes public live watching count');
+
+    // Push presence and check admin receives it, while site sockets never get admin presence frames
+    await hub.pushPresence();
+    assert.equal(adminPresence()?.waiting, 1);
+    assert.equal(adminPresence()?.waitingStaff, 1);
+    assert.equal(adminPresence()?.lobby?.peak, 1);
+    assert.equal(pill.frames().some((f) => f.type === 'presence'), false, 'site sockets never receive admin presence');
+
+    // 45s later: scanner leaves (typical email link scanner dwell); person 2 pings and stays
+    t += 45_000;
+    ctx.pings.set(p1TabA, t);
+    ctx.pings.set(p2Still, t);
+    ctx.pings.set(staffWs, t);
+    await hub.webSocketClose(scanner, 1000, 'bye');
+    assert.deepEqual(hub.lobbyStats(), { waiting: 1, waitingAway: 0, waitingStaff: 1 });
+
+    // 50s later (95s total): person 2 is still visibly open and pinging -> promoted into waiting!
+    t += 50_000;
+    ctx.pings.set(p1TabA, t);
+    ctx.pings.set(p2Still, t);
+    ctx.pings.set(staffWs, t);
+    assert.deepEqual(hub.lobbyStats(), { waiting: 2, waitingAway: 0, waitingStaff: 1 });
+
+    // Alarm runs: records minute 2 of sparkline with peak 2 and pushes update to admin
+    await hub.alarm();
+    assert.equal(adminPresence()?.waiting, 2);
+    assert.equal(adminPresence()?.lobby?.peak, 2);
+    assert.equal(adminPresence()?.lobby?.points?.length, 2);
+
+    // Person 1 hides both tabs -> moves from waiting to waitingAway
+    await say(p1TabA, { t: 'lobby', on: 1, h: 1, vis: 0, id: 'viewer11111111' });
+    await say(p1TabB, { t: 'lobby', on: 1, h: 1, vis: 0, id: 'viewer11111111' });
+    assert.deepEqual(hub.lobbyStats(), { waiting: 1, waitingAway: 1, waitingStaff: 1 });
+
+    // Status endpoint includes waiting, waitingAway, waitingStaff, and lobby timeline
+    const status = await (await hub.fetch(new Request('https://hub/status'))).json();
+    assert.equal(status.waiting, 1);
+    assert.equal(status.waitingAway, 1);
+    assert.equal(status.waitingStaff, 1);
+    assert.equal(status.lobby.peak, 2);
+
+    // Transition to live: joining watch party clears lobby automatically so nobody is double-counted
+    await say(p2Still, { t: 'watch', v: 2, p: 1 });
+    assert.equal(hub.watchingCount(), 1);
+    assert.deepEqual(hub.lobbyStats(), { waiting: 0, waitingAway: 1, waitingStaff: 1 });
+
+    // Leaving lobby explicitly clears count
+    await say(p1TabA, { t: 'lobby', on: 0 });
+    await say(p1TabB, { t: 'lobby', on: 0 });
+    await say(staffWs, { t: 'lobby', on: 0 });
+    assert.deepEqual(hub.lobbyStats(), { waiting: 0, waitingAway: 0, waitingStaff: 0 });
+
+    // Clean up any pending debounce timers so Node exits cleanly
+    clearTimeout(hub.presenceTimer); hub.presenceTimer = null;
+    clearTimeout(hub.viewersTimer); hub.viewersTimer = null;
+  } finally {
+    Date.now = realNow;
+  }
+});

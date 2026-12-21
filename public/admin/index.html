@@ -1377,6 +1377,36 @@
     .bc-befores__row { list-style: none; margin: .65rem 0 0; padding: 0; display: grid; grid-template-columns: repeat(6, minmax(0, 76px)); gap: .5rem; }
     .bc-befores__row img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; background: var(--color-bg-secondary); }
     .bc-befores + .bc-note { margin-top: 1rem; }
+    /* Reveals → Now: pre-reveal waiting room (live presence on /live before go-live) */
+    .bc-wait { border-left: 4px solid var(--color-border-strong); transition: border-color .2s; }
+    .bc-wait.has-people { border-left-color: var(--color-primary); }
+    .bc-wait-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem 1rem; flex-wrap: wrap; margin-bottom: .75rem; }
+    .bc-wait-title { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; }
+    .bc-wait-title h3 { margin: 0; font-size: var(--fs-base); }
+    .bc-wait-pill { display: inline-flex; align-items: center; gap: .35rem; font-size: var(--fs-2xs); font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: .15rem .55rem; border-radius: 999px; background: var(--color-bg-secondary); color: var(--color-text-secondary); }
+    .bc-wait-pill.is-live { background: var(--tone-success-bg); color: var(--tone-success-fg); }
+    .bc-wait-pill.is-off { background: var(--tone-warn-bg); color: var(--tone-warn-fg); }
+    .bc-wait-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+    .bc-wait-pill.is-live.is-active .bc-wait-dot { box-shadow: 0 0 0 3px rgba(56,161,105,.25); animation: bc-pulse 1.8s ease-in-out infinite; }
+    .bc-wait-peak { font-size: var(--fs-xs); font-weight: 600; color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
+    .bc-wait-main { display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem 1.5rem; flex-wrap: wrap; }
+    .bc-wait-hero { min-width: 0; flex: 1 1 240px; }
+    .bc-wait-count { display: flex; align-items: baseline; gap: .6rem; flex-wrap: wrap; }
+    .bc-wait-num { font-size: clamp(2rem, 4vw, 2.65rem); font-weight: 800; line-height: 1; letter-spacing: -.03em; color: var(--color-text); font-variant-numeric: tabular-nums; }
+    .bc-wait-unit { font-size: var(--fs-sm); font-weight: 500; color: var(--color-text-secondary); }
+    .bc-wait-notes { margin-top: .45rem; font-size: var(--fs-xs); color: var(--color-text-muted); line-height: 1.45; }
+    .bc-wait-spark { flex: 0 1 280px; width: 100%; max-width: 280px; min-width: 180px; }
+    .bc-wait-spark svg { display: block; width: 100%; height: 56px; overflow: visible; }
+    .bc-wait-axis { display: flex; justify-content: space-between; font-size: var(--fs-2xs); color: var(--color-text-muted); font-variant-numeric: tabular-nums; margin-top: .2rem; }
+    .bc-wait-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem 1.25rem; margin-top: .95rem; padding-top: .85rem; border-top: 1px solid var(--color-border); }
+    .bc-wait-stat-label { font-size: var(--fs-2xs); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--color-text-muted); }
+    .bc-wait-stat-val { font-size: var(--fs-base); font-weight: 700; color: var(--color-text); font-variant-numeric: tabular-nums; margin-top: .15rem; }
+    .bc-wait-stat-sub { font-size: var(--fs-xs); color: var(--color-text-muted); line-height: 1.4; margin-top: .15rem; }
+    @media (max-width: 640px) {
+      .bc-wait-spark { max-width: none; }
+      .bc-wait-strip { grid-template-columns: 1fr; gap: .65rem; }
+    }
+    @media (prefers-reduced-motion: reduce) { .bc-wait-pill.is-live.is-active .bc-wait-dot { animation: none; } }
     .bc-actions, .bc-btns { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
     .bc-callout { margin-top: 1rem; padding: .85rem 1rem; border: 1px solid var(--tone-warn-line-strong); border-radius: var(--radius-md); background: var(--tone-warn-surface); display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
     .bc-card-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem 1rem; flex-wrap: wrap; margin-bottom: .9rem; }
@@ -5827,7 +5857,7 @@
         </div>`;
       };
 
-      return html`<div class="card bc-msgs" ref=${ref} style="scroll-margin-top:80px">
+      return html`<div class="card bc-msgs" id=${!broadcastId ? 'bc-messages' : undefined} ref=${ref} style="scroll-margin-top:80px">
         <div style="display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;align-items:flex-start">
           <div style="min-width:0">
             <h3 class="u-m-0">${name ? `Messages for ${name}'s family` : 'Messages'}</h3>
@@ -6231,8 +6261,127 @@
       </div>`;
     }
 
+    // ─── Pre-reveal waiting room (live presence on /live before go-live) ────
+    const BC_SRC_LABELS = {
+      email: 'Email', facebook: 'Facebook', instagram: 'Instagram', youtube: 'YouTube', qr: 'QR',
+      text: 'Text', push: 'Alerts', calendar: 'Calendar', search: 'Search', site: 'Site', other: 'Web', direct: 'Direct',
+    };
+    const bcShortTime = (iso) => iso ? new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
+    function BcWaitingSpark({ points, peak }) {
+      if (!Array.isArray(points) || points.length < 2 || !(peak > 0)) return null;
+      const W = 260; const H = 52; const padT = 5; const padB = 4;
+      const maxY = Math.max(peak, ...points.map((p) => p[1]), 1);
+      const minX = points[0][0]; const maxX = points[points.length - 1][0];
+      const spanX = Math.max(1, maxX - minX);
+      const xy = points.map(([m, v]) => [
+        Math.round(((m - minX) / spanX) * (W - 8) + 4),
+        Math.round(padT + (1 - v / maxY) * (H - padT - padB)),
+      ]);
+      const line = xy.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x} ${y}`).join(' ');
+      const area = `${line} L${xy[xy.length - 1][0]} ${H} L${xy[0][0]} ${H} Z`;
+      const [lx, ly] = xy[xy.length - 1];
+      const startLabel = bcShortTime(new Date(minX * 60_000).toISOString());
+      const mins = Math.max(1, maxX - minX);
+      return html`<div class="bc-wait-spark">
+        <svg viewBox=${`0 0 ${W} ${H}`} role="img" aria-label=${`People waiting on the live page over the last ${mins} minute${mins === 1 ? '' : 's'}, peaking at ${peak}`}>
+          <defs>
+            <linearGradient id="bc-wait-fill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#FFD500" stop-opacity="0.34" />
+              <stop offset="100%" stop-color="#FFD500" stop-opacity="0.02" />
+            </linearGradient>
+          </defs>
+          <path d=${area} fill="url(#bc-wait-fill)" />
+          <path d=${line} fill="none" stroke="#C59300" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+          <circle cx=${lx} cy=${ly} r="3.5" fill="#C59300" stroke="#fff" stroke-width="1.5" />
+        </svg>
+        <div class="bc-wait-axis"><span>${startLabel}</span><span>Now</span></div>
+      </div>`;
+    }
+
+    function BcWaitingRoom({ data, wsLive }) {
+      const hub = data.hub || {};
+      const st = data.state || {};
+      const c = data.config || {};
+      const hubOk = !!hub.ok;
+      const waiting = hubOk && hub.waiting != null ? Number(hub.waiting) : null;
+      const away = hubOk && hub.waitingAway ? Number(hub.waitingAway) : 0;
+      const staff = hubOk && hub.waitingStaff ? Number(hub.waitingStaff) : 0;
+      const lobby = hub.lobby && (!hub.lobby.broadcastId || hub.lobby.broadcastId === st.broadcastId) ? hub.lobby : null;
+      const peak = Math.max(waiting || 0, lobby?.peak || 0);
+      const peakAt = lobby?.peakAt || null;
+
+      // Current reveal's cumulative pre-reveal visitors & message count from History
+      const curRow = (data.history || []).find((r) => r.id === st.broadcastId) || null;
+      const stats = curRow?.stats || null;
+      const visitedBefore = stats?.counted ? (Number(stats.before ?? stats.people) || 0) : null;
+      const topSources = stats?.sources
+        ? Object.entries(stats.sources).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).slice(0, 3)
+            .map(([k, n]) => `${BC_SRC_LABELS[k] || k} ${n}`).join(' · ')
+        : '';
+
+      // Reminder reach: prefer the most recent pre-reveal reminder actually sent, else active subscriber counts
+      const sends = (data.sends || []).filter((s) => (s.sent || 0) > 0);
+      const latestSend = sends.length ? sends[sends.length - 1] : null;
+      const latestKindSent = latestSend
+        ? sends.filter((s) => s.kind === latestSend.kind).reduce((a, r) => a + (r.sent || 0), 0)
+        : 0;
+      const rc = data.reminders?.counts || {};
+      const totalSubs = (rc.email || 0) + (rc.sms || 0) + (rc.push || 0);
+      const subParts = [rc.email ? `Email ${rc.email}` : null, rc.sms ? `Text ${rc.sms}` : null, rc.push ? `Alerts ${rc.push}` : null].filter(Boolean).join(' · ');
+
+      const msgCount = curRow?.messageCount ?? 0;
+      const msgOn = c.messages?.enabled !== false;
+
+      const notes = [];
+      if (away > 0) notes.push(`${away} more in a background tab`);
+      if (staff > 0) notes.push(`${staff} staff tab${staff === 1 ? '' : 's'} open (not counted)`);
+      const showExplain = waiting === 0 && !away && !staff;
+
+      return html`<section class=${`card bc-wait${waiting > 0 ? ' has-people' : ''}`} aria-label="Waiting on the live page">
+        <div class="bc-wait-head">
+          <div class="bc-wait-title">
+            <h3>Waiting on the live page</h3>
+            ${!hubOk
+              ? html`<span class="bc-wait-pill is-off"><span class="bc-wait-dot" aria-hidden="true"></span>Hub offline</span>`
+              : wsLive
+                ? html`<span class=${`bc-wait-pill is-live${waiting > 0 ? ' is-active' : ''}`} title="Updates in real time as people open or leave the live page"><span class="bc-wait-dot" aria-hidden="true"></span>Live</span>`
+                : html`<span class="bc-wait-pill" title="Updating every few seconds"><span class="bc-wait-dot" aria-hidden="true"></span>Updating</span>`}
+          </div>
+          ${peak > 0 ? html`<span class="bc-wait-peak">${waiting != null && peak > waiting ? `Peak ${peak}${peakAt ? ` at ${bcShortTime(peakAt)}` : ''}` : 'Highest so far'}</span>` : null}
+        </div>
+        <div class="bc-wait-main">
+          <div class="bc-wait-hero">
+            <div class="bc-wait-count" aria-live="polite">
+              <strong class="bc-wait-num">${waiting == null ? '—' : waiting.toLocaleString('en-US')}</strong>
+              <span class="bc-wait-unit">${waiting === 1 ? 'person on /live right now' : 'people on /live right now'}</span>
+            </div>
+            ${notes.length ? html`<div class="bc-wait-notes">${notes.join(' · ')}</div>`
+              : showExplain ? html`<div class="bc-wait-notes">Counts real people looking at the countdown. Email link scanners and staff tabs are left out.</div>` : null}
+          </div>
+          <${BcWaitingSpark} points=${lobby?.points} peak=${peak} />
+        </div>
+        <div class="bc-wait-strip">
+          <div>
+            <div class="bc-wait-stat-label">Visited before start</div>
+            <div class="bc-wait-stat-val">${visitedBefore == null ? '—' : visitedBefore.toLocaleString('en-US')}</div>
+            <div class="bc-wait-stat-sub">${topSources || (visitedBefore ? 'Unique people who opened /live' : 'Unique visitors so far')}</div>
+          </div>
+          <div>
+            <div class="bc-wait-stat-label">${latestSend ? (BC_SEND_KIND[latestSend.kind] || 'Reminder sent') : 'Reminder sign-ups'}</div>
+            <div class="bc-wait-stat-val">${latestSend ? `${latestKindSent.toLocaleString('en-US')} sent` : totalSubs.toLocaleString('en-US')}</div>
+            <div class="bc-wait-stat-sub">${latestSend ? (totalSubs ? `${totalSubs.toLocaleString('en-US')} signed up in all` : 'Delivered for this reveal') : (subParts || 'Email, text and browser alerts')}</div>
+          </div>
+          <div>
+            <div class="bc-wait-stat-label">Family messages</div>
+            <div class="bc-wait-stat-val">${msgCount.toLocaleString('en-US')}</div>
+            <div class="bc-wait-stat-sub">${!msgOn ? 'Messages are off in Settings' : msgCount > 0 ? html`<button class="bc-link" type="button" onClick=${() => document.getElementById('bc-messages')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>Read messages ↓</button>` : 'Open for guests on /live'}</div>
+          </div>
+        </div>
+      </section>`;
+    }
+
     // ─── Broadcast → Now ─────────────────────────────────────
-    function BcNow({ data, kids, busy, act, setup, setConfirm, addToast, openSettings, roomKey, load }) {
+    function BcNow({ data, kids, busy, act, setup, setConfirm, addToast, openSettings, roomKey, load, wsLive }) {
       const st = data.state; const pub = data.public; const s = data.setup; const c = data.config; const h = data.health;
       const sch = data.schedule || {};
       const phase = st.phase || 'idle';
@@ -6266,6 +6415,7 @@
       const lc = data.live?.lifecycle;
       const showRoom = live || phase === 'armed' || !!lc?.live;
       const watchers = data.hub?.watchers;
+      const waitingNow = data.hub?.ok && data.hub?.waiting != null ? data.hub.waiting : null;
       const rx = data.hub?.reactions && (!data.hub.reactions.broadcastId || data.hub.reactions.broadcastId === st.broadcastId) ? data.hub.reactions.totals : null;
       const hasRehearsal = !!c.rehearsalInput?.uid;
       const setupDone = s.streamConfigured && s.inputReady && s.hubBound;
@@ -6280,7 +6430,10 @@
       // ── Status: what's happening and the one or two things you can do about it
       const meta = [];
       if (phase === 'idle') meta.push(html`<span>The countdown goes up on its own once a reveal is confirmed in JobTread with a time.</span>`);
-      if (sched) meta.push(html`<span><strong>${bcFmt(pub.scheduledAt)}</strong></span>`, html`<span>${bcUntil(pub.scheduledAt)}</span>`);
+      if (sched) {
+        meta.push(html`<span><strong>${bcFmt(pub.scheduledAt)}</strong></span>`, html`<span>${bcUntil(pub.scheduledAt)}</span>`);
+        if (!st.test && waitingNow != null) meta.push(html`<span><strong>${waitingNow}</strong> waiting on the site</span>`);
+      }
       if (live && pub.liveAt) meta.push(html`<span>Live for <strong>${bcClock(Date.now() - Date.parse(pub.liveAt))}</strong></span>`);
       if (live && watchers != null) meta.push(html`<span><strong>${watchers}</strong> watching on the site</span>`);
       if (live && rx) meta.push(html`<span>${['heart', 'sun', 'clap', 'wow'].map((k, i) => html`${i ? ' · ' : ''}<strong>${rx[k] || 0}</strong> ${(rx[k] || 0) === 1 ? k : `${k}s`}`)}</span>`);
@@ -6449,6 +6602,7 @@
         </span>
       </div>` : null;
       if (sched) return html`${status}
+        ${!st.test ? html`<${BcWaitingRoom} data=${data} wsLive=${wsLive} />` : null}
         ${moveBanner}
         ${delaying && st.jobId ? html`<${BcMoveTime} key=${`move-${st.broadcastId}`} current=${{ scheduledAt: pub.scheduledAt, delayNote: pub.delayNote }} fbPersistent=${!st.test && c?.facebook?.mode !== 'api'} busy=${busy} act=${act} addToast=${addToast} onMoved=${(d) => { if (d.to) setMoveResult(d); setDelaying(false); setTrackKey((k) => k + 1); }} onCancel=${() => setDelaying(false)} />` : null}
         ${editing ? html`<${BcCustomize} key=${`edit-${st.broadcastId}`} current=${{ kidSlug: pub.kidSlug, kidName: pub.kidName, title: pub.title, message: pub.message, image: st.image, kitLive: kitWanted, revealAt: st.revealAtSeconds != null ? String(st.revealAtSeconds / 60) : '' }} kit=${kit} busy=${busy} act=${act} addToast=${addToast} onDone=${() => setEditing(false)} onCancel=${() => setEditing(false)} />` : null}
@@ -6672,7 +6826,7 @@
       const checks = [
         { ok: s.streamConfigured ? (h.stream?.ok ?? null) : false, label: 'Cloudflare Stream', detail: !s.streamConfigured ? 'CF_STREAM_TOKEN / CF_ACCOUNT_ID aren\'t set in Cloudflare Pages. The token needs Stream: Edit.' : h.stream?.error || (h.stream?.at ? `Token works · checked ${bcAgo(h.stream.at)}` : 'Not checked yet') },
         { ok: s.inputReady && c.liveInput?.enabled !== false, label: 'Live input for the phone', detail: !s.inputReady ? 'Create it under Phones' : c.liveInput?.enabled === false ? 'Switched off: phones are refused. Enable it under Phones.' : 'Ready' },
-        { ok: s.hubBound ? (data.hub?.ok ?? null) : false, label: 'Real-time hub', detail: !s.hubBound ? 'LIVE_HUB binding missing: deploy the site after workers/live-hub exists' : data.hub?.ok ? `${data.hub.clients} connected · last tick ${data.hub.lastTick?.at ? bcAgo(data.hub.lastTick.at) : 'never'}${data.hub.lastTick?.error ? ` · ${data.hub.lastTick.error}` : ''}` : (data.hub?.error || 'Unreachable') },
+        { ok: s.hubBound ? (data.hub?.ok ?? null) : false, label: 'Real-time hub', detail: !s.hubBound ? 'LIVE_HUB binding missing: deploy the site after workers/live-hub exists' : data.hub?.ok ? `${data.hub.clients} connected${data.hub.waiting > 0 ? ` · ${data.hub.waiting} waiting on /live` : ''}${data.hub.watchers > 0 ? ` · ${data.hub.watchers} watching live` : ''} · last tick ${data.hub.lastTick?.at ? bcAgo(data.hub.lastTick.at) : 'never'}${data.hub.lastTick?.error ? ` · ${data.hub.lastTick.error}` : ''}` : (data.hub?.error || 'Unreachable') },
         { ok: h.webhook?.lastReceivedAt ? true : null, label: 'Cloudflare notification webhook', detail: h.webhook?.lastReceivedAt ? `Last one ${bcAgo(h.webhook.lastReceivedAt)} (${h.webhook.lastEvent}) · ${h.webhook.count || 0} in total` : 'None received yet. The site still works from its own checks; this just makes it react a few seconds faster.', more: webhookHelp },
         { ok: s.fbConfigured ? (h.facebook?.ok ?? null) : false, label: 'Facebook token', detail: s.fbConfigured ? (h.facebook?.error || (h.facebook?.name ? `${h.facebook.name} · checked ${bcAgo(h.facebook.at)}` : 'Not checked yet')) : 'FB_PAGE_ID / FB_PAGE_TOKEN aren\'t set' },
         { ok: c.facebook?.mode === 'api' ? true : fbOut ? fbOut.exists : false, label: 'Facebook simulcast', detail: c.facebook?.mode === 'api' ? 'Automatic mode makes the output when the phone connects' : !fbOut ? 'Paste the persistent stream key under Facebook' : fbOut.exists ? 'Set' : 'Missing in Stream: paste the key again' },
@@ -6919,11 +7073,14 @@
       const [cfgBase, setCfgBase] = useState(null); // what the server has, to spot unsaved edits
       const [roomKey, setRoomKey] = useState(0);    // bump to re-check the feed right now
       const [jump, setJump] = useState(null);       // Settings section to scroll to
+      const [wsLive, setWsLive] = useState(false);  // real-time hub admin socket connected
       const wsRef = useRef(null);
+      const liveHubRef = useRef(null); // newest real-time presence frame, so an in-flight poll never rewinds it
       const tabRef = useRef(tab);
       tabRef.current = tab;
 
       const load = useCallback(async (opts = {}) => {
+        const startedAt = Date.now();
         try {
           // The phone's stream keys come down only while Settings (where Phones shows them) is open, or when
           // the mic check's "Show its setup code" asks for them (opts.reveal), not on every poll
@@ -6936,7 +7093,10 @@
           if (!d.success) { addToast(`Broadcast: ${d.error}`, 'error'); return; }
           // Facebook's list costs Graph quota, so it's only fetched on request; keep it through polls.
           // The setup codes stay for the session once Settings fetched them (the mic check shows one too)
-          setData((prev) => ({ ...d, fbRecent: d.fbRecent ?? prev?.fbRecent ?? null, larix: d.larix ?? prev?.larix ?? null }));
+          // Keep live WebSocket presence counts if a fresher presence frame arrived after this poll started
+          const fresh = liveHubRef.current && liveHubRef.current.at >= startedAt ? liveHubRef.current.patch : null;
+          const hub = fresh ? { ...(d.hub || {}), ...fresh } : d.hub;
+          setData((prev) => ({ ...d, hub, fbRecent: d.fbRecent ?? prev?.fbRecent ?? null, larix: d.larix ?? prev?.larix ?? null }));
           const base = bcCfgFrom(d.config);
           setCfgBase(base);
           setCfg((cur) => cur || base);
@@ -6948,24 +7108,83 @@
       // Opening Settings fetches the setup codes right away
       useEffect(() => { if (tab === 'settings' && !loading) load(); }, [tab]);
 
-      // Live updates: WebSocket for instant state, polling for the rest
+      // Polling for full admin data (sends, history stats, recordings)
       useEffect(() => {
-        let dead = false;
         const phase = data?.state?.phase;
         const every = phase === 'live' || phase === 'ending' || phase === 'armed' ? 8000 : 30000;
         const t = setInterval(() => { if (!document.hidden) load(); }, every);
-        if (!wsRef.current && 'WebSocket' in window) {
-          try {
-            const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/live-ws?role=admin`);
-            // The hub only carries the public view, which hides a rehearsal: keep the admin's own copy then
-            ws.onmessage = (ev) => { try { const m = JSON.parse(ev.data); if (m.type === 'state' && m.state && !dead) setData((d) => d && !d.state?.test ? { ...d, public: m.state, state: { ...d.state, phase: m.state.phase } } : d); if (m.type === 'state' && !dead) load(); } catch {} };
-            ws.onclose = () => { wsRef.current = null; };
-            wsRef.current = ws;
-          } catch {}
-        }
-        return () => { dead = true; clearInterval(t); };
-      }, [data?.state?.phase]);
-      useEffect(() => () => { try { wsRef.current?.close(); } catch {} }, []);
+        return () => clearInterval(t);
+      }, [data?.state?.phase, load]);
+
+      // Persistent admin WebSocket: instant state, live waiting room, and watching count
+      useEffect(() => {
+        if (!('WebSocket' in window)) return undefined;
+        let dead = false;
+        let failures = 0;
+        let pingTimer = null;
+        let retryTimer = null;
+        const connect = () => {
+          if (dead || wsRef.current) return;
+          let ws;
+          try { ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/live-ws?role=admin`); } catch { return; }
+          wsRef.current = ws;
+          ws.onopen = () => {
+            if (dead || wsRef.current !== ws) return;
+            failures = 0;
+            setWsLive(true);
+            clearInterval(pingTimer);
+            pingTimer = setInterval(() => { try { if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) ws.send('ping'); } catch {} }, 25000);
+          };
+          // The hub only carries the public view, which hides a rehearsal: keep the admin's own copy then
+          ws.onmessage = (ev) => {
+            if (dead || typeof ev.data !== 'string' || ev.data === 'pong') return;
+            try {
+              const m = JSON.parse(ev.data);
+              if (m.type === 'state') {
+                if (m.state) setData((d) => d && !d.state?.test ? { ...d, public: m.state, state: { ...d.state, phase: m.state.phase } } : d);
+                load();
+              } else if (m.type === 'presence') {
+                const patch = {
+                  ok: true,
+                  watchers: m.watchers,
+                  joined: m.joined,
+                  waiting: m.waiting,
+                  waitingAway: m.waitingAway,
+                  waitingStaff: m.waitingStaff,
+                  ...(m.lobby !== undefined ? { lobby: m.lobby } : {}),
+                };
+                liveHubRef.current = { at: Date.now(), patch };
+                setData((d) => d ? { ...d, hub: { ...(d.hub || {}), ...patch } } : d);
+              } else if (m.type === 'viewers' && typeof m.n === 'number') {
+                liveHubRef.current = { at: Date.now(), patch: { ...(liveHubRef.current?.patch || {}), ok: true, watchers: m.n } };
+                setData((d) => d ? { ...d, hub: { ...(d.hub || {}), ok: true, watchers: m.n } } : d);
+              }
+            } catch {}
+          };
+          ws.onclose = () => {
+            if (wsRef.current === ws) wsRef.current = null;
+            clearInterval(pingTimer); pingTimer = null;
+            if (dead) return;
+            setWsLive(false);
+            failures++;
+            const delay = Math.min(15000, 1000 * (2 ** Math.min(failures - 1, 4)));
+            clearTimeout(retryTimer);
+            retryTimer = setTimeout(connect, delay);
+          };
+          ws.onerror = () => { try { ws.close(); } catch {} };
+        };
+        connect();
+        const onVis = () => { if (!document.hidden && !wsRef.current) connect(); };
+        document.addEventListener('visibilitychange', onVis);
+        return () => {
+          dead = true;
+          clearInterval(pingTimer);
+          clearTimeout(retryTimer);
+          document.removeEventListener('visibilitychange', onVis);
+          try { wsRef.current?.close(); } catch {}
+          wsRef.current = null;
+        };
+      }, [load]);
       // Coming back to this tab brings everything up to date at once, so there's no Refresh to remember
       useEffect(() => {
         const back = () => { if (!document.hidden) { load(); setRoomKey((k) => k + 1); } };
@@ -7022,7 +7241,7 @@
       const s = data.setup;
       const setupDone = s.streamConfigured && s.inputReady && s.hubBound;
       const settingsFlag = dirty ? 'Unsaved changes' : !setupDone ? 'Setup is not finished' : null;
-      const ctx = { data, kids, busy, act, setup, setConfirm, addToast, load, openSettings, roomKey };
+      const ctx = { data, kids, busy, act, setup, setConfirm, addToast, load, openSettings, roomKey, wsLive };
       const [headTitle, headSub] = BC_HEADS[tab] || BC_HEADS.now;
       return html`
         <div class="hub-tabs bc-tabs" role="tablist" aria-label="Reveals" onKeyDown=${onTabKey}>

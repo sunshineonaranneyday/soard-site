@@ -14,7 +14,7 @@
  * link joins but never plays, Peter, Dec 4 2026).
  */
 
-import { noteArrival, sender, onHuman, STAFF_KEY } from './live-stats';
+import { noteArrival, sender, onHuman, humanSign, viewerId, who, STAFF_KEY } from './live-stats';
 
 export interface LivePlayer {
   kind: 'live' | 'replay'; uid: string; customerCode: string;
@@ -101,9 +101,19 @@ function createClient() {
   const listeners = new Set<Listener>();
   const eventListeners: { [K in keyof LiveEvents]?: Set<EventListener<K>> } = {};
   let watching = false;
+  let inLobby = false;
   // This page's live video is showing (playing(), sent with each join so a reconnect keeps it)
   let playingNow = false;
   const joinParty = () => send({ t: 'watch', v: 2, p: playingNow ? 1 : 0 });
+  const sendLobby = () => {
+    if (rehearsal || realtime) return;
+    if (!inLobby) { send({ t: 'lobby', on: 0 }); return; }
+    const w = who();
+    if (w === 'test') return;
+    const vis = typeof document === 'undefined' || document.visibilityState === 'visible' ? 1 : 0;
+    const h = humanSign() ? 1 : 0;
+    send({ t: 'lobby', on: 1, h, vis, ...(w === 'staff' ? { s: 1 } : {}), id: viewerId() });
+  };
   const fire = <K extends keyof LiveEvents>(type: K, data: LiveEvents[K]) => {
     for (const l of (eventListeners[type] || []) as Set<EventListener<K>>) { try { l(data); } catch { /* listener bug */ } }
   };
@@ -227,6 +237,7 @@ function createClient() {
       wsOk = true; failures = 0;
       clearTimeout(reconnectTimer); reconnectTimer = undefined;
       if (watching) joinParty();
+      else if (inLobby) sendLobby();
       fire('connection', { connected: true });
       clearTimeout(pollTimer);
       clearInterval(pingTimer);
@@ -265,7 +276,10 @@ function createClient() {
   // has already reported (the broadcast each was for, '' for the current one, and the child's page it was on) hear it
   // the moment it happens. Visits reported after it carry it themselves
   const visited = new Map<string, string>();
-  onHuman(() => { for (const [id, kid] of visited) post('human', kid ? { kid } : undefined, id || null); });
+  onHuman(() => {
+    for (const [id, kid] of visited) post('human', kid ? { kid } : undefined, id || null);
+    if (inLobby) sendLobby();
+  });
 
   // How this tab arrived, for Reveal stats' "where viewers came from" (once per session)
   if (!rehearsal) noteArrival();
@@ -282,6 +296,7 @@ function createClient() {
   connect();
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') { fetchState(); if (!wsOk && !reconnectTimer) connect(); }
+    if (inLobby) sendLobby();
   });
 
   function post(type: string, meta?: Record<string, string>, broadcastId?: string | null) {
@@ -303,7 +318,15 @@ function createClient() {
       return () => listeners.delete(l);
     },
     /** Join the watch party (live pages only): its number, hearts and messages. Re-sent after reconnects. */
-    watch() { if (rehearsal || realtime) return; watching = true; joinParty(); },
+    watch() { if (rehearsal || realtime) return; inLobby = false; watching = true; joinParty(); },
+    /** Sitting on /live before the reveal starts (admin's waiting-room count). Re-sent on reconnect, visibility or first touch. */
+    lobby(on: boolean) {
+      if (rehearsal || realtime) return;
+      const next = !!on;
+      if (next === inLobby) return;
+      inLobby = next;
+      sendLobby();
+    },
     /** This page's live video is showing (true) or not (paused, the tab hidden): only a showing one is counted watching */
     playing(on: boolean) {
       if (rehearsal || realtime || !!on === playingNow) return;
