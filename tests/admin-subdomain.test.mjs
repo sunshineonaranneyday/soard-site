@@ -187,3 +187,58 @@ test('API middleware allows admin.sunshineonaranneyday.com in CORS and cross-sit
   const evil = await apiMw(mockCtx(`${ADMIN_ORIGIN}/api/partners-batch`, { method: 'POST', headers: { Origin: 'https://evil.example' } }));
   assert.equal(evil.status, 403);
 });
+
+test('syncBoardAccess moves SOARD Admin Access app from sunshineonaranneyday.com/admin to admin.sunshineonaranneyday.com preserving all policies', async () => {
+  const { createD1 } = await import('./lib/d1-shim.mjs');
+  const { syncBoardAccess, GROUP_NAME, POLICY_NAME } = await import('../functions/api/_board-access.js');
+  const DB = await createD1({ schemaFiles: ['scripts/schema.sql'] });
+  const puts = [];
+  let app = {
+    id: 'app-1',
+    uid: 'app-1',
+    aud: 'aud-admin',
+    name: 'SOARD Admin',
+    type: 'self_hosted',
+    domain: 'sunshineonaranneyday.com/admin',
+    self_hosted_domains: ['sunshineonaranneyday.com/admin'],
+    destinations: [{ type: 'public', uri: 'sunshineonaranneyday.com/admin' }],
+    session_duration: '24h',
+    policies: [
+      { id: 'pol-staff', name: 'Admin Team', reusable: true, precedence: 1, decision: 'allow', include: [{ email_domain: { domain: 'soardcharity.com' } }] },
+      { id: 'pol-board', name: POLICY_NAME, reusable: true, precedence: 2, decision: 'allow', include: [{ group: { id: 'grp-1' } }] },
+    ],
+  };
+  const fetchImpl = async (url, init = {}) => {
+    const u = new URL(url);
+    const method = init.method || 'GET';
+    const ok = (result) => Response.json({ success: true, result });
+    if (u.pathname.endsWith('/access/groups') && method === 'GET') return ok([{ id: 'grp-1', name: GROUP_NAME, include: [{ email: { email: 'no-board-members@invalid.invalid' } }] }]);
+    if (u.pathname.endsWith('/access/groups/grp-1') && method === 'GET') return ok({ id: 'grp-1', name: GROUP_NAME, include: [{ email: { email: 'no-board-members@invalid.invalid' } }] });
+    if (u.pathname.endsWith('/access/policies') && method === 'GET') return ok([{ id: 'pol-board', name: POLICY_NAME }]);
+    if (u.pathname.endsWith('/access/apps') && method === 'GET') return ok([app]);
+    if (u.pathname.endsWith('/access/apps/app-1') && method === 'GET') return ok(app);
+    if (u.pathname.endsWith('/access/apps/app-1') && method === 'PUT') {
+      const body = JSON.parse(init.body);
+      puts.push(body);
+      app = { ...app, ...body, policies: app.policies };
+      return ok(app);
+    }
+    throw new Error(`unexpected ${method} ${u.pathname}`);
+  };
+  const env = { DB, CF_ACCOUNT_ID: 'acct', CF_ACCESS_API_TOKEN: 'tok', CF_ACCESS_AUD: 'aud-admin' };
+  const st1 = await syncBoardAccess(env, { fetchImpl });
+  assert.equal(st1.ok, true);
+  assert.equal(st1.attached, true);
+  assert.equal(st1.accessDomainChecked, true);
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].domain, 'admin.sunshineonaranneyday.com');
+  assert.deepEqual(puts[0].destinations, [{ type: 'public', uri: 'admin.sunshineonaranneyday.com' }]);
+  assert.equal(puts[0].session_duration, '24h');
+  assert.deepEqual(puts[0].policies, [
+    { id: 'pol-staff', precedence: 1 },
+    { id: 'pol-board', precedence: 2 },
+  ]);
+  // Second sync is a no-op (no extra PUT)
+  await syncBoardAccess(env, { fetchImpl });
+  assert.equal(puts.length, 1);
+});
