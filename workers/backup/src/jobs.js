@@ -261,18 +261,33 @@ export function untilQuiet(second, now = Date.now()) {
   return (((second - s) + 60) % 60) * 1000;
 }
 
+/**
+ * Waits until the database's bookmark stays still across one check (a write burst has ended).
+ * Works regardless of what second of the minute the site's LiveHub heartbeat has drifted to.
+ */
+export async function waitForQuiet(source, { wait = (ms) => new Promise((r) => setTimeout(r, ms)), stepMs = 5_000, maxSteps = 12 } = {}) {
+  let mark = await source.bookmark();
+  for (let i = 0; i < maxSteps; i++) {
+    await wait(stepMs);
+    const next = await source.bookmark();
+    if (next === mark) return true;
+    mark = next;
+  }
+  return false;
+}
+
 /** One database: read exactly at one moment, then staged and shipped. Returns its summary. */
-// The read must fit in the quiet time between the site's minute jobs (about 35 s); 20 tries is 20 minutes, inside a step's 30
-export const QUIET_TRIES = 20;
+// Kept small per Worker invocation so repeated aborted reads never hit Cloudflare's 5-minute CPU limit;
+// the Workflow retries the step in a fresh invocation if every attempt in this one sees a write.
+export const QUIET_TRIES = 6;
 const SLOW_READ_MS = 25_000;
-export async function databaseJob(env, state, h, db, run, { by, fetchImpl = fetch, wait = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now(), attempts = QUIET_TRIES } = {}) {
+export async function databaseJob(env, state, h, db, run, { by, fetchImpl = fetch, wait = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now(), attempts = QUIET_TRIES, quietStepMs = 5_000 } = {}) {
   const id = `db:${db.name}:${run}`;
   let c = await state.copy(id);
   if (!c) {
     const source = d1Http({ accountId: env.CF_ACCOUNT_ID, databaseId: db.id, token: env.CF_BACKUP_TOKEN, fetchImpl });
     const { recipient } = await state.publicKey();
     for (let tries = 1; ; tries++) {
-      if (db.quiet !== false) await wait(untilQuiet(config(env).quietSecond, now()));
       const key = stageKey(id);
       const { readable, writable } = new TransformStream();
       const writer = writable.getWriter();
@@ -281,13 +296,16 @@ export async function databaseJob(env, state, h, db, run, { by, fetchImpl = fetc
       let read;
       const began = now();
       try {
-        read = await readDatabase(source, { label: `${db.label} (${db.name})`, now: new Date(now()), write: async (b) => { await writer.ready; await writer.write(b); } });
+        read = await readDatabase(source, { label: `${db.label} (${db.name})`, now: new Date(now()), clock: now, write: async (b) => { await writer.ready; await writer.write(b); } });
         await writer.close();
       } catch (e) {
         await writer.abort(e).catch(() => {});
         await staging.catch(() => {});
-        if (e instanceof Moved && tries < attempts) continue;
-        if (e instanceof Moved) throw new Error(`${db.name} was written to during each of ${tries} reads (the last took ${Math.round((now() - began) / 1000)} s${db.quiet !== false ? '; the quiet time between the site’s minute jobs is about 35 s' : ''}), so no copy was made`);
+        if (e instanceof Moved && tries < attempts) {
+          if (db.quiet !== false) await waitForQuiet(source, { wait, stepMs: quietStepMs });
+          continue;
+        }
+        if (e instanceof Moved) throw new Error(`${db.name} was written to during each of ${tries} reads (the last took ${Math.round((now() - began) / 1000)} s), so no copy was made`);
         throw e;
       }
       const readMs = now() - began;

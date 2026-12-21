@@ -19,7 +19,7 @@ const KEYS = ['d1', 'images', 'stream', 'workers_r2', 'dns', 'zone', 'zone_setti
 export const KEY_NAME = 'SOARD backup (read only)';
 export const KEY_LINK = `https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=${encodeURIComponent(JSON.stringify(KEYS))}&name=${encodeURIComponent(KEY_NAME)}`;
 // The ones the link can't fill in: the dashboard's checkboxes for them
-export const KEY_EXTRAS = ['Single Redirect Read', 'Email Routing Rules Read', 'Email Routing Addresses Read', 'Workers KV Storage Read', 'Vectorize Read', 'Workers Routes Read', 'AI Gateway Read', 'Hyperdrive Read', 'Pipelines Read', 'Account Rulesets Read', 'Account Filter Lists Read', 'Notifications Read', 'Zone WAF Read', 'Zone Transform Rules Read'];
+export const KEY_EXTRAS = ['Single Redirect Read', 'Email Routing Rules Read', 'Email Routing Addresses Read', 'Workers KV Storage Read', 'Vectorize Read', 'Workers Routes Read', 'AI Gateway Read', 'Hyperdrive Read', 'Pipelines Read', 'Account Rulesets Read', 'Account Filter Lists Read', 'Notifications Read', 'Zone WAF Read', 'Zone Transform Rules Read', 'Config Settings Read'];
 
 // Never copied: anything that looks like a secret (whatever its shape), a secret's value (Cloudflare never gives one
 // back anyway), a header's value (a rule can set an Authorization header) and a rewritten query. A plain setting's

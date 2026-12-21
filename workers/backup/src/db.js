@@ -80,8 +80,15 @@ function sumOf(terms) {
  * Reads the whole database. `write(bytes)` gets the SQL a statement at a time (leave it out to only read
  * digests). Returns { bookmark, tables: { name: { rows, digest } }, objects, statements } or throws Moved.
  */
-export async function readDatabase(db, { write = null, label = 'database', now = new Date() } = {}) {
+export async function readDatabase(db, { write = null, label = 'database', now = new Date(), checkEveryMs = 4000, clock = Date.now } = {}) {
   const before = await db.bookmark();
+  let lastCheck = clock();
+  const stillQuiet = async () => {
+    if (!write || !checkEveryMs || clock() - lastCheck < checkEveryMs) return;
+    lastCheck = clock();
+    const mid = await db.bookmark();
+    if (mid !== before) throw new Moved(before, mid);
+  };
   const [list, master, xinfo, fks] = await db.batch([
     { sql: "SELECT name AS a, type AS b, wr AS c FROM pragma_table_list WHERE schema = 'main'" },
     { sql: `SELECT type AS a, name AS b, tbl_name AS c, sql AS d FROM sqlite_master WHERE sql IS NOT NULL AND ${INTERNAL('name')} ORDER BY rowid` },
@@ -116,10 +123,13 @@ export async function readDatabase(db, { write = null, label = 'database', now =
 
   // How big each table is, to group the small ones and page the big ones
   const stats = [];
-  for (let i = 0; i < ordered.length; i += PER_BATCH) {
-    const group = ordered.slice(i, i + PER_BATCH);
-    const got = await db.batch(group.map((t) => ({ sql: `SELECT COUNT(*) AS a, CAST(COALESCE(SUM(${sumOf(t.cols.map((c) => `COALESCE(length(CAST(${qi(c)} AS BLOB)), 0)`))}), 0) AS TEXT) AS b FROM ${qi(t.name)}` })));
-    got.forEach((rows, j) => stats.push({ t: group[j], rows: Number(rows[0][0]), bytes: Number(rows[0][1]) }));
+  const statGroups = [];
+  for (let i = 0; i < ordered.length; i += PER_BATCH) statGroups.push(ordered.slice(i, i + PER_BATCH));
+  for (let i = 0; i < statGroups.length; i += WINDOW) {
+    const wave = statGroups.slice(i, i + WINDOW);
+    const gotWave = await Promise.all(wave.map((group) => db.batch(group.map((t) => ({ sql: `SELECT COUNT(*) AS a, CAST(COALESCE(SUM(${sumOf(t.cols.map((c) => `COALESCE(length(CAST(${qi(c)} AS BLOB)), 0)`))}), 0) AS TEXT) AS b FROM ${qi(t.name)}` })))));
+    gotWave.forEach((got, w) => got.forEach((rows, j) => stats.push({ t: wave[w][j], rows: Number(rows[0][0]), bytes: Number(rows[0][1]) })));
+    await stillQuiet();
   }
 
   // The reads, in table order: whole small tables many to a request, big ones a page at a time. A row is read as
@@ -189,9 +199,10 @@ export async function readDatabase(db, { write = null, label = 'database', now =
     const { pages } = queue[k].started;
     let current = null;
     for await (const page of pages) {
+      await stillQuiet();
       if (!current || current.t !== page.t) current = { t: page.t, writer: out ? tableWriter(page.t.name, page.t.cols, out, { rowid: page.t.rowid }) : null, digest: digester() };
       for (const row of page.rows) {
-        await current.digest.add(row);
+        current.digest.add(row);
         if (current.writer) await current.writer.add(row);
       }
       if (page.last) {

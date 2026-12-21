@@ -270,7 +270,7 @@ test('the account’s inventory: every Durable Object is on the list with its re
   world.addDb('spare', 'spare-db');
   world.buckets.files = new Map();
   world.kv.push({ id: 'k1', title: 'DEVICES', keys: new Map() });
-  world.durableObjects.push({ script: 'soard-live-hub', class: 'LiveHub', id: 'a' }, { script: 'soard-live-hub', class: 'PrintHub', id: 'b' }, { script: 'deploy-coordinator', class: 'DeployCoordinator', id: 'c' }, { script: 'soard-backup', class: 'BackupState', id: 'd' }, { script: 'x', class: 'Unknown', id: 'e' });
+  world.durableObjects.push({ script: 'soard-live-hub', class: 'LiveHub', id: 'a' }, { script: 'soard-live-hub', class: 'PrintHub', id: 'b' }, { script: 'print-hub', class: 'PrintHub', id: 'f' }, { script: 'deploy-coordinator', class: 'DeployCoordinator', id: 'c' }, { script: 'soard-backup', class: 'BackupState', id: 'd' }, { script: 'x', class: 'Unknown', id: 'e' });
   const { cfApi } = await import('../src/sources.js');
   const api = cfApi({ CF_ACCOUNT_ID: ACCT, CF_BACKUP_TOKEN: 'cf-read-key' }, { fetchImpl: (url, init) => world.handle(new Request(url, init)), pace: 0, retryMs: 0 });
   const inv = await inventory(api, { skip: { database: 'spare-db', bucket: 'backup-staging' } });
@@ -280,7 +280,7 @@ test('the account’s inventory: every Durable Object is on the list with its re
   assert.deepEqual(inv.notListed, []);
   const cov = coverage(inv);
   assert.deepEqual(cov.problems.map((p) => p.kind), ['coverage:do:x:Unknown']);
-  assert.equal(cov.notCopied.length, 4, 'the four on the list, each with why');
+  assert.equal(cov.notCopied.length, 5, 'the five on the list, each with why');
   assert.ok(Object.values(NOT_COPIED).every((why) => why.length > 20));
   // The key can't list KV: a problem naming the permission, unless the setup check already names it
   world.faults.denied = ['/storage/kv'];
@@ -882,4 +882,73 @@ test('Backblaze gives back the part asked for, and a whole file instead only whe
   await assert.rejects(b2.download('f', { range: [0, 999] }), /whole file/);
   answer = () => { const r = new Response('abc', { status: 200 }); r.headers.delete('content-length'); return r; };
   await assert.rejects(b2.download('f', { range: [0, 999] }), /whole file/);
+});
+
+test('sql unhex, literal and digester: fast paths match exact SQLite values and SHA-256 digests', async () => {
+  const { unhex, hex, literal } = await import('../src/sql.js');
+  const { KEY_EXTRAS } = await import('../src/settings.js');
+  assert.ok(KEY_EXTRAS.includes('Config Settings Read'));
+  assert.deepEqual(unhex('48656c6c6F'), enc.encode('Hello'));
+  assert.throws(() => unhex('abc'), /odd hex/);
+  assert.throws(() => unhex('zz'), /not hex/);
+  assert.throws(() => unhex(' 1'), /not hex/);
+  assert.equal(dec.decode(literal(`t${hex(enc.encode('plain ascii'))}`)), "'plain ascii'");
+  assert.equal(dec.decode(literal(`t${hex(enc.encode("it's here"))}`)), "'it''s here'");
+  assert.equal(dec.decode(literal(`t${hex(enc.encode('café ☀'))}`)), "'café ☀'");
+  assert.equal(dec.decode(literal(`t${hex(new Uint8Array([0x61, 0x00, 0x62]))}`)), "CAST(X'610062' AS TEXT)");
+  assert.equal(dec.decode(literal(`t${hex(new Uint8Array([0x61, 0x0d, 0x0a]))}`)), "CAST(X'610D0A' AS TEXT)");
+  assert.equal(dec.decode(literal('tFFFE')), "CAST(X'FFFE' AS TEXT)");
+  const d = digester();
+  d.add(['i1', 't6162', 'n']);
+  const expected = [...new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode('i1|t6162|n')))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  assert.equal(d.value, `1:${expected}`);
+});
+
+test('readDatabase aborts early mid-read when a write lands, and waitForQuiet waits out a write burst', async () => {
+  const { waitForQuiet, QUIET_TRIES } = await import('../src/jobs.js');
+  assert.ok(QUIET_TRIES <= 6, 'capped per invocation so retries never hit Worker CPU limits');
+  // Mid-read abort: 45 tables (> PER_BATCH=40 -> 2 jobs), write lands after first job; aborts without finishing
+  const db = new DatabaseSync(':memory:');
+  for (let i = 0; i < 45; i++) {
+    db.exec(`CREATE TABLE t${i} (k INTEGER PRIMARY KEY, v TEXT); INSERT INTO t${i} VALUES (1, 'row-${i}')`);
+  }
+  let mark = 1;
+  let now = 0;
+  let inserts = 0;
+  let batchCalls = 0;
+  const source = {
+    bookmark: async () => `bm-${mark}`,
+    batch: async (stmts) => {
+      batchCalls++;
+      now += 2500;
+      if (batchCalls === 4) mark++; // write lands mid-read (after metadata + stats + first row batch)
+      return stmts.map(({ sql, params = [] }) => db.prepare(sql).all(...params).map((r) => Object.values(r)));
+    },
+  };
+  await assert.rejects(
+    readDatabase(source, { write: async (b) => { if (dec.decode(b).startsWith('INSERT')) inserts++; }, checkEveryMs: 4000, clock: () => now }),
+    (e) => e.name === 'Moved',
+  );
+  assert.ok(inserts < 45, `aborted early after ${inserts} table INSERTs instead of dumping all 45 tables`);
+
+  // waitForQuiet: waits through changing bookmarks until one quiet interval holds steady
+  const marks = ['m1', 'm2', 'm3', 'm3'];
+  let idx = 0;
+  let waited = 0;
+  const quiet = await waitForQuiet(
+    { bookmark: async () => marks[Math.min(idx++, marks.length - 1)] },
+    { wait: async () => { waited++; }, stepMs: 10, maxSteps: 10 },
+  );
+  assert.equal(quiet, true);
+  assert.equal(waited, 3, 'waited past m1->m2 and m2->m3, stopped once m3 stayed still');
+
+  // waitForQuiet stops at maxSteps if writes never stop
+  let n = 0;
+  let cappedWaits = 0;
+  const neverQuiet = await waitForQuiet(
+    { bookmark: async () => `m-${n++}` },
+    { wait: async () => { cappedWaits++; }, stepMs: 10, maxSteps: 4 },
+  );
+  assert.equal(neverQuiet, false);
+  assert.equal(cappedWaits, 4);
 });
