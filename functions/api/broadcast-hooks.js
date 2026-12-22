@@ -15,7 +15,7 @@
  * (see below).
  */
 
-import { runTick, verifyHubNonce, publishToHub, publicPayload, readState, readConfig, hubStatus, overAskDueIn } from './_broadcast.js';
+import { runTick, verifyHubNonce, publishToHub, publicPayload, publicState, backupQuietState, readState, readConfig, hubStatus, overAskDueIn } from './_broadcast.js';
 import { clientIp } from './_secure.js';
 import { maybeRefreshRevealStats } from './_reveal-stats.js';
 import { maybeNudge } from './_reveal-nudges.js';
@@ -120,6 +120,14 @@ export async function onRequestPost(context) {
   let body = {};
   try { body = await request.json(); } catch { /* empty */ }
   try {
+    // While the nightly backup is taking a single-bookmark snapshot of D1, skip idle/quiescent alarm heartbeats
+    // so minute chores don't write mid-read and abort the snapshot. Active/upcoming reveals and forced ticks never pause.
+    if (!body.force && body.source === 'alarm') {
+      const quiet = await backupQuietState(env);
+      if (quiet) {
+        return Response.json({ ok: true, state: publicState(quiet.state, quiet.config), reason: 'tick', work: [], changed: false, cached: true, busy: false });
+      }
+    }
     const ticking = runTick(env, { source: body.source ? `hub:${body.source}` : 'hub', force: !!body.force });
     let answered = false;
     // A tick that outlasts the answer still finishes (waitUntil), and pushes what it changed to the hub itself

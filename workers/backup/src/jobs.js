@@ -265,7 +265,7 @@ export function untilQuiet(second, now = Date.now()) {
  * Waits until the database's bookmark stays still across one check (a write burst has ended).
  * Works regardless of what second of the minute the site's LiveHub heartbeat has drifted to.
  */
-export async function waitForQuiet(source, { wait = (ms) => new Promise((r) => setTimeout(r, ms)), stepMs = 5_000, maxSteps = 12 } = {}) {
+export async function waitForQuiet(source, { wait = (ms) => new Promise((r) => setTimeout(r, ms)), stepMs = 2_000, maxSteps = 20 } = {}) {
   let mark = await source.bookmark();
   for (let i = 0; i < maxSteps; i++) {
     await wait(stepMs);
@@ -281,38 +281,49 @@ export async function waitForQuiet(source, { wait = (ms) => new Promise((r) => s
 // the Workflow retries the step in a fresh invocation if every attempt in this one sees a write.
 export const QUIET_TRIES = 6;
 const SLOW_READ_MS = 25_000;
-export async function databaseJob(env, state, h, db, run, { by, fetchImpl = fetch, wait = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now(), attempts = QUIET_TRIES, quietStepMs = 5_000 } = {}) {
+const QUIET_LEASE_MS = 90_000;
+export async function databaseJob(env, state, h, db, run, { by, fetchImpl = fetch, wait = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now(), attempts = QUIET_TRIES, quietStepMs = 2_000 } = {}) {
   const id = `db:${db.name}:${run}`;
   let c = await state.copy(id);
   if (!c) {
     const source = d1Http({ accountId: env.CF_ACCOUNT_ID, databaseId: db.id, token: env.CF_BACKUP_TOKEN, fetchImpl });
     const { recipient } = await state.publicKey();
-    for (let tries = 1; ; tries++) {
-      const key = stageKey(id);
-      const { readable, writable } = new TransformStream();
-      const writer = writable.getWriter();
-      const staging = stageEncrypted(env, key, readable, { recipient, gzip: true });
-      staging.catch(() => {});
-      let read;
-      const began = now();
-      try {
-        read = await readDatabase(source, { label: `${db.label} (${db.name})`, now: new Date(now()), clock: now, write: async (b) => { await writer.ready; await writer.write(b); } });
-        await writer.close();
-      } catch (e) {
-        await writer.abort(e).catch(() => {});
-        await staging.catch(() => {});
-        if (e instanceof Moved && tries < attempts) {
-          if (db.quiet !== false) await waitForQuiet(source, { wait, stepMs: quietStepMs });
-          continue;
+    const quiet = db.quiet !== false;
+    const setQuiet = async (until) => {
+      if (!quiet) return;
+      try { await state.set('quietDb', until ? { db: db.name, until } : null); } catch { /* best effort */ }
+    };
+    try {
+      for (let tries = 1; ; tries++) {
+        await setQuiet(now() + QUIET_LEASE_MS);
+        const key = stageKey(id);
+        const { readable, writable } = new TransformStream();
+        const writer = writable.getWriter();
+        const staging = stageEncrypted(env, key, readable, { recipient, gzip: true });
+        staging.catch(() => {});
+        let read;
+        const began = now();
+        try {
+          read = await readDatabase(source, { label: `${db.label} (${db.name})`, now: new Date(now()), clock: now, write: async (b) => { await writer.ready; await writer.write(b); } });
+          await writer.close();
+        } catch (e) {
+          await writer.abort(e).catch(() => {});
+          await staging.catch(() => {});
+          if (e instanceof Moved && tries < attempts) {
+            if (quiet) await waitForQuiet(source, { wait, stepMs: quietStepMs });
+            continue;
+          }
+          if (e instanceof Moved) throw new Error(`${db.name} was written to during each of ${tries} reads (the last took ${Math.round((now() - began) / 1000)} s), so no copy was made`);
+          throw e;
         }
-        if (e instanceof Moved) throw new Error(`${db.name} was written to during each of ${tries} reads (the last took ${Math.round((now() - began) / 1000)} s), so no copy was made`);
-        throw e;
+        const readMs = now() - began;
+        const r = await staging;
+        const manifest = { what: `${db.label} (${db.name}), read exactly at one moment`, run, at: new Date(now()).toISOString(), bookmark: read.bookmark, attempts: tries, readMs, tables: read.tables, objects: read.objects, statements: read.statements, rowidsNotKept: read.rowidsNotKept || [], sqlBytes: r.plain.size, file: { sha256: r.stored.sha256, bytes: r.stored.size }, sqlGz: { sha256: r.plain.sha256 } };
+        c = await record(env, state, { id, kind: 'database', night: run, path: `Database/${db.name}/${year(run)}/${run} ${db.name}.sql.gz.age`, staged: key, size: r.stored.size, md5: r.stored.md5, sha1: r.stored.sha1, sha256: r.stored.sha256, plain_sha256: r.plain.sha256, plain_size: r.plain.size, meta: manifest });
+        break;
       }
-      const readMs = now() - began;
-      const r = await staging;
-      const manifest = { what: `${db.label} (${db.name}), read exactly at one moment`, run, at: new Date(now()).toISOString(), bookmark: read.bookmark, attempts: tries, readMs, tables: read.tables, objects: read.objects, statements: read.statements, rowidsNotKept: read.rowidsNotKept || [], sqlBytes: r.plain.size, file: { sha256: r.stored.sha256, bytes: r.stored.size }, sqlGz: { sha256: r.plain.sha256 } };
-      c = await record(env, state, { id, kind: 'database', night: run, path: `Database/${db.name}/${year(run)}/${run} ${db.name}.sql.gz.age`, staged: key, size: r.stored.size, md5: r.stored.md5, sha1: r.stored.sha1, sha256: r.stored.sha256, plain_sha256: r.plain.sha256, plain_size: r.plain.size, meta: manifest });
-      break;
+    } finally {
+      await setQuiet(null);
     }
   }
   const m = await stagePlain(env, state, { id: `manifest:${db.name}:${run}`, kind: 'manifest', run, path: `Database/${db.name}/${year(run)}/${run} ${db.name} manifest.json`, bytes: enc.encode(JSON.stringify(c.meta, null, 1)) });

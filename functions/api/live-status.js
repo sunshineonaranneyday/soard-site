@@ -20,7 +20,7 @@
 
 import { sweepArchives } from './_fb-archive.js';
 import { isAuthenticated } from './_middleware.js';
-import { ensureSchema, readConfig, readState, legacyState, adminAction, runTick } from './_broadcast.js';
+import { ensureSchema, readConfig, readState, legacyState, backupQuietState, adminAction, runTick } from './_broadcast.js';
 
 // Per-isolate throttle so most visitor polls skip the archive sweep entirely
 let _lastSweepAttempt = 0;
@@ -30,8 +30,14 @@ export async function onRequestGet(context) {
   const { env } = context;
   const url = new URL(context.request.url);
   try {
-    await ensureSchema(env.DB);
     const wantSweep = url.searchParams.get('sweep') === '1' && await isAuthenticated(context.request, env);
+    if (!wantSweep) {
+      const quiet = await backupQuietState(env);
+      if (quiet) {
+        return Response.json(legacyState(quiet.state, quiet.config), { headers: { 'Cache-Control': 'no-store' } });
+      }
+    }
+    await ensureSchema(env.DB);
     let sweepSummary = null;
     if (wantSweep) {
       sweepSummary = await sweepArchives(env);

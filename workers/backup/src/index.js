@@ -120,6 +120,11 @@ const who = (by) => String(by || '').slice(0, 200);
 export class BackupAPI extends WorkerEntrypoint {
   status() { return status(this.env); }
   check() { return checkSetup(this.env, stateOf(this.env)); }
+  /** True while the backup is taking a single-bookmark snapshot of a live database (the site pauses idle minute chores). */
+  async quietForDb() {
+    const q = await stateOf(this.env).get('quietDb');
+    return !!(q && Number(q.until) > Date.now());
+  }
   /** "Back up now": { by } is who pressed it */
   run({ by, run, drill } = {}) {
     if (!who(by)) throw new Error('who asked is needed');

@@ -80,7 +80,7 @@ function sumOf(terms) {
  * Reads the whole database. `write(bytes)` gets the SQL a statement at a time (leave it out to only read
  * digests). Returns { bookmark, tables: { name: { rows, digest } }, objects, statements } or throws Moved.
  */
-export async function readDatabase(db, { write = null, label = 'database', now = new Date(), checkEveryMs = 4000, clock = Date.now } = {}) {
+export async function readDatabase(db, { write = null, label = 'database', now = new Date(), checkEveryMs = 4000, clock = Date.now, pageBytes = PAGE_BYTES } = {}) {
   const before = await db.bookmark();
   let lastCheck = clock();
   const stillQuiet = async () => {
@@ -132,18 +132,61 @@ export async function readDatabase(db, { write = null, label = 'database', now =
     await stillQuiet();
   }
 
-  // The reads, in table order: whole small tables many to a request, big ones a page at a time. A row is read as
+  // The reads, in table order: whole small tables many to a request, big ones paged. A row is read as
   // its forms, the rowid's first when the table keeps rowids.
   const select = (t) => [...(t.rowid ? [`${formOf(t.rowid)} AS r0`] : []), ...t.cols.map((c, i) => `${formOf(qi(c))} AS c${i}`)].join(', ');
   const order = (t) => (t.wr ? (t.pk.filter(Boolean).length ? t.pk.filter(Boolean).map(qi).join(', ') : t.cols.map(qi).join(', ')) : t.rowid || 'rowid');
   const est = (s) => s.bytes * 2 + s.rows * (s.t.cols.length * 3 + 30); // hex doubles the bytes
+
+  // Big rowid tables: fetch exact page boundary rowids in one batched pass so every page runs in parallel across
+  // WINDOW concurrent requests instead of one sequential cursor round trip at a time.
+  const pagedRowid = stats.filter((s) => est(s) > pageBytes && !s.t.wr);
+  for (const s of pagedRowid) {
+    if (!s.t.rowid) throw new SqlError(`${label}: ${s.t.name} is too big for one read and has no way to reach its rowid`);
+  }
+  const boundsByTable = new Map();
+  if (pagedRowid.length) {
+    const boundGroups = [];
+    for (let i = 0; i < pagedRowid.length; i += PER_BATCH) boundGroups.push(pagedRowid.slice(i, i + PER_BATCH));
+    for (let i = 0; i < boundGroups.length; i += WINDOW) {
+      const wave = boundGroups.slice(i, i + WINDOW);
+      const gotWave = await Promise.all(wave.map((group) => db.batch(group.map((s) => {
+        const per = Math.max(1, Math.floor(s.rows * pageBytes / Math.max(1, est(s))));
+        return { sql: `WITH r AS (SELECT ${s.t.rowid} AS id, row_number() OVER (ORDER BY ${s.t.rowid}) AS rn FROM ${qi(s.t.name)}) SELECT CAST(id AS TEXT) AS a FROM r WHERE (rn - 1) % ${per} = 0 ORDER BY id` };
+      }))));
+      gotWave.forEach((got, w) => got.forEach((rows, j) => boundsByTable.set(wave[w][j].t.name, rows.map((r) => String(r[0])))));
+      await stillQuiet();
+    }
+  }
+
   const jobs = [];
   let group = [];
   let groupBytes = 0;
   const flushGroup = () => { if (group.length) jobs.push({ kind: 'whole', stats: group }); group = []; groupBytes = 0; };
   for (const s of stats) {
-    if (est(s) > PAGE_BYTES) { flushGroup(); jobs.push({ kind: 'paged', stats: [s] }); continue; }
-    if (group.length >= PER_BATCH || groupBytes + est(s) > PAGE_BYTES) flushGroup();
+    if (est(s) > pageBytes) {
+      flushGroup();
+      if (!s.t.wr) {
+        const bounds = boundsByTable.get(s.t.name) || [];
+        if (bounds.length <= 1) {
+          jobs.push({ kind: 'slice', t: s.t, sql: `SELECT ${select(s.t)} FROM ${qi(s.t.name)} ORDER BY ${s.t.rowid}`, params: [], last: true });
+        } else {
+          for (let i = 0; i < bounds.length; i++) {
+            const where = i === 0
+              ? `${s.t.rowid} < CAST(? AS INTEGER)`
+              : i === bounds.length - 1
+                ? `${s.t.rowid} >= CAST(? AS INTEGER)`
+                : `${s.t.rowid} >= CAST(? AS INTEGER) AND ${s.t.rowid} < CAST(? AS INTEGER)`;
+            const params = i === 0 ? [bounds[1]] : i === bounds.length - 1 ? [bounds[i]] : [bounds[i], bounds[i + 1]];
+            jobs.push({ kind: 'slice', t: s.t, sql: `SELECT ${select(s.t)} FROM ${qi(s.t.name)} WHERE ${where} ORDER BY ${s.t.rowid}`, params, last: i === bounds.length - 1 });
+          }
+        }
+      } else {
+        jobs.push({ kind: 'paged', stats: [s] });
+      }
+      continue;
+    }
+    if (group.length >= PER_BATCH || groupBytes + est(s) > pageBytes) flushGroup();
     group.push(s);
     groupBytes += est(s);
   }
@@ -155,25 +198,27 @@ export async function readDatabase(db, { write = null, label = 'database', now =
       p.catch(() => {}); // read in order below
       return { job, pages: (async function* () { const got = await p; for (let i = 0; i < got.length; i++) yield { t: job.stats[i].t, rows: got[i], last: true }; })() };
     }
+    if (job.kind === 'slice') {
+      const p = db.batch([{ sql: job.sql, params: job.params }]);
+      p.catch(() => {});
+      return { job, pages: (async function* () { const [rows] = await p; yield { t: job.t, rows, last: job.last }; })() };
+    }
     const s = job.stats[0];
-    const per = Math.max(1, Math.floor(s.rows * PAGE_BYTES / Math.max(1, est(s))));
-    // Each page is asked for as soon as the one before it is in, so a big table streams instead of waiting
+    const per = Math.max(1, Math.floor(s.rows * pageBytes / Math.max(1, est(s))));
+    // Each page is asked for as soon as the one before it is in, so a big WITHOUT ROWID table streams instead of waiting
     const page = (after) => {
-      const p = s.t.wr
-        ? db.batch([{ sql: `SELECT ${select(s.t)} FROM ${qi(s.t.name)} ORDER BY ${order(s.t)} LIMIT ${per} OFFSET ${after}` }])
-        : db.batch([{ sql: `SELECT ${select(s.t)} FROM ${qi(s.t.name)} WHERE ${after == null ? '1' : `${s.t.rowid} > CAST(? AS INTEGER)`} ORDER BY ${s.t.rowid} LIMIT ${per}`, params: after == null ? [] : [after] }]);
+      const p = db.batch([{ sql: `SELECT ${select(s.t)} FROM ${qi(s.t.name)} ORDER BY ${order(s.t)} LIMIT ${per} OFFSET ${after}` }]);
       p.catch(() => {});
       return p;
     };
-    if (!s.t.wr && !s.t.rowid) throw new SqlError(`${label}: ${s.t.name} is too big for one read and has no way to reach its rowid`);
-    let next = page(s.t.wr ? 0 : null);
+    let next = page(0);
     return {
       job,
       pages: (async function* () {
         for (let off = 0; ; off += per) {
           const [rows] = await next;
           const more = rows.length === per;
-          if (more) next = page(s.t.wr ? off + per : rows[rows.length - 1][0].slice(1));
+          if (more) next = page(off + per);
           yield { t: s.t, rows, last: !more };
           if (!more) return;
         }
@@ -194,10 +239,10 @@ export async function readDatabase(db, { write = null, label = 'database', now =
   const queue = jobs.map((job) => ({ job, started: null }));
   const start = (k) => { if (k < queue.length && !queue[k].started) queue[k].started = run(queue[k].job); };
   for (let k = 0; k < Math.min(WINDOW, queue.length); k++) start(k);
+  let current = null;
   for (let k = 0; k < queue.length; k++) {
     start(k);
     const { pages } = queue[k].started;
-    let current = null;
     for await (const page of pages) {
       await stillQuiet();
       if (!current || current.t !== page.t) current = { t: page.t, writer: out ? tableWriter(page.t.name, page.t.cols, out, { rowid: page.t.rowid }) : null, digest: digester() };
