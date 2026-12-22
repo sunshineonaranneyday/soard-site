@@ -367,3 +367,135 @@ test('the site’s own part failing for six hours is trouble of its own; without
   assert.equal(w.alerts.length, 1);
   assert.match(w.alerts[0].detail, /hasn’t been able to do its part for the backup with Stream/);
 });
+
+test('broadcast-hooks, GET /api/broadcast, and GET /api/live-status pause D1 writes while backup is reading quiescent state', async () => {
+  const { onRequestPost: hooksPost } = await import('../functions/api/broadcast-hooks.js');
+  const { onRequestGet: broadcastGet } = await import('../functions/api/broadcast.js');
+  const { onRequestGet: liveStatusGet } = await import('../functions/api/live-status.js');
+  const DB = await createD1({ schemaSql: ['CREATE TABLE site_config (key TEXT PRIMARY KEY, data TEXT, updated_at TEXT)'] });
+  await DB.prepare("INSERT INTO site_config (key, data, updated_at) VALUES ('broadcast', ?, ?)").bind(JSON.stringify({ phase: 'idle' }), '2026-12-22T07:00:00Z').run();
+  await DB.prepare("INSERT INTO site_config (key, data, updated_at) VALUES ('broadcast-config', ?, ?)").bind(JSON.stringify({}), '2026-12-22T07:00:00Z').run();
+
+  const wrapDB = () => {
+    const c = { writes: 0 };
+    const origPrepare = DB.prepare.bind(DB);
+    const proxy = new Proxy(DB, {
+      get(target, prop) {
+        if (prop === 'prepare') {
+          return (sql) => {
+            if (/^\s*(INSERT|UPDATE|DELETE|CREATE|REPLACE)/i.test(sql)) c.writes++;
+            return origPrepare(sql);
+          };
+        }
+        return Reflect.get(target, prop);
+      },
+    });
+    return { db: proxy, c };
+  };
+
+  const liveHub = {
+    idFromName: () => 'main',
+    get: () => ({ fetch: async () => Response.json({ ok: true }) }),
+  };
+  const setBroadcast = (obj) => DB.prepare("UPDATE site_config SET data = ? WHERE key = 'broadcast'").bind(JSON.stringify(obj)).run();
+  const req = (body) => new Request('https://sunshineonaranneyday.com/api/broadcast-hooks', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-hub-nonce': '11111111-2222-4333-8444-555555555555' },
+    body: JSON.stringify(body),
+  });
+  const callHooks = async (body, quietForDb = async () => true) => {
+    const { db, c } = wrapDB();
+    let scheduled = 0;
+    const res = await hooksPost({
+      env: { DB: db, LIVE_HUB: liveHub, BACKUP: { quietForDb } },
+      request: req(body),
+      waitUntil: () => { scheduled++; },
+    });
+    return { res, data: await res.json(), writes: c.writes, scheduled };
+  };
+
+  // 1. Idle + alarm + quietForDb() = true -> skips all D1 writes and waitUntil chores
+  let r = await callHooks({ type: 'tick', source: 'alarm' });
+  assert.equal(r.res.status, 200);
+  assert.equal(r.data.ok, true);
+  assert.equal(r.data.cached, true);
+  assert.equal(r.writes, 0, 'zero D1 writes on idle alarm while backup reads D1');
+  assert.equal(r.scheduled, 0, 'no waitUntil chores on idle alarm while backup reads D1');
+
+  // 2. Scheduled >1h out with no pendingMove -> skips
+  await setBroadcast({ phase: 'scheduled', scheduledAt: new Date(Date.now() + 3 * 3600_000).toISOString() });
+  r = await callHooks({ type: 'tick', source: 'alarm' });
+  assert.equal(r.writes, 0, 'scheduled >1h out pauses while backup reads D1');
+  assert.equal(r.scheduled, 0);
+
+  // 3. Scheduled <1h out -> never skipped
+  await setBroadcast({ phase: 'scheduled', scheduledAt: new Date(Date.now() + 30 * 60_000).toISOString() });
+  r = await callHooks({ type: 'tick', source: 'alarm' });
+  assert.ok(r.writes > 0 || r.scheduled > 0, 'scheduled <1h out runs normally');
+
+  // 4. Scheduled >1h out WITH pendingMove -> never skipped
+  await setBroadcast({ phase: 'scheduled', scheduledAt: new Date(Date.now() + 3 * 3600_000).toISOString(), pendingMove: { dueAt: new Date().toISOString() } });
+  r = await callHooks({ type: 'tick', source: 'alarm' });
+  assert.ok(r.writes > 0 || r.scheduled > 0, 'pendingMove runs normally');
+
+  // 5. Settled replay (rejoin closed, replay published, >15m past end, >15m left) -> skips
+  await setBroadcast({
+    phase: 'replay',
+    rejoinUntil: null,
+    replayOut: true,
+    endedAt: new Date(Date.now() - 2 * 3600_000).toISOString(),
+    closedAt: new Date(Date.now() - 2 * 3600_000).toISOString(),
+    replayUntil: new Date(Date.now() + 24 * 3600_000).toISOString(),
+  });
+  r = await callHooks({ type: 'tick', source: 'alarm' });
+  assert.equal(r.writes, 0, 'settled replay pauses while backup reads D1');
+  assert.equal(r.scheduled, 0);
+
+  // 6. Active replay (rejoin open or replayOut === false or just ended) -> never skipped
+  await setBroadcast({ phase: 'replay', rejoinUntil: new Date(Date.now() + 5 * 60_000).toISOString(), replayOut: false, endedAt: new Date(Date.now() - 60_000).toISOString() });
+  r = await callHooks({ type: 'tick', source: 'alarm' });
+  assert.ok(r.writes > 0 || r.scheduled > 0, 'active replay runs normally');
+
+  // 7. Armed reveal, force: true, non-alarm source, and quietForDb() rejecting -> never skipped
+  await setBroadcast({ phase: 'armed' });
+  r = await callHooks({ type: 'tick', source: 'alarm' });
+  assert.ok(r.writes > 0 || r.scheduled > 0, 'armed reveal runs normally');
+
+  await setBroadcast({ phase: 'idle' });
+  r = await callHooks({ type: 'tick', source: 'alarm', force: true });
+  assert.ok(r.writes > 0 || r.scheduled > 0, 'force:true runs normally');
+
+  r = await callHooks({ type: 'tick', source: 'manual' });
+  assert.ok(r.writes > 0 || r.scheduled > 0, 'non-alarm source runs normally');
+
+  r = await callHooks({ type: 'tick', source: 'alarm' }, async () => { throw new Error('rpc unavailable'); });
+  assert.ok(r.writes > 0 || r.scheduled > 0, 'quietForDb() error falls through safely');
+
+  // 8. Public GET /api/broadcast and GET /api/live-status do zero D1 writes and schedule no ticks while quiet
+  const bWrap = wrapDB();
+  let bScheduled = 0;
+  const bRes = await broadcastGet({
+    env: { DB: bWrap.db, LIVE_HUB: liveHub, BACKUP: { quietForDb: async () => true } },
+    request: new Request('https://sunshineonaranneyday.com/api/broadcast'),
+    waitUntil: () => { bScheduled++; },
+  });
+  assert.equal(bRes.status, 200);
+  const bData = await bRes.json();
+  assert.equal(bData.state.phase, 'idle');
+  assert.equal(bData.hub, true);
+  assert.equal(bWrap.c.writes, 0, 'GET /api/broadcast writes nothing while backup reads D1');
+  assert.equal(bScheduled, 0, 'GET /api/broadcast schedules no visitor tick while backup reads D1');
+
+  const lWrap = wrapDB();
+  let lScheduled = 0;
+  const lRes = await liveStatusGet({
+    env: { DB: lWrap.db, LIVE_HUB: liveHub, BACKUP: { quietForDb: async () => true } },
+    request: new Request('https://sunshineonaranneyday.com/api/live-status'),
+    waitUntil: () => { lScheduled++; },
+  });
+  assert.equal(lRes.status, 200);
+  const lData = await lRes.json();
+  assert.equal(lData.phase, 'idle');
+  assert.equal(lWrap.c.writes, 0, 'GET /api/live-status writes nothing while backup reads D1');
+  assert.equal(lScheduled, 0, 'GET /api/live-status schedules no visitor tick or archive sweep while backup reads D1');
+});

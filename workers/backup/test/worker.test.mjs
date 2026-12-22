@@ -966,3 +966,61 @@ test('night 26: Backblaze down from the start: its checks are left for the next 
   const s2 = await runNight('2026-12-10');
   assert.equal(s2.drill.ok, true, JSON.stringify(s2.drill.problems));
 });
+
+test('quietForDb: BackupAPI reports true while a live database is being read, clears on finish and error, and stays false for quiet:false', async () => {
+  assert.equal(await call('quietForDb'), false);
+  const origHandle = world.handle.bind(world);
+  let onRaw = null;
+  world.handle = async (request) => {
+    if (onRaw && /\/d1\/database\/[^/]+\/raw$/.test(new URL(request.url).pathname)) {
+      const hook = onRaw;
+      onRaw = null;
+      const override = await hook();
+      if (override) return override;
+    }
+    return origHandle(request);
+  };
+  try {
+    // 1. Live database (quiet !== false): quietForDb() is true mid-read and clears after finish
+    let hitRaw;
+    let releaseRaw;
+    const rawSeen = new Promise((r) => { hitRaw = r; });
+    const rawGo = new Promise((r) => { releaseRaw = r; });
+    onRaw = async () => { hitRaw(); await rawGo; };
+    const job1 = site('/jobs', { name: 'database', args: [{ name: 'site-db', id: 'site-db', label: 'Test site' }, '2026-12-11'] });
+    await rawSeen;
+    assert.equal(await call('quietForDb'), true, 'quietForDb() is true while reading a live database');
+    releaseRaw();
+    const res1 = await job1;
+    assert.equal(res1.value.name, 'site-db');
+    assert.equal(await call('quietForDb'), false, 'quietForDb() clears once the read finishes');
+
+    // 2. Live database read fails (non-retryable 400): quietForDb() still clears in finally
+    let hitErr;
+    let releaseErr;
+    const errSeen = new Promise((r) => { hitErr = r; });
+    const errGo = new Promise((r) => { releaseErr = r; });
+    onRaw = async () => { hitErr(); await errGo; return Response.json({ success: false, errors: [{ message: 'forced failure' }] }, { status: 400 }); };
+    const job2 = site('/jobs', { name: 'database', args: [{ name: 'site-db', id: 'site-db', label: 'Test site' }, '2026-12-12'] });
+    await errSeen;
+    assert.equal(await call('quietForDb'), true, 'quietForDb() is true before the failure');
+    releaseErr();
+    await assert.rejects(job2, /forced failure/);
+    assert.equal(await call('quietForDb'), false, 'quietForDb() clears in finally when the read fails');
+
+    // 3. quiet: false database: quietForDb() stays false even mid-read
+    let hitStore;
+    let releaseStore;
+    const storeSeen = new Promise((r) => { hitStore = r; });
+    const storeGo = new Promise((r) => { releaseStore = r; });
+    onRaw = async () => { hitStore(); await storeGo; };
+    const job3 = site('/jobs', { name: 'database', args: [{ name: 'store-db', id: 'store-db', label: 'Test store', quiet: false }, '2026-12-11'] });
+    await storeSeen;
+    assert.equal(await call('quietForDb'), false, 'quiet:false database never sets quietDb');
+    releaseStore();
+    await job3;
+    assert.equal(await call('quietForDb'), false);
+  } finally {
+    world.handle = origHandle;
+  }
+});

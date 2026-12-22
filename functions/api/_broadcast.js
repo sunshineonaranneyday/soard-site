@@ -3199,10 +3199,43 @@ export function publicReminders(config, env) {
   };
 }
 
-export async function publicPayload(env) {
-  const { DB } = env;
-  await ensureSchema(DB);
-  const [config, state] = await Promise.all([readConfig(DB), readState(DB)]);
+const BACKUP_QUIET_SOON_MS = 60 * 60 * 1000;
+const BACKUP_QUIET_SETTLE_MS = 15 * 60 * 1000;
+
+/**
+ * While the nightly backup is reading D1 at a single bookmark, return `{ state, config }`
+ * when the broadcast state is quiescent (idle, scheduled more than an hour away with no
+ * pending move notice, or a settled replay with no open rejoin window and replay publishing
+ * done) so alarm heartbeats and public GETs skip D1 writes. Returns `null` otherwise.
+ */
+export async function backupQuietState(env, { now = Date.now() } = {}) {
+  if (!env?.BACKUP?.quietForDb || !env?.DB) return null;
+  const reading = await env.BACKUP.quietForDb().catch(() => false);
+  if (!reading) return null;
+  const [state, config] = await Promise.all([
+    readState(env.DB).catch(() => null),
+    readConfig(env.DB).catch(() => null),
+  ]);
+  if (!state || !config) return null;
+  const phase = state.phase || 'idle';
+  if (phase === 'idle') return { state, config };
+  if (phase === 'scheduled') {
+    if (state.pendingMove) return null;
+    const dt = state.scheduledAt ? Date.parse(state.scheduledAt) - now : NaN;
+    if (Number.isFinite(dt) && dt >= BACKUP_QUIET_SOON_MS) return { state, config };
+    return null;
+  }
+  if (phase === 'replay') {
+    if (state.rejoinUntil || state.replayOut === false) return null;
+    if (state.endedAt && !(now - Date.parse(state.endedAt) > BACKUP_QUIET_SETTLE_MS)) return null;
+    if (state.closedAt && !(now - Date.parse(state.closedAt) > BACKUP_QUIET_SETTLE_MS)) return null;
+    if (state.replayUntil && !(Date.parse(state.replayUntil) - now > BACKUP_QUIET_SETTLE_MS)) return null;
+    return { state, config };
+  }
+  return null;
+}
+
+export function publicPayloadFrom(state, config, env) {
   return {
     state: publicState(state, config),
     reminders: publicReminders(config, env),
@@ -3210,4 +3243,11 @@ export async function publicPayload(env) {
     timezone: config.timezone,
     hub: !!env.LIVE_HUB,
   };
+}
+
+export async function publicPayload(env) {
+  const { DB } = env;
+  await ensureSchema(DB);
+  const [config, state] = await Promise.all([readConfig(DB), readState(DB)]);
+  return publicPayloadFrom(state, config, env);
 }

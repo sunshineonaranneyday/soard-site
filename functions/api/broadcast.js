@@ -17,7 +17,7 @@
  * Access sign-in (_middleware.js PUBLIC_GET_ROUTES), as for every admin command here.
  */
 
-import { publicPayload, adminAction, runTick } from './_broadcast.js';
+import { publicPayload, publicPayloadFrom, backupQuietState, adminAction, runTick } from './_broadcast.js';
 import { moveRevealTime } from './_reveal-delay.js';
 import { textRepliesStatus, connectTextReplies } from './_broadcast-notify.js';
 import { logAudit } from './_audit.js';
@@ -25,6 +25,10 @@ import { logAudit } from './_audit.js';
 export async function onRequestGet(context) {
   const { env } = context;
   try {
+    const quiet = await backupQuietState(env);
+    if (quiet) {
+      return Response.json(publicPayloadFrom(quiet.state, quiet.config, env), { headers: { 'Cache-Control': 'no-store' } });
+    }
     context.waitUntil(runTick(env, { source: 'visitor', minIntervalMs: 20000 }).catch(() => {}));
     const payload = await publicPayload(env);
     return Response.json(payload, { headers: { 'Cache-Control': 'no-store' } });

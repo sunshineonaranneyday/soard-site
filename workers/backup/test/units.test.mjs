@@ -952,3 +952,48 @@ test('readDatabase aborts early mid-read when a write lands, and waitForQuiet wa
   assert.equal(neverQuiet, false);
   assert.equal(cappedWaits, 4);
 });
+
+test('readDatabase slices big rowid tables into parallel range queries with exact round-trip fidelity', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE big (id INTEGER PRIMARY KEY, body TEXT)');
+  const ins = db.prepare('INSERT INTO big (id, body) VALUES (?, ?)');
+  // Include negative, gapped, and >2^53 rowids to verify CAST(? AS INTEGER) / CAST(id AS TEXT)
+  const ids = [-100, -5, 1, 2, 10, 11, 25, 30, 31, 40, 55, 60, 77, 88, 99, 105, 120, 150, 9007199254740993n, 9007199254740999n];
+  for (const id of ids) ins.run(id, `payload-${id}-${'x'.repeat(200)}`);
+  db.exec("CREATE TABLE small (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID; INSERT INTO small VALUES ('a', '1'), ('b', '2');");
+
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let sliceQueries = 0;
+  const source = {
+    bookmark: async () => 'bm-1',
+    batch: async (stmts) => {
+      const isSlice = stmts.length === 1 && /FROM "big" WHERE/.test(stmts[0].sql);
+      if (isSlice) {
+        sliceQueries++;
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      try {
+        return stmts.map(({ sql, params = [] }) => db.prepare(sql).all(...params).map((r) => Object.values(r)));
+      } finally {
+        if (isSlice) inFlight--;
+      }
+    },
+  };
+  const chunks = [];
+  const read = await readDatabase(source, { write: (b) => { chunks.push(Buffer.from(b)); }, pageBytes: 1500 });
+  assert.ok(sliceQueries >= 4, `expected big table to split into >=4 slices, got ${sliceQueries}`);
+  assert.ok(maxInFlight >= 2, `expected parallel slice fetches, max concurrent was ${maxInFlight}`);
+  assert.equal(read.tables.big.rows, ids.length);
+
+  // Replay generated SQL into a fresh SQLite DB and verify exact digest match (including >2^53 rowids)
+  const restored = new DatabaseSync(':memory:');
+  restored.exec(Buffer.concat(chunks).toString('utf8'));
+  const back = await readDatabase({
+    bookmark: async () => 'bm-2',
+    batch: async (stmts) => stmts.map(({ sql, params = [] }) => restored.prepare(sql).all(...params).map((r) => Object.values(r))),
+  });
+  assert.deepEqual(back.tables, read.tables);
+});
