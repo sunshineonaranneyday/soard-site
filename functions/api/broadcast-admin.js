@@ -504,9 +504,13 @@ export async function onRequestPost(context) {
         return Response.json({ success: true, lifecycle: lc, viewers });
       }
       case 'monitor': {
-        const [state, health] = await Promise.all([b.readState(env.DB), b.readHealth(env.DB)]);
         const feed = body.feed === 'rehearsal' ? 'rehearsal' : 'live';
-        const result = await monitor.report(env, config, state, health, { feed });
+        const [state, health, hub] = await Promise.all([
+          b.readState(env.DB),
+          b.readHealth(env.DB),
+          feed === 'live' ? b.hubStatus(env).catch(() => null) : Promise.resolve(null),
+        ]);
+        const result = await monitor.report(env, config, state, health, { feed, waiting: hub?.ok ? hub.waiting : null });
         // Watching the rehearsal feed here counts as the mic check for the go/no-go (atomic field write so a live monitor isn't clobbered)
         if (feed === 'rehearsal' && monitor.noteRehearsal(health, result.probe)) { await b.writeHealthField(env.DB, 'rehearsal', health.rehearsal); result.rehearsal = health.rehearsal; }
         return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });

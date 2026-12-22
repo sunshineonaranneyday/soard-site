@@ -1505,6 +1505,7 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
       hero.dataset.phase = display;
       setAttr(hero, 'data-party', party);
       if (page) page.dataset.view = display;
+      client.lobby(!archive && view === 'upcoming');
       // Live, the video is the only thing: the application bar is asked to step aside
       if (display === 'live') document.dispatchEvent(new CustomEvent('apply-bar:step-aside'));
       follow(s, view);
@@ -2055,6 +2056,7 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
       stageSize?.disconnect();
       cancelAnimationFrame(stageFrame);
       stage.destroy();
+      client.lobby(false);
       messages?.destroy();
     };
   }

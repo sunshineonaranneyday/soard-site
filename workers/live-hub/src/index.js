@@ -82,7 +82,11 @@ const REACT_FLUSH_MS = 400;
 const REACT_WINDOW_MS = 3000;
 const REACT_MAX_PER_WINDOW = 15;
 const VIEWERS_DEBOUNCE_MS = 2000;
+const PRESENCE_DEBOUNCE_MS = 1500;
 const STALE_MS = 75 * 1000;  // a page pings every 25 s: three missed and it isn't watching
+const LOBBY_STILL_MS = 90 * 1000; // untouched visible tab promotes after 90 s (safely past link scanners)
+const LOBBY_POINTS_MAX = 60; // last 60 minutes of pre-reveal waiting crowd
+const VID_RE = /^[A-Za-z0-9]{8,40}$/;
 const RELAY_TYPES = new Set(['msg', 'msg-hide']);
 
 function pickInterval(state) {
@@ -117,7 +121,9 @@ export class LiveHub extends DurableObject {
     this.pendingReactions = {};
     this.reactTimer = null;
     this.viewersTimer = null;
+    this.presenceTimer = null;
     this.lastViewers = -1;
+    this.lastPresenceKey = '';
     this.reactRate = new WeakMap();
     this.msgBuckets = new WeakMap();
   }
@@ -149,7 +155,12 @@ export class LiveHub extends DurableObject {
       // (when it was last heard from, until its first ping: watchingCount)
       server.serializeAttachment({ at: Date.now() });
       const state = (await this.ctx.storage.get('state')) || null;
-      server.send(JSON.stringify({ type: 'state', state, reason: 'connect', ts: Date.now() }));
+      const now = Date.now();
+      server.send(JSON.stringify({ type: 'state', state, reason: 'connect', ts: now }));
+      if (role === 'admin') {
+        const snap = await this.presenceSnapshot(state, now);
+        server.send(JSON.stringify({ type: 'presence', ...snap, ts: now }));
+      }
       await this.ensureAlarm(state);
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -191,17 +202,25 @@ export class LiveHub extends DurableObject {
 
     if (path === '/status') {
       // Binding only (the admin's health card and Automations); the Worker's own fetch never forwards it
-      const [state, lastTick, alarm] = await Promise.all([
+      const [state, lastTick, alarm, reactions, lobbyRaw] = await Promise.all([
         this.ctx.storage.get('state'), this.ctx.storage.get('lastTick'), this.ctx.storage.getAlarm(),
+        this.ctx.storage.get('reactions'), this.ctx.storage.get('lobby'),
       ]);
-      const reactions = (await this.ctx.storage.get('reactions')) || null;
+      const now = Date.now();
+      const lobbyCounts = this.lobbyStats(now);
+      const lobby = lobbyRaw && lobbyRaw.broadcastId && lobbyRaw.broadcastId === (state?.id || null) ? lobbyRaw : null;
       return Response.json({
         ok: true,
         clients: this.ctx.getWebSockets().length,
         adminClients: this.ctx.getWebSockets('admin').length,
         // The number watching (pages showing the live video), and every page in the watch party
-        watchers: this.watchingCount(),
+        watchers: this.watchingCount(now),
         joined: this.watchers().length,
+        // People sitting on /live before the reveal starts (deduped per browser; scanners & staff excluded from waiting)
+        waiting: lobbyCounts.waiting,
+        waitingAway: lobbyCounts.waitingAway,
+        waitingStaff: lobbyCounts.waitingStaff,
+        lobby,
         reactions: reactions && reactions.broadcastId === (state?.id || null) ? reactions : null,
         phase: state?.phase || 'idle',
         lastTick: lastTick || null,
@@ -261,20 +280,41 @@ export class LiveHub extends DurableObject {
     if (m.t === 'watch') {
       // ("v":2: counted only while it says its video is showing, "p" as it joins; a reconnect joins again with it)
       const att = ws.deserializeAttachment() || {};
-      ws.serializeAttachment({ ...att, w: 1, at: Date.now(), ...(m.v === 2 ? { v: 2, p: m.p ? 1 : 0 } : {}) });
+      ws.serializeAttachment({ ...att, w: 1, l: 0, lv: 0, lvis: 0, at: Date.now(), ...(m.v === 2 ? { v: 2, p: m.p ? 1 : 0 } : {}) });
       try { ws.send(JSON.stringify({ type: 'viewers', n: this.watchingCount(), ts: Date.now() })); } catch {}
       this.scheduleViewers();
+      this.schedulePresence();
     } else if (m.t === 'play') {
       // The page's live video showing ({"on":1}) or not ({"on":0}: paused, the tab hidden, the phone locked)
       const att = ws.deserializeAttachment() || {};
       if (!att.w) return;
       const p = m.on ? 1 : 0;
       ws.serializeAttachment({ ...att, v: 2, p, at: Date.now() });
-      if (att.p !== p || att.v !== 2) this.scheduleViewers();
+      if (att.p !== p || att.v !== 2) { this.scheduleViewers(); this.schedulePresence(); }
     } else if (m.t === 'unwatch') {
       // Left the live page but kept the tab (client-side navigation): stop counting it
       const att = ws.deserializeAttachment() || {};
-      if (att.w) { ws.serializeAttachment({ ...att, w: 0 }); this.scheduleViewers(); }
+      if (att.w) { ws.serializeAttachment({ ...att, w: 0 }); this.scheduleViewers(); this.schedulePresence(); }
+    } else if (m.t === 'lobby') {
+      // Waiting on /live before the reveal starts: tracked for admin only, never mixed into public watchingCount
+      const att = ws.deserializeAttachment() || {};
+      const now = Date.now();
+      if (!m.on) {
+        if (att.l) {
+          ws.serializeAttachment({ ...att, at: now, l: 0, lh: 0, lv: 0, ls: 0, lvis: 0, lj: 0 });
+          this.schedulePresence();
+        }
+      } else {
+        const vis = m.vis ? 1 : 0;
+        const h = m.h ? 1 : (att.lh ? 1 : 0);
+        const s = m.s ? 1 : 0;
+        const lid = typeof m.id === 'string' && VID_RE.test(m.id) ? m.id : (att.lid || '');
+        const lj = att.l && att.lj ? att.lj : now;
+        const lvis = vis ? (att.l && att.lv && att.lvis ? att.lvis : now) : 0;
+        const changed = !att.l || att.lh !== h || att.lv !== vis || att.ls !== s || att.lid !== lid;
+        ws.serializeAttachment({ ...att, at: now, l: 1, lh: h, lv: vis, ls: s, lid, lj, lvis });
+        if (changed) this.schedulePresence();
+      }
     } else if (m.t === 'react' && REACTIONS.has(m.k)) {
       if (!(ws.deserializeAttachment() || {}).w) return;
       const now = Date.now();
@@ -288,9 +328,19 @@ export class LiveHub extends DurableObject {
   }
 
   async webSocketClose(ws, code, reason) {
-    const watching = !!(ws.deserializeAttachment() || {}).w;
+    const att = ws.deserializeAttachment() || {};
+    const watching = !!att.w;
+    const inLobby = !!att.l;
     try { ws.close(code, reason); } catch {}
     if (watching) this.scheduleViewers();
+    if (watching || inLobby) this.schedulePresence();
+  }
+
+  /** Whether a socket has been heard from within STALE_MS (last message or runtime pong) */
+  isFresh(ws, att, now = Date.now()) {
+    let heard = Number(att?.at) || 0;
+    try { const t = this.ctx.getWebSocketAutoResponseTimestamp?.(ws); if (t) heard = Math.max(heard, t.getTime()); } catch { /* not this runtime */ }
+    return !(heard && now - heard > STALE_MS);
   }
 
   /** Sockets on a live page (they sent {"t":"watch"}): the watch party, who get its hearts, messages and number. */
@@ -310,12 +360,116 @@ export class LiveHub extends DurableObject {
       let a;
       try { a = ws.deserializeAttachment() || {}; } catch { continue; }
       if (a.v === 2 && !a.p) continue;
-      let heard = Number(a.at) || 0;
-      try { const t = this.ctx.getWebSocketAutoResponseTimestamp?.(ws); if (t) heard = Math.max(heard, t.getTime()); } catch { /* not this runtime */ }
-      if (heard && now - heard > STALE_MS) continue;
+      if (!this.isFresh(ws, a, now)) continue;
       n++;
     }
     return n;
+  }
+
+  /**
+   * People waiting on /live before the reveal starts (deduplicated per browser via lid):
+   *   waiting       visible, non-staff, confirmed human (or visibly open & pinging past LOBBY_STILL_MS)
+   *   waitingAway   confirmed human, non-staff, tab open in background (not already counted in waiting)
+   *   waitingStaff  visible staff tabs on /live (kept apart so staff testing never inflates the audience count)
+   */
+  lobbyStats(now = Date.now()) {
+    const waitingSet = new Set();
+    const awaySet = new Set();
+    const staffSet = new Set();
+    for (const ws of this.ctx.getWebSockets('site')) {
+      let a;
+      try { a = ws.deserializeAttachment() || {}; } catch { continue; }
+      if (!a.l || !this.isFresh(ws, a, now)) continue;
+      const key = a.lid ? `v:${a.lid}` : ws;
+      if (a.ls) {
+        if (a.lv) staffSet.add(key);
+        continue;
+      }
+      const vis = !!a.lv;
+      const confirmed = !!a.lh || (vis && !!a.lvis && now - Number(a.lvis) >= LOBBY_STILL_MS);
+      if (vis && confirmed) waitingSet.add(key);
+      else if (!vis && a.lh) awaySet.add(key);
+    }
+    for (const k of waitingSet) awaySet.delete(k);
+    return { waiting: waitingSet.size, waitingAway: awaySet.size, waitingStaff: staffSet.size };
+  }
+
+  /** Record minute-by-minute waiting crowd and peak for the current upcoming reveal (last 60 minutes). */
+  async recordLobby(state, waiting, now = Date.now()) {
+    const bid = state?.id || null;
+    const upcoming = !!bid && (state.phase === 'scheduled' || state.phase === 'armed');
+    const prev = (await this.ctx.storage.get('lobby')) || null;
+    if (!upcoming) return prev && prev.broadcastId === bid ? prev : null;
+    let rec = prev && prev.broadcastId === bid
+      ? { broadcastId: bid, peak: prev.peak || 0, peakAt: prev.peakAt || null, points: Array.isArray(prev.points) ? prev.points.map((p) => [...p]) : [] }
+      : { broadcastId: bid, peak: 0, peakAt: null, points: [] };
+    let dirty = !prev || prev.broadcastId !== bid;
+    if (waiting > rec.peak) {
+      rec.peak = waiting;
+      rec.peakAt = new Date(now).toISOString();
+      dirty = true;
+    }
+    const min = Math.floor(now / 60_000);
+    if (waiting > 0 || rec.points.length > 0) {
+      const last = rec.points[rec.points.length - 1];
+      if (last && last[0] === min) {
+        if (last[1] !== waiting) { last[1] = waiting; dirty = true; }
+      } else {
+        rec.points.push([min, waiting]);
+        if (rec.points.length > LOBBY_POINTS_MAX) rec.points = rec.points.slice(-LOBBY_POINTS_MAX);
+        dirty = true;
+      }
+    }
+    if (dirty) {
+      try { await this.ctx.storage.put('lobby', rec); } catch { /* storage blip */ }
+    }
+    return rec;
+  }
+
+  async presenceSnapshot(state, now = Date.now(), record = false) {
+    const counts = this.lobbyStats(now);
+    const watchers = this.watchingCount(now);
+    const joined = this.watchers().length;
+    let lobby = null;
+    if (record) {
+      lobby = await this.recordLobby(state, counts.waiting, now);
+    } else {
+      const raw = (await this.ctx.storage.get('lobby')) || null;
+      lobby = raw && raw.broadcastId && raw.broadcastId === (state?.id || null) ? raw : null;
+    }
+    return { watchers, joined, ...counts, lobby };
+  }
+
+  /** Send to admin sockets only (presence details stay private to staff). */
+  broadcastAdmin(msg) {
+    const admins = this.ctx.getWebSockets('admin');
+    if (!admins.length) return 0;
+    const s = JSON.stringify(msg);
+    let sent = 0;
+    for (const ws of admins) {
+      try { ws.send(s); sent++; } catch { /* closing socket */ }
+    }
+    return sent;
+  }
+
+  schedulePresence() {
+    if (this.presenceTimer) return;
+    this.presenceTimer = setTimeout(() => {
+      this.presenceTimer = null;
+      this.pushPresence(false);
+    }, PRESENCE_DEBOUNCE_MS);
+  }
+
+  /** Push live waiting & watching counts to admin sockets when changed (and record the waiting timeline). */
+  async pushPresence() {
+    const state = (await this.ctx.storage.get('state')) || null;
+    const now = Date.now();
+    const snap = await this.presenceSnapshot(state, now, true);
+    const lastPt = snap.lobby?.points?.length ? snap.lobby.points[snap.lobby.points.length - 1] : null;
+    const key = `${snap.watchers}:${snap.joined}:${snap.waiting}:${snap.waitingAway}:${snap.waitingStaff}:${snap.lobby?.peak || 0}:${lastPt ? `${lastPt[0]}:${lastPt[1]}` : ''}`;
+    if (key === this.lastPresenceKey) return;
+    this.lastPresenceKey = key;
+    this.broadcastAdmin({ type: 'presence', ...snap, ts: now });
   }
 
   /** Send to viewers and the admin; the rest of the site only needs state. */
@@ -364,7 +518,7 @@ export class LiveHub extends DurableObject {
     } catch { /* storage blip; next reaction retries */ } finally {
       this.flushingReactions = false;
       if (Object.keys(this.pendingReactions).length && !this.reactTimer) {
-        this.reactTimer = setTimeout(() => this.flushReactions(), REACT_BATCH_MS);
+        this.reactTimer = setTimeout(() => this.flushReactions(), REACT_FLUSH_MS);
       }
     }
   }
@@ -372,12 +526,14 @@ export class LiveHub extends DurableObject {
   async webSocketError(ws) {
     try { ws.close(1011, 'error'); } catch {}
     this.scheduleViewers();
+    this.schedulePresence();
   }
 
   async alarm() {
     await this.tick('alarm');
     // (counted again each beat: a page gone silent drops out of the number with nothing else happening)
     if (this.watchers().length || this.lastViewers > 0) this.pushViewers();
+    await this.pushPresence(true);
     await this.ensureAlarm();
   }
 

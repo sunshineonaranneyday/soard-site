@@ -235,7 +235,7 @@ const lufsText = (x) => (x == null ? 'silent' : `${Math.round(x)} LUFS`);
  * Verdict per destination. Inputs are what report()/watch() already fetched.
  *   liveForMs  how long the phone has been sending (null when not live)
  */
-export function destinations({ config, state, phoneLive, liveForMs, probe, viewers, outputs, facebook, youtube }) {
+export function destinations({ config, state, phoneLive, liveForMs, probe, viewers, waiting = null, outputs, facebook, youtube }) {
   const out = {};
   const outputOf = (target) => {
     const cfg = config.outputs?.[target];
@@ -256,12 +256,13 @@ export function destinations({ config, state, phoneLive, liveForMs, probe, viewe
   }[audio];
   if (!config.liveInput?.uid) out.site = { status: 'off', title: 'No live input', detail: 'Create it in Settings → Phones.' };
   else if (!live && state?.phase === 'ending') out.site = { status: 'wait', title: 'Waiting for the phone to come back', detail: 'Up to 45 s, then the site switches to the replay.' };
-  else if (!live) out.site = { status: 'idle', title: 'Waiting for the phone', detail: 'Starts by itself when Larix connects.' };
+  else if (!live) out.site = { status: 'idle', title: 'Waiting for the phone', detail: waiting > 0 ? `${waiting} waiting on the live page · Starts by itself when Larix connects.` : 'Starts by itself when Larix connects.' };
   else if (!probe?.ok) out.site = { status: settling(RULES.feedAfter) ? 'wait' : 'warn', title: settling(RULES.feedAfter) ? 'Starting' : 'Player can\'t load the feed', detail: probe?.error || 'Checking…', fix: settling(RULES.feedAfter) ? null : 'Usually clears in a few seconds. If it doesn\'t, stop and restart the stream in Larix.' };
   else if (siteAudio) out.site = { status: 'warn', title: siteAudio[0], detail: siteAudio[1], fix: 'See Sound.' };
   else out.site = { status: 'ok', title: 'Live on the site', detail: [probe.video?.height ? `${Math.min(probe.video.width, probe.video.height)}p` : null, probe.audio?.lufs != null ? lufsText(probe.audio.lufs) : null].filter(Boolean).join(' · ') };
   out.site.url = state.kidSlug ? `${SITE_ORIGIN}/live/${state.kidSlug}/` : `${SITE_ORIGIN}/live/`;
   out.site.viewers = viewers ?? null;
+  if (!live && waiting != null) out.site.waiting = waiting;
 
   // Facebook: in API mode, Facebook is enabled even if output creation hasn't succeeded yet (so failures alert and never report "All green")
   const fbApi = config.facebook?.mode === 'api';
@@ -317,7 +318,7 @@ export function destinations({ config, state, phoneLive, liveForMs, probe, viewe
 }
 
 /** Everything the Control room shows for one feed. */
-export async function report(env, config, state, health, { feed = 'live' } = {}) {
+export async function report(env, config, state, health, { feed = 'live', waiting = null } = {}) {
   const input = feed === 'rehearsal' ? config.rehearsalInput : config.liveInput;
   const at = nowIso();
   if (!input?.uid) return { success: true, feed, at, ready: false, error: feed === 'rehearsal' ? 'No rehearsal input yet (Settings → Phones)' : 'No live input yet (Settings → Phones)' };
@@ -351,7 +352,7 @@ export async function report(env, config, state, health, { feed = 'live' } = {})
     // Larix paused on the thank-you card, read from this very probe (the watch keeps when it began)
     paused: !!probe?.ok && isPaused({ verdict: probe.audio?.verdict, rate: probe.video?.bytesPerPixelSec ?? null, moving: median(m?.picture) }),
     pausedSince: m?.pausedSince || null,
-    destinations: feed === 'live' ? destinations({ config, state, phoneLive, liveForMs, probe, viewers, outputs: outputsRes?.ok ? outputsRes.result || [] : null, facebook, youtube }) : null,
+    destinations: feed === 'live' ? destinations({ config, state, phoneLive, liveForMs, probe, viewers, waiting, outputs: outputsRes?.ok ? outputsRes.result || [] : null, facebook, youtube }) : null,
     slack: notify.slackConfigured(env),
     watch: m ? { at: m.at, issues: Object.values(m.issues || {}), log: (m.log || []).slice(-20), signal: m.signal || null, audio: m.audio || null, peakViewers: m.peakViewers ?? null } : null,
     rehearsal: health?.rehearsal || null,
