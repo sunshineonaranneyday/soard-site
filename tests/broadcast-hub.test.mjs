@@ -309,3 +309,26 @@ test('pre-reveal lobby presence: counts real people, deduplicates tabs, filters 
     Date.now = realNow;
   }
 });
+
+test('pre-reveal lobby visitors share sun reactions without leaving the lobby or changing viewer counts', async () => {
+  const { ctx, hub } = newHub();
+  await ctx.storage.put('state', { id: 'b-sun', phase: 'armed', scheduledAt: '2026-12-22T20:00:00.000Z' });
+  await connect(hub, { role: 'site' });
+  await connect(hub, { role: 'site' });
+  await connect(hub, { role: 'site' });
+  const [waiterA, waiterB, bystander] = ctx.getWebSockets('site');
+  const say = (ws, m) => hub.webSocketMessage(ws, JSON.stringify(m));
+
+  await say(waiterA, { t: 'lobby', on: 1, h: 1, vis: 1, id: 'waiterA1111111' });
+  await say(waiterB, { t: 'lobby', on: 1, h: 1, vis: 1, id: 'waiterB2222222' });
+
+  await say(waiterA, { t: 'react', k: 'sun' });
+  await hub.flushReactions();
+
+  assert.deepEqual(waiterB.frames().filter((f) => f.type === 'react').at(-1)?.c, { sun: 1 });
+  assert.equal(bystander.frames().some((f) => f.type === 'react'), false, 'non-lobby site tabs never get waiting-room reactions');
+  assert.equal(hub.lobbyStats().waiting, 2);
+  assert.equal(hub.watchingCount(), 0);
+  clearTimeout(hub.presenceTimer); hub.presenceTimer = null;
+  clearTimeout(hub.reactTimer); hub.reactTimer = null;
+});

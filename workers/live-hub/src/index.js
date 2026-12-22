@@ -316,7 +316,8 @@ export class LiveHub extends DurableObject {
         if (changed) this.schedulePresence();
       }
     } else if (m.t === 'react' && REACTIONS.has(m.k)) {
-      if (!(ws.deserializeAttachment() || {}).w) return;
+      const att = ws.deserializeAttachment() || {};
+      if (!att.w && !att.l) return;
       const now = Date.now();
       const r = this.reactRate.get(ws);
       if (!r || now - r.start > REACT_WINDOW_MS) this.reactRate.set(ws, { start: now, n: 1 });
@@ -482,6 +483,19 @@ export class LiveHub extends DurableObject {
     return sent;
   }
 
+  /** Send reactions to both the live watch party and pre-reveal lobby visitors (plus admin). */
+  broadcastReactions(msg) {
+    const s = JSON.stringify(msg);
+    let sent = 0;
+    const site = this.ctx.getWebSockets('site').filter((ws) => {
+      try { const a = ws.deserializeAttachment() || {}; return !!(a.w || a.l); } catch { return false; }
+    });
+    for (const ws of [...site, ...this.ctx.getWebSockets('admin')]) {
+      try { ws.send(s); sent++; } catch { /* closing socket */ }
+    }
+    return sent;
+  }
+
   scheduleViewers() {
     if (this.viewersTimer) return;
     this.viewersTimer = setTimeout(() => {
@@ -506,7 +520,7 @@ export class LiveHub extends DurableObject {
       while (Object.keys(this.pendingReactions).length) {
         const c = this.pendingReactions;
         this.pendingReactions = {};
-        this.broadcastWatchers({ type: 'react', c, ts: Date.now() });
+        this.broadcastReactions({ type: 'react', c, ts: Date.now() });
         // Running totals per reveal, for the admin
         const state = (await this.ctx.storage.get('state')) || null;
         const broadcastId = state?.id || null;

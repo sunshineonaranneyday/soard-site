@@ -338,9 +338,7 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
         playerEl.hidden = true;
       }
     }
-    // Join the watch party during live AND while waiting on reveal day so shared "Send sunshine" reactions
-    // flow between everyone waiting together (live viewer count only increments once sayPlaying() reports video playing)
-    if (party && (next.mode === 'live' || (next.mode === 'upcoming' && !!next.waiting)) && !watching) { watching = true; client.watch(); }
+    if (party && next.mode === 'live' && !watching) { watching = true; client.watch(); }
     if (party !== wasParty || !wasParty || shape() !== told) { told = shape(); opts.onShape?.(told as 'portrait' | 'landscape', party); }
     if (after) { showEnd(next); return; }
     paint();
