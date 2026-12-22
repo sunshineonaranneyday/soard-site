@@ -16,6 +16,7 @@ import { humanSign, onHuman, watchMeter } from './live-stats';
 import { PHONE, PHONE_UPRIGHT, SIDE, typingIn } from './live-media';
 import { morphEase, morphPath } from './play-morph';
 import { MOTION } from './motion';
+import { createPreShow, type PreShowHandle } from './live-preshow';
 
 export type StageMode = 'loading' | 'idle' | 'upcoming' | 'live' | 'replay';
 export interface StageView {
@@ -49,6 +50,8 @@ export interface StageView {
    * broadcast is set for (LivePage decide), and the server drew the page that way (functions/live/_watch-party.js)
    */
   waiting?: { when: string; sub: string; today: boolean; update?: string } | null;
+  /** ISO scheduled start time for the live pre-show countdown */
+  scheduledAt?: string | null;
 }
 export interface Stage {
   update(view: StageView): void;
@@ -175,6 +178,22 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
   const cell = $('seekcell');
   const replaybar = $('replaybar');
   const morph = root.querySelector<SVGPathElement>('[data-s="morph"]');
+  const preshowEl = $('preshow');
+  let sunMine = 0;
+  let sunMineAt = 0;
+  let sunSaidAt = 0;
+  let sawWaitingFor = '';
+  const preshow: PreShowHandle | null = preshowEl ? createPreShow(preshowEl, {
+    onSun() {
+      const said = $('said');
+      if (said && Date.now() - sunSaidAt > 4000) {
+        sunSaidAt = Date.now();
+        said.textContent = '';
+        requestAnimationFrame(() => { said.textContent = 'Sunshine sent to the family'; });
+      }
+      if (client.react('sun')) { sunMine++; sunMineAt = Date.now(); }
+    },
+  }) : null;
 
   let view: StageView = { mode: 'loading', player: null, orientation: 'portrait', badge: '' };
   let party = false;
@@ -319,7 +338,9 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
         playerEl.hidden = true;
       }
     }
-    if (party && next.mode === 'live' && !watching) { watching = true; client.watch(); }
+    // Join the watch party during live AND while waiting on reveal day so shared "Send sunshine" reactions
+    // flow between everyone waiting together (live viewer count only increments once sayPlaying() reports video playing)
+    if (party && (next.mode === 'live' || (next.mode === 'upcoming' && !!next.waiting)) && !watching) { watching = true; client.watch(); }
     if (party !== wasParty || !wasParty || shape() !== told) { told = shape(); opts.onShape?.(told as 'portrait' | 'landscape', party); }
     if (after) { showEnd(next); return; }
     paint();
@@ -701,9 +722,30 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
 
     // Over the frame only when there is no picture
     // (none once the reveal is over: "That's the reveal!" says it, and a Reconnecting under it would say otherwise)
-    const note = !endShown && isVideo && pstatus && (pstatus !== 'connecting' || slowConnect) ? NOTES[kind]?.[pstatus] : null;
+    const curBid = view.broadcastId || client.state?.id || 'waiting';
+    if (waitingNow) sawWaitingFor = curBid;
+    const preshowConnecting = party && live && !endShown && isVideo && !livePlayed && (pstatus === 'waiting' || (pstatus === 'connecting' && sawWaitingFor === curBid));
+    const note = !endShown && !preshowConnecting && isVideo && pstatus && (pstatus !== 'connecting' || slowConnect) ? NOTES[kind]?.[pstatus] : null;
     setHidden($('note'), !note);
     if (note) { const t = $('note-title'); const x = $('note-text'); if (t) t.textContent = note[0]; if (x) x.textContent = note[1]; }
+
+    // Radiant SOARD Sunshine Waiting Room: keeps the child's smiling portrait front and center on reveal day
+    // with sunlit golden bokeh and rolling countdown, then celebrates cleanly into the live reveal.
+    // Late arrivals straight to live video, reconnect recoveries, and blocked autoplay ("Tap to watch") never trigger it.
+    if (preshow) {
+      const livePlayingNow = pstatus === 'playing' || pstatus === 'buffering' || pstatus === 'iframe';
+      const pPhase = waitingNow ? 'waiting'
+        : preshowConnecting ? 'connecting'
+        : (party && live && !endShown && livePlayingNow) ? 'open'
+        : 'hidden';
+      flag('data-preshow', pPhase === 'waiting' || pPhase === 'connecting');
+      preshow.update({
+        phase: pPhase,
+        scheduledAt: view.scheduledAt ?? client.state?.scheduledAt ?? null,
+        when: view.waiting?.when || '',
+        update: view.waiting?.update || '',
+      });
+    }
     // Tap to watch: the browser refused to start it, or a live video was paused by something other than the viewer (an
     // iPhone's lock screen, a call, AirPods out, Control Center, a media key): playing again goes to the live moment
     // ...and a replay that hasn't played yet, waiting for its first tap: a big play button in the middle of its picture,
@@ -1258,8 +1300,17 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
   });
   const offs: (() => void)[] = [];
   offs.push(client.on('react', ({ c }) => {
+    // Shared real-time sunshine across everyone waiting for the reveal together
+    const suns = Number(c.sun) || 0;
+    const sunHandled = suns > 0 && !!preshow && !endShown && (view.mode === 'upcoming' || (view.mode === 'live' && !livePlayed));
+    if (sunHandled && preshow) {
+      if (Date.now() - sunMineAt > 1500) sunMine = 0;
+      const otherSuns = suns - Math.min(sunMine, suns);
+      sunMine = Math.max(0, sunMine - suns);
+      if (otherSuns > 0) preshow.receiveSun(otherSuns);
+    }
     if (view.mode !== 'live') return;
-    const total = Object.values(c).reduce((n, v) => n + (Number(v) || 0), 0);
+    const total = Object.entries(c).reduce((n, [k, v]) => n + (sunHandled && k === 'sun' ? 0 : Number(v) || 0), 0);
     if (Date.now() - mineAt > 1500) mine = 0;
     const theirs = total - Math.min(mine, total);
     mine = Math.max(0, mine - total);
@@ -1525,6 +1576,7 @@ export function createStage(root: HTMLElement, opts: Options): Stage {
       updateDock();
     },
     destroy() {
+      preshow?.destroy();
       paintEndLine(false);
       unmount();
       mounted = '';

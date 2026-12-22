@@ -704,7 +704,7 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
       .hero[data-party][data-orientation='portrait'] .hero-party:not([hidden]) { grid-area: msgs; align-self: end; min-width: 0; margin: 14px 0 0; display: flex; flex-direction: column; container-type: inline-size; }
       :global(.hero[data-party][data-orientation='portrait'][data-msgs-open]) .hero-party:not([hidden]),
       :global(.hero[data-party][data-orientation='portrait']:not(:has(.lsp:not([hidden])))) .hero-party:not([hidden]) { grid-area: side; grid-row: 1 / -1; align-self: stretch; margin: 0; contain: size; }
-      :global(.hero[data-party][data-orientation='portrait']:is([data-msgs-open], :not(:has(.lsp:not([hidden]))), :has(.hero-party[hidden]))) :global(.lrm:not([hidden])) { grid-row: 3 / 5; }
+      :global(.hero[data-party][data-orientation='portrait']:is([data-msgs-open], :not(:has(.lsp:not([hidden]))), :has(.hero-party[hidden]))) :global(.lrm:not([hidden])) { grid-row: 3 / 5; justify-content: flex-end; }
 
       /* ── Motion. Opened on the Theater, the panel comes in from its centre out: the reveal first, then the columns beside
          it, a beat apart (60 ms steps), each rising 14px into place over 560 ms on the house curve. Only as the page first
@@ -1620,6 +1620,7 @@ const SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
         ended: after.ended,
         replaySoon: after.replaySoon,
         broadcastId: s.id,
+        scheduledAt: s.scheduledAt || null,
         // (when it goes live, under the photo: the watch card's words, as the server wrote them)
         waiting: waiting ? watchWords({ view: 'upcoming', scheduledAt: s.scheduledAt || null, movedFrom: s.movedFrom || null, delayNote: s.delayNote || null, pageKid, upcoming }) : null,
       });
